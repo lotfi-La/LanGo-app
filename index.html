@@ -1929,10 +1929,10 @@ window.applyAdvancedFilters=(close=false)=>{
 function initMap(){
   map=L.map('map',{zoomControl:false,preferCanvas:true}).setView([userLat,userLng],14);
 
-  /* ── CartoDB Voyager — أقرب ثيم لـ Google Maps ── */
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{
-    attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> © <a href="https://carto.com/attributions" target="_blank">CARTO</a>',
-    subdomains:'abcd', maxZoom:19
+  /* ── Esri World Street Map — طبقة مجانية بلا مفتاح (CARTO صارت تطلب API Key، وOpenStreetMap محجوبة) ── */
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{
+    attribution:'Tiles © Esri — Source: Esri, HERE, Garmin, © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors, and the GIS user community',
+    maxZoom:19
   }).addTo(map);
 
   L.control.zoom({position:'bottomright'}).addTo(map);
@@ -2511,7 +2511,7 @@ window.openStoreModal=(editId=null)=>{
   setTimeout(()=>{
     if(modalMap){modalMap.remove();modalMap=null;}
     modalMap=L.map('modal-map').setView([modalLat,modalLng],16);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{subdomains:'abcd',maxZoom:19}).addTo(modalMap);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',{maxZoom:19}).addTo(modalMap);
     const pinIcon=L.divIcon({className:'',html:`<div style="width:28px;height:28px;border-radius:50%;background:var(--or);border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:grab"></div>`,iconSize:[28,28],iconAnchor:[14,14]});
     modalMarker=L.marker([modalLat,modalLng],{draggable:true,icon:pinIcon}).addTo(modalMap);
     modalMarker.on('dragend',e=>{const ll=e.target.getLatLng();modalLat=ll.lat;modalLng=ll.lng;});
