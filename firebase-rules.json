@@ -1,1 +1,119 @@
-{"_comment":"LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules at go-live. Admin = lotfi.lango.admin@gmail.com (email claim; replaces the missing Admin UID from the Gemini chat). Public read for catalog/community; writes owner-scoped; moderation: post author, group owner, or admin.","rules":{".read":false,".write":false,"barcode_index":{".read":true,".write":"auth != null"},"community":{"$gid":{"$postId":{".write":"auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')","comments":{"$cid":{".write":"auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')"}},"likeCount":{".write":"auth != null"},"likes":{"$uid":{".write":"auth != null && auth.uid === $uid"}}}},".read":true},"groups":{"$gid":{".write":"auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')","members":{"$uid":{".write":"auth != null && auth.uid === $uid"}}},".read":true},"price_history":{"$sid":{".write":"auth != null && root.child('stores').child($sid).child('owner').val() === auth.uid"},".read":true},"products":{"$sid":{"$pid":{".validate":"newData.hasChildren(['name'])"},".write":"auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')"},".read":true},"ratings":{"$sid":{"$uid":{".validate":"newData.hasChild('stars')",".write":"auth != null && (auth.uid === $uid || root.child('stores').child($sid).child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')"}},".read":true},"reports":{"$rid":{".write":"auth.token.email === 'lotfi.lango.admin@gmail.com'"},".read":"auth.token.email === 'lotfi.lango.admin@gmail.com'",".write":true},"requests":{"$qid":{".write":"auth.token.email === 'lotfi.lango.admin@gmail.com'"},".read":"auth != null",".write":true},"sellers":{"$uid":{".read":"auth != null && (auth.uid === $uid || auth.token.email === 'lotfi.lango.admin@gmail.com')",".write":"auth != null && auth.uid === $uid"}},"stores":{"$sid":{".validate":"newData.hasChildren(['name', 'owner'])",".write":"auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || auth.token.email === 'lotfi.lango.admin@gmail.com')","founder":{".write":"auth.token.email === 'lotfi.lango.admin@gmail.com'"},"isVip":{".write":"auth.token.email === 'lotfi.lango.admin@gmail.com'"},"suspended":{".write":"auth.token.email === 'lotfi.lango.admin@gmail.com'"}},".read":true},"views":{"$sid":{"$pid":{".write":true}},".read":true}}}
+{
+  "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules at go-live. Admin = RTDB node admins/<uid> === true (set only in the Firebase Console; no admin email is stored in the repo or rules). Public read for catalog/community; writes owner-scoped; moderation: post author, group owner, or admin.",
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "admins": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+      ".write": false,
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
+      }
+    },
+    "barcode_index": {
+      ".read": true,
+      ".write": "auth != null"
+    },
+    "community": {
+      "$gid": {
+        "$postId": {
+          ".write": "auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          "comments": {
+            "$cid": {
+              ".write": "auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+            }
+          },
+          "likeCount": {
+            ".write": "auth != null"
+          },
+          "likes": {
+            "$uid": {
+              ".write": "auth != null && auth.uid === $uid"
+            }
+          }
+        }
+      },
+      ".read": true
+    },
+    "groups": {
+      "$gid": {
+        ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "members": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid"
+          }
+        }
+      },
+      ".read": true
+    },
+    "price_history": {
+      "$sid": {
+        ".write": "auth != null && root.child('stores').child($sid).child('owner').val() === auth.uid"
+      },
+      ".read": true
+    },
+    "products": {
+      "$sid": {
+        "$pid": {
+          ".validate": "newData.hasChildren(['name'])"
+        },
+        ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+      },
+      ".read": true
+    },
+    "ratings": {
+      "$sid": {
+        "$uid": {
+          ".validate": "newData.hasChild('stars')",
+          ".write": "auth != null && (auth.uid === $uid || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+        }
+      },
+      ".read": true
+    },
+    "reports": {
+      "$rid": {
+        ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+      },
+      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+      ".write": true
+    },
+    "requests": {
+      "$qid": {
+        ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+      },
+      ".read": "auth != null",
+      ".write": true
+    },
+    "sellers": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".write": "auth != null && auth.uid === $uid"
+      }
+    },
+    "stores": {
+      "$sid": {
+        ".validate": "newData.hasChildren(['name', 'owner'])",
+        ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "founder": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+        },
+        "isVip": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+        },
+        "suspended": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+        }
+      },
+      ".read": true
+    },
+    "views": {
+      "$sid": {
+        "$pid": {
+          ".write": true
+        }
+      },
+      ".read": true
+    }
+  }
+}

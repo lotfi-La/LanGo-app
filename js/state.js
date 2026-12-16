@@ -7,6 +7,7 @@ export const S = {
   allProductsLoaded: false,
   ratingsCache: {},      // storeId -> {avg, count}
   user: null,
+  isAdmin: false,        // resolved async after sign-in from RTDB admins/<uid> (Data.isAdmin)
   // location: state = 'unknown' | 'granted' | 'denied' | 'manual' | 'unavailable'
   loc: { state: 'unknown', lat: FALLBACK_POS.lat, lng: FALLBACK_POS.lng, label: FALLBACK_POS.label, accuracy: null },
   selectedStoreId: null,

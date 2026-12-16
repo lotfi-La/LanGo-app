@@ -8,7 +8,9 @@ export const FIREBASE_CONFIG = {
   messagingSenderId: "486176221410",
   appId: "1:486176221410:web:8429c9967ef2fd1c05d6bb"
 };
-export const ADMIN_EMAIL = 'lotfi.lango.admin@gmail.com';
+// Admin identity lives ONLY in the RTDB `admins/<uid>` node (set in the Firebase
+// Console) — never an email in this public repo. Client checks admins/<uid> after
+// sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 
 // Default map framing: Tiaret (Lotfi's city) — used only as a labeled fallback

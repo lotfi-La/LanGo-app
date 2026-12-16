@@ -2,7 +2,7 @@
 import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
 import { $, $$, esc, safeImg, toast, timeSince, compressToBase64, starsHTML } from './utils.js';
 import { t, fmt, catLabel, curLang } from './i18n.js';
-import { CAT_EMOJI, CATEGORY_IDS, ADMIN_EMAIL, DEMO, VIP_LIMIT } from './config.js';
+import { CAT_EMOJI, CATEGORY_IDS, DEMO, VIP_LIMIT } from './config.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
@@ -22,7 +22,7 @@ const bulkSelected = new Set();
 const fbErr = code => t.fbErr[code] || (curLang === 'ar' ? '❌ حدث خطأ غير معروف' : '❌ Unknown error');
 const showAuthErr = m => { const e = $('auth-err'); e.hidden = false; e.textContent = m; $('auth-ok').hidden = true; };
 const showAuthOk = m => { const e = $('auth-ok'); e.hidden = false; e.textContent = m; $('auth-err').hidden = true; };
-const isAdmin = () => S.user?.email === ADMIN_EMAIL;
+const isAdmin = () => !!S.isAdmin; // cached from RTDB admins/<uid> at sign-in (Data.isAdmin)
 
 /* ═══════════ AUTH ═══════════ */
 function setAuthMode(mode) {
@@ -717,9 +717,10 @@ export function initSellerEvents() {
     const qp = e.target.closest('[data-quick]');
     if (qp) quickPrice(qp.dataset.quick, qp);
   });
-  Data.onAuth(user => {
+  Data.onAuth(async user => {
     S.user = user;
-    $('btn-admin').hidden = !isAdmin();
+    S.isAdmin = false;
+    $('btn-admin').hidden = true;
     if (user) {
       $('seller-email').textContent = user.email + (DEMO ? ` · ${t.demoMode}` : '');
       Data.onSellerStores(user.uid, ids => {
@@ -727,6 +728,13 @@ export function initSellerEvents() {
         if (ids.length && !S.selectedSellerStoreId) selectSellerStore(ids[0]);
       });
       emit('auth:changed');
+      // Admin = RTDB admins/<uid> === true (console-managed; no email in repo).
+      const uid = user.uid;
+      const admin = await Data.isAdmin(uid).catch(() => false);
+      if (S.user?.uid !== uid) return; // signed out / switched meanwhile
+      S.isAdmin = admin;
+      $('btn-admin').hidden = !admin;
+      emit('auth:changed'); // re-render account + community moderation gates
     } else emit('auth:changed');
   });
   on('lang:changed', () => {

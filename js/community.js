@@ -1,7 +1,7 @@
 // LanGo v2 — community flagship (Lotfi's spec): user-created groups, My/Explore tabs,
 // join/leave, most-mentioned shops, post cards with GPS+WhatsApp, comments, share,
 // moderation (author / group owner / admin), pagination 20, activity badges.
-import { GROUPS, GROUP_ICONS, POSTS_PAGE, CITIES, CATEGORY_IDS, CAT_EMOJI, ADMIN_EMAIL } from './config.js';
+import { GROUPS, GROUP_ICONS, POSTS_PAGE, CITIES, CATEGORY_IDS, CAT_EMOJI } from './config.js';
 import { S, emit, on } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, compressToBase64, shareText } from './utils.js';
 import { t, curLang, catLabel } from './i18n.js';
@@ -15,7 +15,7 @@ let allPostsCache = [];
 let currentCommentsPost = null;
 let pickedIcon = '🏷️';
 const uid = () => S.user?.uid || getUserId();
-const isAdmin = () => S.user?.email === ADMIN_EMAIL;
+const isAdmin = () => !!S.isAdmin; // cached from RTDB admins/<uid> at sign-in (Data.isAdmin)
 
 /* ── groups merging: official seeds + user-created ── */
 export async function loadGroups() {
@@ -403,6 +403,10 @@ export function initCommunityEvents() {
   $('btn-submit-post').addEventListener('click', submitPost);
   on('lang:changed', () => {
     renderGroups();
+    if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
+  });
+  // Admin status resolves async after sign-in — refresh moderation gates once known.
+  on('auth:changed', () => {
     if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
   });
 }

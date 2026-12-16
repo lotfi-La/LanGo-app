@@ -3,8 +3,13 @@
 Built 16 Dec 2026 in `~/workspace/lango-build/v2/` under Lotfi's full delegation
 («انت تحمل ذا الموضوع… انت تجرب وتصحح وتعید», «لك كامل الحرية في التعديل»).
 Safeguards honoured: the original `~/workspace/lango-build/original/index.html`
-(201,220 bytes, 3,786 lines, md5 `69a575a0a2c0e41fd788f28eb86cb464`) is untouched;
-nothing was pushed to GitHub; nothing is live. Go-live needs Lotfi's approval.
+(201,220 bytes, 3,786 lines, md5 `69a575a0a2c0e41fd788f28eb86cb464`) is untouched.
+v2 was pushed to GitHub `main` as commit `4e6566c7` after Lotfi's approval.
+**Follow-up fix (admin identity):** the first push gated admin on an invented
+email-claim constant; this change replaces it with the RTDB
+`admins/<uid>` node everywhere (rules + client + demo seed) so no email —
+real or invented — identifies the admin in the public repo. See the go-live
+step below for granting admin in the console.
 
 Authoritative feature spec: `~/workspace/lango-build/features-gemini.md`
 (the pinned Gemini chat). Audit source: `~/workspace/goals/lango-ux-6/hidden_files/lango-audit-list.md`.
@@ -56,8 +61,8 @@ Every v1 feature is preserved (verified by code inventory + automated flows):
   offer price, description, image upload/URL preview, category, stock, hide-price)
   ✓ · barcode scanner (EAN-13/8, UPC-A/E, Code128/39, QR; manual entry;
   `barcode_index` → Open Food Facts auto-fill; index written on save) ✓ ·
-  `product_names` index maintenance ✓ · admin panel gated by
-  `lotfi.lango.admin@gmail.com` ✓.
+  `product_names` index maintenance ✓ · admin panel gated by the RTDB
+  `admins/<uid>` node ✓ (no admin email anywhere in the repo).
 - **Data model:** identical RTDB paths (`stores/`, `products/`, `sellers/`,
   `ratings/`, `community/`, `barcode_index/`) + additive nodes v1 ignores:
   `groups/`, `price_history/`, `reports/`, `views/`, `requests/`,
@@ -92,7 +97,7 @@ Every v1 feature is preserved (verified by code inventory + automated flows):
 | P3: merchant analytics | ✅ product view counts, total views, top product, performance bars |
 | VIP first 3,000 shops (isVip/Founder) | ✅ flags, VIP/Founder badges, list-priority boost, admin toggles + VIP counter vs 3,000 |
 | Legal disclaimer at first visit, mandatory checkbox | ✅ onboarding step 0 (intermediary only; merchant solely responsible; no misleading content) |
-| Admin dashboard real (Gemini claimed done; Lotfi saw nothing; rules lacked Admin UID) | ✅ real dashboard: platform stats, delete any store, suspend/restore (hidden from map+search), VIP/Founder toggles, price reports, product requests. `firebase-rules.json` makes it enforceable server-side (admin by email claim `auth.token.email`) — paste at go-live |
+| Admin dashboard real (Gemini claimed done; Lotfi saw nothing; rules lacked Admin UID) | ✅ real dashboard: platform stats, delete any store, suspend/restore (hidden from map+search), VIP/Founder toggles, price reports, product requests. `firebase-rules.json` makes it enforceable server-side — admin = RTDB node `admins/<uid> === true` (`root.child('admins').child(auth.uid).exists() === true`), set only in the Firebase Console; the client reads `admins/<uid>` after sign-in (`Data.isAdmin()` → `S.isAdmin`) and gates the admin UI on it. No email claim and no real email address in the repo or rules |
 | Directional GPS navigation: forward-only, off-route rerouting ~30 m, heading tracking; no Google-Maps-link simplification | ✅ progress never goes backwards; >30 m off-route → warn → auto-reroute after 4 s; heading arrow (GPS heading or movement bearing); remaining distance/ETA HUD |
 | 3-step onboarding combined with disclaimer | ✅ |
 | Rejected: stacked-cards video effect | ✅ not added |
@@ -171,7 +176,12 @@ dark+EN; desktop (1440×900): home with side panel, drawer dialog; live smoke.
 ## Phase 2 (next, in order)
 
 1. **Go-live prep (needs Lotfi's approval):** paste `firebase-rules.json` into
-   Firebase Console → RTDB → Rules; deploy v2 to GitHub Pages (replace
+   Firebase Console → RTDB → Rules; **then grant yourself admin in the RTDB
+   console:** Realtime Database → Data → add node `admins` → child
+   `<your-uid>: true` (your UID is in Firebase Console → Authentication →
+   Users). The `admins` node is client-write-locked (`.write: false`), so only
+   the console can change it; until this node exists nobody has admin access.
+   Then deploy v2 to GitHub Pages (replace
    `index.html`, add `css/ js/ vendor/ icons/ manifest.webmanifest sw.js`);
    keep v1 file as rollback (`index-v1.html`).
 2. **Firebase AI Logic shelf-photo extraction** (per `lango-ai-plan.pdf`):

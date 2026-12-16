@@ -115,6 +115,13 @@ class FirebaseData {
     return Object.values(s.val()).sort((a, b) => a.ts - b.ts);
   }
   onAuth(cb) { this._whenReady(() => this.A.onAuthStateChanged(this.auth, cb)); }
+  async isAdmin(uid) {
+    if (!uid || !this.D) return false;
+    try {
+      const s = await this.D.get(this.D.ref(this.db, `admins/${uid}`));
+      return s.exists() && s.val() === true;
+    } catch { return false; }
+  }
   async signIn(email, pass) { return this.A.signInWithEmailAndPassword(this.auth, email, pass); }
   async register(email, pass, profile) {
     const cred = await this.A.createUserWithEmailAndPassword(this.auth, email, pass);
@@ -320,6 +327,7 @@ function demoSeed() {
     q1: { product: 'حليب خالٍ من اللاكتوز', city: 'تيارت', note: 'أبحث عنه منذ أسبوع', alias: 'زبون_1024', ts: now - 2 * day }
   };
   return { stores, products, history, ratings, community, groups, requests, reports: {}, views: { s1: { p1: 42, p4: 87 } },
+           admins: { 'demo-uid': true },
            barcode_index: { '6194002800015': { name: 'حليب كانديا 1ل', image_url: null, brand: 'Candia', updated_at: now } } };
 }
 
@@ -327,6 +335,7 @@ class DemoData {
   constructor() {
     try { this.db = JSON.parse(localStorage.getItem(DEMO_KEY)) || demoSeed(); }
     catch { this.db = demoSeed(); }
+    if (!this.db.admins) this.db.admins = { 'demo-uid': true }; // migrate pre-admins demo saves
     this.user = null; this.authCbs = []; this.storesCbs = [];
     this._save();
   }
@@ -371,6 +380,7 @@ class DemoData {
   }
   async getPriceHistory(sid, pid) { return [...(this.db.history[sid]?.[pid] || [])].sort((a, b) => a.ts - b.ts); }
   onAuth(cb) { this.authCbs.push(cb); setTimeout(() => cb(this.user), 30); }
+  async isAdmin(uid) { return !!uid && this.db.admins?.[uid] === true; }
   _setUser(u) { this.user = u; this.authCbs.forEach(cb => cb(u)); }
   async signIn(email, pass) {
     if (email === 'demo@lango.app' && pass === 'demo1234') { this._setUser({ uid: 'demo-uid', email }); return { user: this.user }; }
