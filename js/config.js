@@ -43,9 +43,10 @@ export const TILE_LAYERS = {
 };
 // Fallback tile source used once per tile if the primary CDN errors.
 export const TILE_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-// Firebase AI Logic App Check (reCAPTCHA v3) site key — set after console setup.
-// Empty = AI extraction reports AI_NOT_CONFIGURED gracefully. Never put API keys here.
-export const AI_APPCHECK_SITE_KEY = '';
+// Firebase AI Logic App Check (reCAPTCHA Enterprise / Fraud Defense) site key.
+// Public key — safe in browser code. Empty = AI reports AI_NOT_CONFIGURED.
+// Never put API keys or the reCAPTCHA secret key here.
+export const AI_APPCHECK_SITE_KEY = '6LdvjkkuAAAAAGYHJjGJqlX8B4xa7eeT3SmQH6ew';
 /* ── Category taxonomy: ALL commerce, no limits (Lotfi, 16 Dec 2026) ──
    Existing ids (food/clothing/beauty/pharmacy/electronics/home/general) are
    kept for data compatibility; new ids extend coverage to every trade. */

@@ -245,9 +245,11 @@ sheet/tab 60 fps before and after.
 9. AI shelf extraction (Phase 2): js/ai-extract.js — demo mock (5 rows),
    live via Firebase AI Logic + App Check (no browser API key); editable
    review table → save through Data.saveProduct; corrections → ai_corrections.
-   Console still needed: enable AI Logic (Gemini API), App Check reCAPTCHA v3
-   site key → AI_APPCHECK_SITE_KEY in js/config.js, enforcement, republish
-   firebase-rules.json (ai_corrections node added).
+   Console: AI Logic (Gemini API) enabled; App Check registered with
+   reCAPTCHA Enterprise (Fraud Defense — Classic v3 deprecated), site key
+   in AI_APPCHECK_SITE_KEY (js/config.js), provider
+   ReCaptchaEnterpriseProvider; republish firebase-rules.json
+   (ai_corrections node added).
 10. Barcode upgrade: html5-qrcode replaced by @zxing/library 0.21.3
     (vendor/zxing.min.js, TRY_HARDER, EAN-13/8, UPC-A/E, Code128/39, ITF, QR,
     DataMatrix; inverted retry). Lookup chain: local barcode_index → Open Food

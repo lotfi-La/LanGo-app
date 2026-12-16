@@ -2,7 +2,7 @@
 //
 // Self-contained module: imports NO app files. Everything arrives via `opts`.
 // No Gemini API key ever appears in browser code — calls go through Firebase
-// AI Logic, protected by Firebase App Check (reCAPTCHA v3).
+// AI Logic, protected by Firebase App Check (reCAPTCHA Enterprise).
 //
 // Exported API:
 //   extractFromImage(file, opts)      -> Promise<{rows, source:'mock'|'ai', model?}>
@@ -12,7 +12,7 @@
 // opts = {
 //   demo: boolean,               // true -> deterministic local mock (offline)
 //   firebaseApp: app | null,     // initialized FirebaseApp (live path)
-//   appCheckSiteKey: string,     // reCAPTCHA v3 site key (public); '' = not set up yet
+//   appCheckSiteKey: string,     // reCAPTCHA Enterprise site key (public); '' = not set up yet
 //   lang: 'ar' | 'en',           // prompt language (default 'ar')
 //   model?: string,              // optional model override
 //   sdkVersion?: string          // optional gstatic SDK version override
@@ -286,8 +286,14 @@ function loadSdk(version) {
 
 function initAppCheckOnce(acMod, app, siteKey) {
   if (!siteKey || appCheckDone.has(app)) return;
+  // App Check registration uses reCAPTCHA Enterprise (Fraud Defense);
+  // Classic v3 is deprecated in the console.
+  const Provider = acMod.ReCaptchaEnterpriseProvider;
+  if (typeof Provider !== 'function') {
+    throw new Error('ReCaptchaEnterpriseProvider is not exported by this firebase-app-check build.');
+  }
   acMod.initializeAppCheck(app, {
-    provider: new acMod.ReCaptchaV3Provider(siteKey),
+    provider: new Provider(siteKey),
     isTokenAutoRefreshEnabled: true
   });
   appCheckDone.add(app);
