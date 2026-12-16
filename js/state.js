@@ -15,7 +15,7 @@ export const S = {
   drawerProducts: {},
   drawerCat: 'all', drawerOffersOnly: false,
   // single filter state (audit fix: v1 had two divergent filter sheets)
-  filters: { q: '', cat: 'all', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' },
+  filters: { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' },
   travelCost: Number(localStorage.getItem('lango_travel_cost')) || DEFAULT_TRAVEL_COST,
   favorites: JSON.parse(localStorage.getItem('lango_favorites') || '[]'),
   basket: JSON.parse(localStorage.getItem('lango_basket') || '[]'),       // [{name, qty}]

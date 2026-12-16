@@ -2,13 +2,19 @@
 // Audit ideas applied: §3.1 cheapest-total (price + travel), §3.2 basket totals,
 // §3.6 shareable comparison, B2 watchlist with target prices.
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, saveBasket, saveWatchlist } from './state.js';
-import { $, $$, esc, bdi, num, toast, debounce, fmtDist, shareText } from './utils.js';
+import { $, $$, esc, bdi, num, toast, toastAction, debounce, fmtDist, shareText } from './utils.js';
 import { t, fmt, curLang } from './i18n.js';
 import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
 import { loadAllProducts, openDrawer } from './stores.js';
 
-const norm = s => (s || '').toLowerCase().trim();
+// Strong Arabic-aware normalization so the same product typed/stored with
+// ة/ه, ى/ي, diacritics or Arabic-Indic digits never duplicates in the basket.
+const norm = s => (s || '').toLowerCase().trim()
+  .replace(/[ً-ٰٟ]/g, '')
+  .replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ؤئ]/g, 'ء')
+  .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+  .replace(/\s+/g, ' ');
 const travelCost = distKm => distKm == null ? null : Math.round(2 * distKm * S.travelCost);
 
 /* ═══════════ PRICE COMPARISON ═══════════ */
@@ -82,10 +88,40 @@ function renderCompResults() {
 
 /* ═══════════ BASKET ═══════════ */
 export const isInBasket = name => S.basket.some(i => norm(i.name) === norm(name));
+export const basketQty = name => S.basket.find(i => norm(i.name) === norm(name))?.qty || 0;
+// Repair any already-saved duplicated lines (same normalized name) by merging.
+export function dedupeBasket() {
+  const seen = new Map();
+  for (const i of S.basket) {
+    const k = norm(i.name);
+    if (seen.has(k)) seen.get(k).qty += i.qty || 1;
+    else seen.set(k, { name: i.name, qty: i.qty || 1 });
+  }
+  const merged = [...seen.values()];
+  if (merged.length !== S.basket.length) { S.basket = merged; saveBasket(); }
+}
 export function addToBasket(name) {
+  dedupeBasket();
   const ex = S.basket.find(i => norm(i.name) === norm(name));
   if (ex) ex.qty += 1; else S.basket.push({ name, qty: 1 });
   saveBasket();
+  return basketQty(name);
+}
+export function setBasketQty(name, qty) {
+  dedupeBasket();
+  const ix = S.basket.findIndex(i => norm(i.name) === norm(name));
+  if (qty < 1) { if (ix >= 0) removeBasketItem(ix); return 0; }
+  if (ix >= 0) S.basket[ix].qty = qty; else S.basket.push({ name, qty });
+  saveBasket();
+  return qty;
+}
+export function removeBasketItem(ix) {
+  const [gone] = S.basket.splice(ix, 1);
+  saveBasket();
+  if (gone) toastAction(t.removedFromBasket(gone.name), t.undo, () => {
+    S.basket.splice(Math.min(ix, S.basket.length), 0, gone);
+    saveBasket();
+  });
 }
 function basketSuggestions(q) {
   const names = new Set();
@@ -102,7 +138,7 @@ function computeBasket() {
     let sum = 0, missing = 0; const lines = [];
     for (const item of S.basket) {
       const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && !p.hide_price);
-      if (match) { const pr = effPrice(match) * item.qty; sum += pr; lines.push({ name: item.name, qty: item.qty, price: pr }); }
+      if (match) { const unit = effPrice(match); sum += unit * item.qty; lines.push({ name: item.name, qty: item.qty, unit, price: unit * item.qty }); }
       else { missing++; lines.push({ name: item.name, qty: item.qty, price: null }); }
     }
     if (lines.some(l => l.price != null)) rows.push({ sid, store, sum, missing, lines, dist: distTo(store) });
@@ -111,16 +147,17 @@ function computeBasket() {
   return rows;
 }
 export function renderBasket() {
+  dedupeBasket();
   const badge = $('basket-badge');
   const n = S.basket.reduce((a, i) => a + i.qty, 0);
   badge.hidden = !n; badge.textContent = n;
   $('basket-items').innerHTML = S.basket.length ? S.basket.map((i, ix) => `
     <div class="basket-item">
       <span class="nm">${esc(i.name)}</span>
-      <span class="qty-ctrl">
-        <button class="qty-btn" data-qty="${ix}:-1">−</button><b>${i.qty}</b><button class="qty-btn" data-qty="${ix}:1">+</button>
+      <span class="qty-ctrl" role="group" aria-label="${esc(t.qtyLbl)}">
+        <button class="qty-btn" data-qty="${ix}:-1" aria-label="−">−</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="+">+</button>
       </span>
-      <button class="fav-remove" data-basket-rm="${ix}" aria-label="Remove">✕</button>
+      <button class="fav-remove" data-basket-rm="${ix}" aria-label="${esc(t.removeLbl)}">✕</button>
     </div>`).join('') : `<div class="sheet-sub">${t.basketEmpty}</div>`;
   const rows = computeBasket();
   $('basket-results').innerHTML = !S.basket.length ? '' : rows.length ? rows.map((r, i) => `
@@ -131,7 +168,7 @@ export function renderBasket() {
         <span class="basket-sum">${fmt(r.sum)}</span>
       </div>
       <div class="basket-lines">
-        ${r.lines.map(l => l.price != null ? `${bdi(l.name)} ${num(`×${l.qty}`)} — ${bdi(fmt(l.price))}` : `<span class="basket-missing">${bdi(l.name)} — ${t.basketMissing}</span>`).join('<br>')}
+        ${r.lines.map(l => l.price != null ? `${bdi(l.name)} ${num(`×${l.qty}`)}${l.qty > 1 ? ` (${bdi(fmt(l.unit))})` : ''} — ${bdi(fmt(l.price))}` : `<span class="basket-missing">${bdi(l.name)} — ${t.basketMissing}</span>`).join('<br>')}
         ${r.missing ? `<br><span class="basket-missing">${t.basketPartial(r.missing)}</span>` : ''}
         ${r.dist != null ? `<br>📍 ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}` : ''}
       </div>
@@ -220,9 +257,9 @@ export function initCompareEvents() {
     const cc = e.target.closest('[data-comp-store]');
     if (cc) { closeSheet('comp-sheet'); flyToStore(cc.dataset.compStore); setTimeout(() => openDrawer(cc.dataset.compStore), 700); }
     const q = e.target.closest('[data-qty]');
-    if (q) { const [ix, d] = q.dataset.qty.split(':'); const i = S.basket[+ix]; if (i) { i.qty += +d; if (i.qty < 1) S.basket.splice(+ix, 1); saveBasket(); renderBasket(); } }
+    if (q) { const [ix, d] = q.dataset.qty.split(':'); const i = S.basket[+ix]; if (i) { const nq = i.qty + +d; if (nq < 1) removeBasketItem(+ix); else { i.qty = nq; saveBasket(); } renderBasket(); } }
     const rm = e.target.closest('[data-basket-rm]');
-    if (rm) { S.basket.splice(+rm.dataset.basketRm, 1); saveBasket(); renderBasket(); }
+    if (rm) { removeBasketItem(+rm.dataset.basketRm); renderBasket(); }
     const sug = e.target.closest('[data-suggest]');
     if (sug) { addToBasket(sug.dataset.suggest); $('basket-search').value = ''; $('basket-suggest').innerHTML = ''; renderBasket(); }
     const bo = e.target.closest('[data-basket-open]');

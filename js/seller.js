@@ -1,8 +1,11 @@
 // LanGo v2 — seller area: auth, dashboard, store/product management, barcode, admin
 import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
 import { $, $$, esc, safeImg, toast, timeSince, compressToBase64, starsHTML } from './utils.js';
-import { t, fmt, catLabel, curLang } from './i18n.js';
-import { CAT_EMOJI, CATEGORY_IDS, DEMO, VIP_LIMIT } from './config.js';
+import { t, fmt, catLabel, subcatLabel, specLabel, curLang } from './i18n.js';
+import { CAT_EMOJI, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
+import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, loadRecentScans, pushRecentScan } from './barcode.js';
+import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
+import { extractFromImage, buildCorrectionRecord } from './ai-extract.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
@@ -119,6 +122,7 @@ async function selectSellerStore(id) {
     renderMentions();
     renderRequests();
     renderAnalytics();
+    maybeOpenWizard();
   } catch {
     $('inv-list').innerHTML = emptyState('❌', t.loadErr, '', `<br><button class="btn-soft" onclick="document.querySelector('[data-seller-store=\\'${id}\\']')?.click()">${t.retryLoad}</button>`);
   }
@@ -198,6 +202,34 @@ function setStatusMode(mode) {
   $('manual-open-row').style.display = mode === 'manual' ? 'flex' : 'none';
   $('auto-time-row').hidden = mode !== 'auto';
 }
+/* ── taxonomy helpers: subcategory selects + category-aware spec fields ── */
+function fillSubcat(selectId, cat, current = '') {
+  const sel = $(selectId); if (!sel) return;
+  const subs = SUBCATS[cat] || [];
+  sel.innerHTML = `<option value="">${esc(t.subcatNone)}</option>` + subs.map(sc =>
+    `<option value="${sc}" ${sc === current ? 'selected' : ''}>${esc(subcatLabel(sc))}</option>`).join('');
+  sel.disabled = !subs.length;
+}
+function renderSpecs(cat, specs = {}) {
+  const host = $('p-specs'); if (!host) return;
+  const fields = CAT_FIELDS[cat] || [];
+  host.innerHTML = fields.length ? `<div class="f-section">${esc(t.specsLbl)}</div>` + fields.map(f => `
+    <label class="f-label">${esc(specLabel(f))}</label>
+    <input class="f-input" data-spec="${f}" type="text" value="${esc(specs[f] || '')}">`).join('') : '';
+}
+function readSpecs() {
+  const specs = {};
+  $$('#p-specs [data-spec]').forEach(el => { const v = el.value.trim(); if (v) specs[el.dataset.spec] = v; });
+  return specs;
+}
+function syncStoreCatUI(cat, subcat = '', custom = '') {
+  fillSubcat('s-subcat', cat, subcat);
+  const c = $('s-cat-custom');
+  c.hidden = cat !== 'other';
+  c.placeholder = t.catCustomPh;
+  c.value = custom || '';
+}
+
 export function openStoreForm(editId = null, presetName = '') {
   editingStoreId = editId;
   $('store-form-title').textContent = editId ? t.editStoreTitle : t.addStoreTitle;
@@ -208,7 +240,8 @@ export function openStoreForm(editId = null, presetName = '') {
     const s = S.stores[editId] || {};
     $('s-name').value = s.name || ''; $('s-addr').value = s.location?.address_name || '';
     $('s-phone').value = s.phone || ''; $('s-wa').value = s.whatsapp || '';
-    $('s-cat').value = s.category || 'food';
+    $('s-cat').value = s.category || 'general';
+    syncStoreCatUI($('s-cat').value, s.subcategory || '', s.category_custom || '');
     setStatusMode(s.status_mode || 'manual');
     switches.open.set(!!s.is_open);
     $('s-open-time').value = s.opening_time || '08:00';
@@ -221,7 +254,8 @@ export function openStoreForm(editId = null, presetName = '') {
   } else {
     ['s-name', 's-addr', 's-phone', 's-wa'].forEach(id => $(id).value = '');
     if (presetName) $('s-name').value = presetName;
-    $('s-cat').value = 'food';
+    $('s-cat').value = 'general';
+    syncStoreCatUI('general');
     setStatusMode('auto'); // audit idea §3.5: hours-based status by default
     switches.open.set(true);
     $('s-open-time').value = '08:00'; $('s-close-time').value = '22:00';
@@ -244,7 +278,10 @@ async function saveStore() {
     catch (e) { toast(t.uploadFail); }
   }
   const data = {
-    name, category: $('s-cat').value, status_mode: statusMode,
+    name, category: $('s-cat').value,
+    subcategory: $('s-subcat').value || null,
+    category_custom: $('s-cat').value === 'other' ? ($('s-cat-custom').value.trim() || null) : null,
+    status_mode: statusMode,
     is_open: statusMode === 'manual' ? switches.open.get() : statusMode === '24h' ? true
       : storeIsOpen({ status_mode: 'auto', opening_time: $('s-open-time').value, closing_time: $('s-close-time').value }),
     opening_time: $('s-open-time').value, closing_time: $('s-close-time').value,
@@ -283,7 +320,9 @@ function resetProductForm() {
   $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
   ['p-name', 'p-price', 'p-offer', 'p-desc', 'p-img-url'].forEach(id => $(id).value = '');
   delete $('p-name').dataset.barcode;
-  $('p-cat').value = 'food';
+  $('p-cat').value = S.stores[S.selectedSellerStoreId]?.category || 'general';
+  fillSubcat('p-subcat', $('p-cat').value);
+  renderSpecs($('p-cat').value);
   switches.avail.set(true); switches.hide.set(false);
   $('p-price').disabled = false; $('p-price').style.opacity = '1';
   $('p-img-file').value = '';
@@ -309,7 +348,9 @@ async function editProduct(storeId, prodId) {
   if (p.barcode) $('p-name').dataset.barcode = p.barcode;
   const img = safeImg(p.image_url);
   if (img) { const pv = $('img-preview'); pv.src = img; pv.hidden = false; $('img-hint').textContent = t.uploadHint; }
-  $('p-cat').value = p.category || 'food';
+  $('p-cat').value = p.category || 'general';
+  fillSubcat('p-subcat', $('p-cat').value, p.subcategory || '');
+  renderSpecs($('p-cat').value, p.specs || {});
   switches.avail.set(!!p.in_stock); switches.hide.set(!!p.hide_price);
   $('p-price').disabled = !!p.hide_price; $('p-price').style.opacity = p.hide_price ? '.4' : '1';
   openSheet('product-form-sheet');
@@ -337,7 +378,8 @@ async function saveProduct() {
     name, price: hidePrice ? 0 : price,
     offer_price: (!hidePrice && !isNaN(offer) && offer > 0 && offer < price) ? offer : null,
     image_url: imageUrl, description: $('p-desc').value.trim() || null,
-    category: $('p-cat').value, in_stock: switches.avail.get(), hide_price: hidePrice,
+    category: $('p-cat').value, subcategory: $('p-subcat').value || null, specs: readSpecs(),
+    in_stock: switches.avail.get(), hide_price: hidePrice,
     barcode: $('p-name').dataset.barcode || null, updated_at: Date.now()
   };
   data.created_at = prev?.created_at || Date.now();
@@ -408,77 +450,352 @@ function exportCSV() {
   toast(t.exported);
 }
 
-/* ═══════════ BARCODE (lazy-loaded library) ═══════════ */
-let scanner = null, scanning = false;
+/* ═══════════ BARCODE (ZXing engine + multi-source lookup) ═══════════ */
+let scanner = null, torchOn = false;
+const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, upcitemdb: t.bcSourceUpc });
+function renderRecentScans() {
+  const el = $('bc-recent'); if (!el) return;
+  const rec = loadRecentScans();
+  el.innerHTML = rec.length ? `<div class="rc-title">${t.bcRecent}</div>` + rec.slice(0, 4).map(r =>
+    `<button data-recent="${esc(r.code)}">${esc(r.code)}${r.name ? ' · ' + esc(r.name) : ''}</button>`).join('') : '';
+}
 async function openScanner() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
   $('barcode-modal').hidden = false;
   $('manual-barcode').value = '';
-  $('barcode-status').textContent = t.barcodeStatus;
-  try {
-    if (!window.Html5Qrcode) {
-      await new Promise((res, rej) => {
-        const sc = document.createElement('script');
-        sc.src = 'vendor/html5-qrcode.min.js';
-        sc.onload = res; sc.onerror = rej;
-        document.head.appendChild(sc);
-      });
+  $('bc-result').hidden = true;
+  $('barcode-status').textContent = t.bcScanning;
+  renderRecentScans();
+  scanner = createScanner({
+    videoEl: $('barcode-video'),
+    onResult: code => { handleScannedCode(code); },
+    onState: (st, detail) => {
+      if (st === 'scanning') {
+        $('barcode-status').textContent = t.bcScanning;
+        $('btn-bc-torch').hidden = !detail?.torch;
+      } else if (st === 'error') toast(t.camUnavailable);
     }
-    startScanner();
-  } catch { toast(t.camUnavailable); }
-}
-function startScanner() {
-  if (scanner) { try { scanner.stop(); } catch { /* ignore */ } }
-  scanner = new Html5Qrcode('barcode-reader');
-  scanning = true;
-  const F = Html5QrcodeSupportedFormats;
-  scanner.start(
-    { facingMode: 'environment' },
-    { fps: 12, qrbox: { width: 260, height: 160 }, formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.QR_CODE], aspectRatio: 1.5 },
-    async code => {
-      if (!scanning) return;
-      scanning = false;
-      $('barcode-status').textContent = '✅ ' + code;
-      await closeScanner();
-      lookupBarcode(code);
-    },
-    () => { }
-  ).catch(() => toast(t.camUnavailable));
+  });
 }
 async function closeScanner() {
-  scanning = false;
-  try { if (scanner) await scanner.stop(); } catch { /* ignore */ }
-  scanner = null;
+  try { scanner?.stop(); } catch { /* ignore */ }
+  scanner = null; torchOn = false;
   $('barcode-modal').hidden = true;
 }
-async function lookupBarcode(code) {
-  toast(`⏳ ${code}`, 5000);
-  let name = '', image = '', brand = '', local = false;
-  try {
-    const d = await Data.barcodeLookup(code);
-    if (d) { name = d.name || ''; image = d.image_url || ''; brand = d.brand || ''; local = true; }
-  } catch { /* ignore */ }
-  if (!local) {
-    try {
-      const res = await fetch(`https://world.openfoodfacts.org/api/v0/product/${code}.json`);
-      const data = await res.json();
-      if (data.status === 1 && data.product) {
-        const p = data.product;
-        name = p.product_name_ar || p.product_name_en || p.product_name || p.generic_name_ar || p.generic_name || '';
-        brand = p.brands || '';
-        image = (p.image_front_url || p.image_url || '').replace(/\.(200|small|thumb)\./g, '.400.');
-      }
-    } catch { /* ignore */ }
+async function handleScannedCode(code) {
+  $('barcode-status').textContent = t.bcFound(code);
+  const res = $('bc-result');
+  res.hidden = false;
+  res.innerHTML = `⏳ ${esc(t.bcSearching)}`;
+  let out;
+  try { out = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c)); }
+  catch { out = { found: false, code }; }
+  pushRecentScan({ code, name: out?.name || '' });
+  renderRecentScans();
+  if (out?.found) {
+    res.innerHTML = `✅ ${esc(out.name || code)}<span class="src">${esc(SRC_LABEL()[out.source] || '')}</span>`;
+    setTimeout(() => { closeScanner(); openProductFormWithBarcode(code, out); }, 900);
+  } else {
+    res.innerHTML = `⚠️ ${esc(t.bcNotFound(code))}<br><button class="btn-primary small" id="bc-add-manual">${t.bcAddManual}</button>`;
+    $('bc-add-manual').addEventListener('click', () => { closeScanner(); openProductFormWithBarcode(code, null); });
   }
+}
+function openProductFormWithBarcode(code, info) {
   openProductForm();
   setTimeout(() => {
-    const display = name && brand && !name.includes(brand) ? `${name} — ${brand}` : name;
+    const name = info?.name || '';
+    const display = name && info?.brand && !name.includes(info.brand) ? `${name} — ${info.brand}` : name;
     $('p-name').value = display;
     $('p-name').dataset.barcode = code;
-    if (image) { $('p-img-url').value = image; const pv = $('img-preview'); pv.src = image; pv.hidden = false; }
-    toast(display ? `✅ ${display}` : `⚠️ ${code}`, 3500);
-    setTimeout(() => $('p-price').focus(), 350);
+    if (info?.categoryGuess) { $('p-cat').value = info.categoryGuess; fillSubcat('p-subcat', info.categoryGuess); renderSpecs(info.categoryGuess); }
+    if (info?.image_url) { $('p-img-url').value = info.image_url; const pv = $('img-preview'); pv.src = info.image_url; pv.hidden = false; }
+    setTimeout(() => $(display ? 'p-price' : 'p-name').focus(), 350);
   }, 300);
+}
+
+/* ═══════════ POS IMPORT ═══════════ */
+let importState = null; // {headers, rows, mapping, preview, mode}
+async function ensureXlsxParser() {
+  if (window.readXlsxFile) return;
+  await new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = 'vendor/read-excel-file.min.js';
+    sc.onload = res; sc.onerror = rej;
+    document.head.appendChild(sc);
+  }).catch(() => {});
+}
+function existingByBarcode() {
+  const m = new Map();
+  for (const [pid, p] of Object.entries(sellerProducts)) if (p.barcode) m.set(String(p.barcode), pid);
+  return m;
+}
+function openImport() {
+  if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
+  importState = null;
+  $('import-step2').hidden = true;
+  $('import-file-name').textContent = '';
+  openSheet('import-sheet');
+}
+async function onImportFile(file) {
+  if (!file) return;
+  $('import-file-name').textContent = file.name;
+  try {
+    await ensureXlsxParser();
+    const { headers, rows } = await parsePosFile(file);
+    const mapping = detectMapping(headers);
+    importState = { headers, rows, mapping, mode: 'update' };
+    renderImportMapping();
+    $('import-step2').hidden = false;
+    refreshImportPreview();
+  } catch { toast(t.importErrFile); }
+}
+const MAP_FIELDS = ['barcode', 'name', 'price', 'offerPrice', 'category', 'quantity'];
+function renderImportMapping() {
+  const { headers, mapping } = importState;
+  const lbl = { barcode: t.colBarcode, name: t.colName, price: t.colPrice, offerPrice: t.colOffer, category: t.colCategory, quantity: t.colQty };
+  $('import-mapping').innerHTML = MAP_FIELDS.map(f => `
+    <div class="map-row"><label>${lbl[f]}</label>
+      <select data-map="${f}">
+        <option value="-1">${t.colNone}</option>
+        ${headers.map((h, i) => `<option value="${i}" ${mapping[f] === i ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+      </select>
+    </div>`).join('');
+  $$('#import-mapping [data-map]').forEach(sel => sel.addEventListener('change', () => {
+    const v = +sel.value;
+    importState.mapping[sel.dataset.map] = v >= 0 ? v : null;
+    refreshImportPreview();
+  }));
+}
+function refreshImportPreview() {
+  const { rows, mapping, mode } = importState;
+  const preview = buildPreview(rows, mapping, existingByBarcode());
+  importState.preview = preview;
+  const plan = planImport(preview, mode);
+  importState.plan = plan;
+  $('import-stats').textContent = t.importStats(preview.stats.ok + preview.stats.warn, preview.stats.warn, preview.stats.error, preview.stats.duplicates);
+  const rowsHtml = preview.items.slice(0, 60).map(it => `
+    <tr class="row-${it.status}">
+      <td>${esc(it.name || '—')}${it.issues.length ? `<span class="issue">${esc(it.issues.map(x => t.issues?.[x] || x).join(' · '))}</span>` : ''}</td>
+      <td class="num-cell">${it.barcode ? esc(it.barcode) : '—'}</td>
+      <td class="num-cell">${it.price != null ? esc(fmt(it.price)) : '—'}</td>
+      <td>${esc(catLabel(it.category))}</td>
+      <td>${it.existingId ? '🔄' : '🆕'}</td>
+    </tr>`).join('');
+  $('import-table').innerHTML = `<tr><th>${t.colName}</th><th>${t.colBarcode}</th><th>${t.colPrice}</th><th>${t.colCategory}</th><th></th></tr>` + rowsHtml;
+  const n = plan.creates.length + plan.updates.length;
+  const btn = $('btn-import-do');
+  btn.textContent = t.importDo(n);
+  btn.disabled = n === 0 || mapping.name == null || mapping.price == null;
+  if (mapping.name == null || mapping.price == null) $('import-stats').textContent = t.importNeedMap;
+}
+async function doImport() {
+  const plan = importState?.plan; if (!plan) return;
+  const btn = $('btn-import-do');
+  setBusy(btn, true, t.saving);
+  let created = 0, updated = 0;
+  try {
+    for (const it of plan.creates) {
+      const data = { ...toProductData(it), created_at: Date.now(), updated_at: Date.now() };
+      const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, null, null);
+      sellerProducts = all; created++;
+    }
+    for (const it of plan.updates) {
+      const prev = sellerProducts[it.existingId] || {};
+      const data = { ...prev, ...toProductData(it), created_at: prev.created_at || Date.now(), updated_at: Date.now() };
+      const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, it.existingId, effPrice(prev));
+      sellerProducts = all; updated++;
+    }
+    closeSheet('import-sheet');
+    toast(t.importDone(created, updated, plan.skipped.length));
+    renderInventory(); renderAttention();
+    emit('products:changed');
+    maybeWizardDone();
+  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  finally { setBusy(btn, false); }
+}
+function downloadImportSample() {
+  const csv = '\uFEFFCode-barres;Nom;Prix;Catégorie;Quantité\n6194002800011;حليب كانديا 1ل;130;Produits alimentaires;24\n3017620422003;Nutella 400g;1150;Produits alimentaires;12\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'lango-import-sample.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+/* ═══════════ RAPID SCAN (laser keyboard-wedge) ═══════════ */
+let rapidCount = 0, rapidBusy = false;
+function beep(ok = true) {
+  try {
+    const ctx = beep._ctx || (beep._ctx = new (window.AudioContext || window.webkitAudioContext)());
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = ok ? 880 : 220; o.type = 'sine';
+    g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + (ok ? 0.09 : 0.18));
+  } catch { /* no audio */ }
+  navigator.vibrate?.(ok ? 30 : [40, 40, 40]);
+}
+function openRapid() {
+  if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
+  rapidCount = 0;
+  $('rapid-input').value = '';
+  $('rapid-input').placeholder = t.rapidPlaceholder;
+  $('rapid-log').innerHTML = '';
+  $('rapid-pending').innerHTML = '';
+  $('rapid-count').textContent = t.rapidCount(0);
+  openSheet('rapid-sheet');
+  setTimeout(() => $('rapid-input').focus(), 350);
+}
+function rapidLog(html) {
+  const el = document.createElement('div');
+  el.className = 'rapid-item'; el.innerHTML = html;
+  $('rapid-log').prepend(el);
+  rapidCount++;
+  $('rapid-count').textContent = t.rapidCount(rapidCount);
+}
+async function onRapidCode(code) {
+  if (rapidBusy || !code) return;
+  rapidBusy = true;
+  try {
+    const existingId = existingByBarcode().get(code);
+    if (existingId) {
+      const p = sellerProducts[existingId];
+      rapidLog(`<span>🔄</span><span class="grow">${esc(p.name)}</span><span>${esc(fmt(effPrice(p)))}</span>`);
+      beep(true);
+      return;
+    }
+    let info = null;
+    try { info = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c)); } catch { /* offline */ }
+    pushRecentScan({ code, name: info?.name || '' });
+    const name = info?.found ? (info.brand && info.name && !info.name.includes(info.brand) ? `${info.name} — ${info.brand}` : info.name) : '';
+    $('rapid-pending').innerHTML = `
+      <div class="rapid-pending-card">
+        <b>${esc(t.rapidUnknown(code))}</b>
+        <div class="row">
+          <input id="rapid-name" placeholder="${esc(t.colName)}" value="${esc(name)}">
+          <input id="rapid-price" type="number" min="0" placeholder="${esc(t.colPrice)}">
+          <button class="btn-primary small" id="rapid-save">${t.rapidSave}</button>
+        </div>
+      </div>`;
+    beep(false);
+    $('rapid-save').addEventListener('click', async () => {
+      const nm = $('rapid-name').value.trim();
+      const pr = parseFloat($('rapid-price').value);
+      if (!nm || isNaN(pr) || pr < 0) return;
+      const data = { name: nm, price: pr, offer_price: null, image_url: info?.image_url || null, description: null,
+        category: info?.categoryGuess || 'general', in_stock: true, hide_price: pr === 0, barcode: code,
+        created_at: Date.now(), updated_at: Date.now() };
+      const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, null, null);
+      sellerProducts = all;
+      $('rapid-pending').innerHTML = '';
+      rapidLog(`<span>✅</span><span class="grow">${esc(nm)}</span><span>${esc(fmt(pr))}</span>`);
+      beep(true);
+      renderInventory(); renderAttention();
+      emit('products:changed');
+      $('rapid-input').focus();
+    });
+    $('rapid-price').focus();
+  } finally { rapidBusy = false; }
+}
+
+/* ═══════════ AI SHELF EXTRACTION ═══════════ */
+let aiRows = [], aiOriginals = [];
+function openAi() {
+  if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
+  aiRows = []; aiOriginals = [];
+  $('ai-step2').hidden = true; $('ai-working').hidden = true; $('ai-preview').hidden = true;
+  openSheet('ai-sheet');
+}
+async function onAiFile(file) {
+  if (!file) return;
+  const pv = $('ai-preview');
+  pv.src = URL.createObjectURL(file); pv.hidden = false;
+  $('ai-working').hidden = false; $('ai-step2').hidden = true;
+  try {
+    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang });
+    const rows = Array.isArray(out) ? out : (out?.rows || []);
+    aiOriginals = rows.map(r => ({ ...r }));
+    aiRows = rows.map(r => ({ ...r }));
+    if (!aiRows.length) { toast(t.aiNoRows); return; }
+    renderAiTable();
+    $('ai-step2').hidden = false;
+  } catch (e) {
+    toast(e.code === 'AI_NOT_CONFIGURED' ? t.aiErrNotConfigured : t.aiErrGeneric);
+  } finally { $('ai-working').hidden = true; }
+}
+function renderAiTable() {
+  $('ai-table').innerHTML = `<tr><th>${t.colName}</th><th>${t.colPrice}</th><th>${t.colCategory}</th><th>${t.colBarcode}</th><th></th></tr>` +
+    aiRows.map((r, i) => `
+    <tr>
+      <td><input data-ai="name" data-i="${i}" value="${esc(r.name || '')}"></td>
+      <td class="num-cell"><input data-ai="price" data-i="${i}" type="number" min="0" value="${r.price ?? ''}"></td>
+      <td><select data-ai="category" data-i="${i}">${CATEGORY_IDS.map(c => `<option value="${c}" ${r.category === c ? 'selected' : ''}>${esc(catLabel(c))}</option>`).join('')}</select></td>
+      <td class="num-cell"><input data-ai="barcode" data-i="${i}" value="${esc(r.barcode || '')}"></td>
+      <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${i}" aria-label="${esc(t.delRow)}">🗑️</button></td>
+    </tr>`).join('');
+  $$('#ai-table [data-ai]').forEach(el => el.addEventListener('input', () => {
+    const i = +el.dataset.i;
+    aiRows[i][el.dataset.ai] = el.dataset.ai === 'price' ? parseFloat(el.value) : el.value;
+    paintAiSave();
+  }));
+  $$('#ai-table [data-ai-del]').forEach(b => b.addEventListener('click', () => {
+    aiRows.splice(+b.dataset.aiDel, 1); aiOriginals.splice(+b.dataset.aiDel, 1);
+    renderAiTable();
+  }));
+  paintAiSave();
+}
+function paintAiSave() {
+  const n = aiRows.filter(r => String(r.name || '').trim() && r.price > 0).length;
+  const btn = $('btn-ai-save');
+  btn.textContent = t.aiSaveAll(n);
+  btn.disabled = n === 0;
+}
+async function saveAiRows() {
+  const btn = $('btn-ai-save');
+  setBusy(btn, true, t.saving);
+  let saved = 0;
+  try {
+    for (let i = 0; i < aiRows.length; i++) {
+      const r = aiRows[i];
+      const name = String(r.name || '').trim();
+      const price = parseFloat(r.price);
+      if (!name || isNaN(price) || price <= 0) continue;
+      const barcode = String(r.barcode || '').replace(/\D/g, '') || null;
+      const existingId = barcode ? existingByBarcode().get(barcode) : null;
+      const prev = existingId ? sellerProducts[existingId] : null;
+      const data = { ...(prev || {}), name, price, offer_price: prev?.offer_price && prev.offer_price < price ? prev.offer_price : null,
+        image_url: prev?.image_url || null, description: prev?.description || null,
+        category: CATEGORY_IDS.includes(r.category) ? r.category : 'general',
+        in_stock: true, hide_price: false, barcode, created_at: prev?.created_at || Date.now(), updated_at: Date.now() };
+      const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, existingId, prev ? effPrice(prev) : null);
+      sellerProducts = all; saved++;
+      const rec = buildCorrectionRecord(aiOriginals[i] || {}, r, S.selectedSellerStoreId);
+      if (rec.changed.length) Data.saveAiCorrection(rec).catch(() => {});
+    }
+    closeSheet('ai-sheet');
+    toast(t.aiSaved(saved));
+    renderInventory(); renderAttention();
+    emit('products:changed');
+    maybeWizardDone();
+  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  finally { setBusy(btn, false); }
+}
+
+/* ═══════════ FIRST-LOGIN WIZARD ═══════════ */
+const wizardSeenKey = () => `lango_wizard_seen_${S.user?.uid || ''}`;
+function maybeOpenWizard() {
+  if (!S.user || !S.selectedSellerStoreId) return;
+  if (localStorage.getItem(wizardSeenKey())) return;
+  if (Object.keys(sellerProducts).length > 0) { localStorage.setItem(wizardSeenKey(), '1'); return; }
+  openWizard(true);
+}
+function openWizard(first = false) {
+  if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
+  $('wiz-head').textContent = first ? t.wizWelcome : t.wizTitle;
+  $('wiz-sub').textContent = t.wizSub;
+  openSheet('wizard-sheet');
+}
+function maybeWizardDone() {
+  localStorage.setItem(wizardSeenKey(), '1');
 }
 
 /* ═══════════ ADMIN (real dashboard per spec: stats, suspend/ban, VIP, delete) ═══════════ */
@@ -623,7 +940,7 @@ export function initSellerEvents() {
     if (authMode !== 'register') return;
     const s = passStrength(e.target.value);
     const meter = $('pass-meter');
-    meter.style.setProperty('--w', `${Math.min(100, s * 20)}%`);
+    meter.style.setProperty('--w', String(Math.min(1, s / 5)));
     meter.style.setProperty('--c', s <= 2 ? 'var(--red)' : s <= 3 ? 'var(--amber)' : 'var(--green)');
     $('pass-meter-lbl').textContent = e.target.value ? (s <= 2 ? t.passWeak : s <= 3 ? t.passMid : t.passStrong) : '';
   });
@@ -633,14 +950,58 @@ export function initSellerEvents() {
   $('btn-add-store').addEventListener('click', () => openStoreForm(null));
   $('btn-save-store').addEventListener('click', saveStore);
   $('btn-add-prod').addEventListener('click', openProductForm);
+  $('s-cat').addEventListener('change', e => syncStoreCatUI(e.target.value));
+  $('p-cat').addEventListener('change', e => { fillSubcat('p-subcat', e.target.value); renderSpecs(e.target.value); });
   $('btn-save-prod').addEventListener('click', saveProduct);
   $('btn-scan').addEventListener('click', openScanner);
   $('btn-barcode-close').addEventListener('click', closeScanner);
   $('btn-manual-barcode').addEventListener('click', () => {
     const code = $('manual-barcode').value.trim();
     if (!code || code.length < 6) { toast(t.barcodeFull); return; }
-    closeScanner().then(() => lookupBarcode(code));
+    handleScannedCode(code);
   });
+  $('manual-barcode').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-manual-barcode').click(); });
+  $('btn-bc-torch').addEventListener('click', async () => { torchOn = !torchOn; await scanner?.setTorch(torchOn).catch(() => {}); });
+  $('bc-photo-input').addEventListener('change', async e => {
+    const f = e.target.files?.[0]; if (!f) return;
+    const out = await decodeImageFile(f).catch(() => null);
+    if (out?.code) handleScannedCode(out.code);
+    else toast(t.bcNotFound(''));
+    e.target.value = '';
+  });
+  $('bc-recent').addEventListener('click', e => {
+    const b = e.target.closest('[data-recent]'); if (b) handleScannedCode(b.dataset.recent);
+  });
+  /* import / rapid / AI / wizard */
+  $('btn-import').addEventListener('click', openImport);
+  $('import-file-input').addEventListener('change', e => { onImportFile(e.target.files?.[0]); e.target.value = ''; });
+  $('btn-import-sample').addEventListener('click', downloadImportSample);
+  $('btn-import-do').addEventListener('click', doImport);
+  $('import-mode-seg').addEventListener('click', e => {
+    const b = e.target.closest('[data-imode]'); if (!b || !importState) return;
+    importState.mode = b.dataset.imode;
+    $$('#import-mode-seg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    refreshImportPreview();
+  });
+  $('btn-rapid').addEventListener('click', openRapid);
+  $('rapid-input').addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    const code = e.target.value.replace(/\D/g, '');
+    e.target.value = '';
+    if (code.length >= 6) onRapidCode(code);
+  });
+  $('rapid-sheet').addEventListener('click', e => {
+    if (!e.target.closest('input,button,select')) $('rapid-input').focus();
+  });
+  $('btn-ai-photo').addEventListener('click', openAi);
+  $('ai-file-input').addEventListener('change', e => { onAiFile(e.target.files?.[0]); e.target.value = ''; });
+  $('btn-ai-save').addEventListener('click', saveAiRows);
+  $('wiz-import').addEventListener('click', () => { closeSheet('wizard-sheet'); openImport(); });
+  $('wiz-rapid').addEventListener('click', () => { closeSheet('wizard-sheet'); openRapid(); });
+  $('wiz-ai').addEventListener('click', () => { closeSheet('wizard-sheet'); openAi(); });
+  $('wiz-manual').addEventListener('click', () => { closeSheet('wizard-sheet'); maybeWizardDone(); openProductForm(); });
+  $('wiz-skip').addEventListener('click', () => { maybeWizardDone(); closeSheet('wizard-sheet'); });
+  on('wizard:open', () => openWizard(false));
   $('btn-bulk').addEventListener('click', () => { bulkMode = !bulkMode; bulkSelected.clear(); renderInventory(); });
   $('bulk-all').addEventListener('change', e => {
     bulkSelected.clear();

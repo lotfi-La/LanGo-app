@@ -6,7 +6,7 @@ import { S, emit, on } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, compressToBase64, shareText } from './utils.js';
 import { t, curLang, catLabel } from './i18n.js';
 import { Data } from './data.js';
-import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy } from './ui.js';
+import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
 import { openDrawer } from './stores.js';
 
@@ -33,6 +33,7 @@ const isMember = g => S.myGroups.has(g.id);
 
 export async function renderGroups() {
   const grid = $('groups-grid'); if (!grid) return;
+  if (!Object.keys(S.groups || {}).length) grid.innerHTML = skeletonCards(3);
   await loadGroups();
   renderMostMentioned();
   const list = Object.values(S.groups).filter(g => S.commTab === 'explore' || isMember(g));

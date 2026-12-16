@@ -207,3 +207,68 @@ cd ~/workspace/lango-build/v2 && python3 -m http.server 8734
 # open http://localhost:8734/          (live production data, read/write)
 ```
 Demo seller login: `demo@lango.app` / `demo1234`.
+
+## Round 2 — live-feedback fixes + Phase 2 (16 Dec 2026 evening)
+
+Tests: 62/62 (test-tools/test-v2.mjs), zero page errors. FPS (headless rAF):
+map-fly 50.6→58.7 fps (p95 49.9→16.8 ms, jank 26→4); zoom 57.2→59.3 (jank 8→2);
+sheet/tab 60 fps before and after.
+
+1. Tiles blank at high zoom: Esri World Street Map coverage ends ~z17 outside
+   select cities (verified via service metadata + tile probes at Tiaret; z20 =
+   blank no-data tile). Fix: maxNativeZoom 17 (streets) / 18 (satellite),
+   map maxZoom 20, one-shot tileerror → OSM fallback. Leaflet upscales.
+2. Route lag: per-tick full polyline rebuilds + O(n) rescan + panTo animation
+   every tick + icon rebuilds + dense geometry. Fix: Douglas–Peucker (~5 m),
+   precomputed cumulative distances, polyline updates only on segment advance,
+   pan only outside central viewport, DOM heading rotation, <4 m tick skip,
+   reroute debounce (2 fixes + accuracy ≤50 m + 12 s), 12 s fetch timeout,
+   steps=false. Pin clustering added (<z14 or >8 stores, 72 px grid).
+3. Basket: Arabic-aware name normalization + dedupe of saved duplicates;
+   product sheet add-button morphs into − qty + stepper; basket lines show
+   unit price × qty; removal (qty 0 or 🗑) shows «تراجع» undo toast.
+4. Disclaimer tone: repeated liability phrasing removed everywhere; About is
+   product-focused with one neutral line; first-visit terms keep the mandatory
+   checkbox, stated once.
+5. Filters: one search (header), one filter sheet; panel/drawer duplicates
+   removed; active chips + one labeled «الفلاتر» button. No option lost.
+6. IA: header decluttered (favorites → Account menu), dead settings gear wired,
+   Settings gains Location / Notifications (offer-alerts toggle) / Account rows,
+   40–44 px touch targets, product-sheet title = store name, consistent cards.
+7. Smoothness: transform/opacity-only transitions, will-change, transform
+   skeleton shimmer, aspect-ratio image boxes, press scale feedback,
+   reduced-motion respect, pull-to-refresh, sheet drag from head + snap-back,
+   product image carousel, animated store counter, rich card thumbs.
+8. Logo: original v1 mark restored exactly (blue circle + white thumbs-up,
+   orange "LanGo" Cairo 900, orange splash); PWA icons + favicon regenerated
+   from the original splash composition (shape unchanged, padding only).
+9. AI shelf extraction (Phase 2): js/ai-extract.js — demo mock (5 rows),
+   live via Firebase AI Logic + App Check (no browser API key); editable
+   review table → save through Data.saveProduct; corrections → ai_corrections.
+   Console still needed: enable AI Logic (Gemini API), App Check reCAPTCHA v3
+   site key → AI_APPCHECK_SITE_KEY in js/config.js, enforcement, republish
+   firebase-rules.json (ai_corrections node added).
+10. Barcode upgrade: html5-qrcode replaced by @zxing/library 0.21.3
+    (vendor/zxing.min.js, TRY_HARDER, EAN-13/8, UPC-A/E, Code128/39, ITF, QR,
+    DataMatrix; inverted retry). Lookup chain: local barcode_index → Open Food
+    Facts → Open Products Facts → UPCitemdb (trial is 429/CORS-blocked —
+    best-effort only). Not-found → «أضفه يدويًا» prefilled; torch; recent scans;
+    photo decode. 7/7 decode tests incl. rotated/low-contrast/small.
+    Algerian 619 products are largely absent from OFF — local index grows via
+    seller saves. Demo seed barcode checksum fixed (…0015 → …0011).
+11. POS import: CSV + XLSX (read-excel-file 5.8.8, 39 KB vendored), AR/FR/EN
+    header auto-mapping + manual mapping step, validation preview, dedupe
+    update/skip, bulk save + barcode_index. Rapid laser-scan mode
+    (keyboard-wedge, beep/vibrate, pending price card). First-login wizard
+    (4 paths, skippable, re-openable from Settings «استيراد المنتجات»).
+12. Taxonomy (all commerce): 17 categories with subcategories — food, clothing,
+    beauty, pharmacy, electronics, appliances, furniture, home, cars, building,
+    sports, kids, books, pets, services, general, other (+ custom). Store
+    category + subcategory + «أخرى» custom at registration; category-aware
+    product specs (cars: year/mileage/fuel/transmission; appliances:
+    brand/warranty/energy; electronics: brand/warranty; furniture:
+    material/dimensions; clothing: brand/size; building: brand/unit);
+    subcategory filter chips; community groups aligned (cars/appliances/
+    building/services/sports added). Demo seed +2 stores (appliances, cars).
+
+Languages es/hi/zh: PARKED per Lotfi («ذو فيما بعد») — next stage after publish.

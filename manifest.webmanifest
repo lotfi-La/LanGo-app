@@ -1,1 +1,50 @@
-{"background_color":"#FAF8F5","categories":["shopping","utilities"],"description":"اكتشف أسعار المحلات القريبة وقارن بينها — الأرخص والأقرب","dir":"rtl","display":"standalone","icons":[{"purpose":"any","sizes":"192x192","src":"icons/icon-192.png","type":"image/png"},{"purpose":"any","sizes":"512x512","src":"icons/icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"icons/icon-maskable-512.png","type":"image/png"}],"id":".","lang":"ar","name":"LanGo — أسعار محلاتك القريبة","orientation":"portrait","scope":".","short_name":"LanGo","shortcuts":[{"icons":[{"sizes":"192x192","src":"icons/icon-192.png"}],"name":"مقارنة الأسعار","url":"."}],"start_url":".","theme_color":"#EB5B38"}
+{
+  "background_color": "#f97316",
+  "categories": [
+    "shopping",
+    "utilities"
+  ],
+  "description": "اكتشف أسعار المحلات القريبة وقارن بينها — الأرخص والأقرب",
+  "dir": "rtl",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "icons/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "id": ".",
+  "lang": "ar",
+  "name": "LanGo — أسعار محلاتك القريبة",
+  "orientation": "portrait",
+  "scope": ".",
+  "short_name": "LanGo",
+  "shortcuts": [
+    {
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "icons/icon-192.png"
+        }
+      ],
+      "name": "مقارنة الأسعار",
+      "url": "."
+    }
+  ],
+  "start_url": ".",
+  "theme_color": "#f97316"
+}

@@ -40,21 +40,26 @@ export function initSheets() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTopSheet(); });
   $$('.sheet').forEach(sheet => {
     sheet.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeSheet(sheet.id); });
-    // swipe-down to close (mobile bottom sheets)
-    const grab = sheet.querySelector('[data-grab]');
-    if (!grab) return;
-    let startY = null;
-    grab.addEventListener('touchstart', e => { startY = e.touches[0].clientY; }, { passive: true });
-    grab.addEventListener('touchmove', e => {
+    // drag-to-dismiss from grabber OR sheet head, with snap-back (mobile)
+    const handles = [sheet.querySelector('[data-grab]'), sheet.querySelector('.sheet-head')].filter(Boolean);
+    if (!handles.length) return;
+    let startY = null, dy = 0;
+    const onStart = e => { startY = e.touches[0].clientY; dy = 0; sheet.classList.add('dragging'); };
+    const onMove = e => {
       if (startY == null) return;
-      const dy = e.touches[0].clientY - startY;
+      dy = e.touches[0].clientY - startY;
       if (dy > 0) sheet.style.transform = `translateY(${dy}px)`;
-    }, { passive: true });
-    grab.addEventListener('touchend', e => {
-      const dy = (e.changedTouches[0]?.clientY ?? startY) - startY;
+    };
+    const onEnd = () => {
+      sheet.classList.remove('dragging');
       sheet.style.transform = '';
       if (dy > 90) closeSheet(sheet.id);
-      startY = null;
+      startY = null; dy = 0;
+    };
+    handles.forEach(h => {
+      h.addEventListener('touchstart', onStart, { passive: true });
+      h.addEventListener('touchmove', onMove, { passive: true });
+      h.addEventListener('touchend', onEnd);
     });
   });
 }
@@ -100,7 +105,25 @@ export function skeletonCards(n = 3) {
     `<div class="skel-card"><div class="skel-thumb skeleton"></div><div style="flex:1"><div class="skel-line skeleton"></div><div class="skel-line short skeleton"></div></div></div>`).join('');
 }
 export function emptyState(icon, title, sub = '', btnHtml = '') {
-  return `<div class="empty"><div class="big">${icon}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${btnHtml}</div>`;
+  const cta = btnHtml ? `<div class="cta">${btnHtml}</div>` : '';
+  return `<div class="empty"><div class="big">${icon}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${cta}</div>`;
+}
+
+/* animated counter (store count etc.) — rAF count-up, respects reduced motion */
+export function animateCount(el, to, format) {
+  if (!el) return;
+  const from = el._countVal ?? 0;
+  el._countVal = to;
+  const fmt = format || (n => String(Math.round(n)));
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || from === to) { el.textContent = fmt(to); return; }
+  const t0 = performance.now(), dur = 600;
+  const step = now => {
+    const k = Math.min(1, (now - t0) / dur);
+    el.textContent = fmt(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  el.classList.remove('count-pulse'); void el.offsetWidth; el.classList.add('count-pulse');
 }
 export function setBusy(btn, busy, busyText) {
   if (!btn) return;

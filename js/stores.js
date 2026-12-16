@@ -1,12 +1,12 @@
 // LanGo v2 — store discovery: filters, list, offers, drawer, product detail
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId } from './utils.js';
-import { t, fmt, catLabel, curLang } from './i18n.js';
-import { CAT_EMOJI, CATEGORY_IDS } from './config.js';
+import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang } from './i18n.js';
+import { CAT_EMOJI, CATEGORY_IDS, SUBCATS } from './config.js';
 import { Data, saveProdToCache, loadFromCache } from './data.js';
-import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch } from './ui.js';
+import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap, startNavigation } from './map.js';
-import { addToBasket, isInBasket, toggleWatch, isWatching, checkWatchlist } from './compare.js';
+import { addToBasket, isInBasket, basketQty, setBasketQty, toggleWatch, isWatching, checkWatchlist } from './compare.js';
 
 const norm = s => (s || '').toLowerCase().trim();
 
@@ -21,6 +21,11 @@ export function storeVisible(id) {
     if (!nameMatch && !prodMatch) return false;
   }
   if (f.cat !== 'all' && s.category !== f.cat) return false;
+  if (f.subcat) {
+    const storeMatch = s.subcategory === f.subcat;
+    const prodMatch = Object.values(S.productsCache[id] || {}).some(p => p.subcategory === f.subcat);
+    if (!storeMatch && !prodMatch) return false;
+  }
   if (f.openOnly && !storeIsOpen(s)) return false;
   if (f.delivery && !s.has_delivery) return false;
   if (f.cod && !s.cod) return false;
@@ -56,6 +61,7 @@ export const vipBadgesHTML = s => `${s?.isVip ? `<span class="vip-badge" title="
 const offerCount = id => Object.values(S.productsCache[id] || {}).filter(hasOffer).length;
 /* P1 offer alerts: new offers at favorite stores (in-app; push is phase 2) */
 export function checkOfferAlerts() {
+  if (localStorage.getItem('lango_offer_alerts') === '0') return;
   if (!S.favorites.length) return;
   let changed = false;
   for (const sid of S.favorites) {
@@ -72,7 +78,7 @@ export function checkOfferAlerts() {
 }
 export function activeFilterCount() {
   const f = S.filters;
-  return [f.q, f.cat !== 'all', f.openOnly, f.offersOnly, f.inStockOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
+  return [f.q, f.cat !== 'all', !!f.subcat, f.openOnly, f.offersOnly, f.inStockOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
 }
 export function applyFilters() {
   renderStoreList(); renderChips(); emit('filters:changed');
@@ -85,13 +91,14 @@ export function applyFilters() {
   }
 }
 export function resetFilters() {
-  S.filters = { q: '', cat: 'all', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
+  S.filters = { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
   syncFilterUI(); applyFilters();
 }
 function renderChips() {
   const f = S.filters, chips = [];
   if (f.q) chips.push({ k: 'q', label: `«${f.q}»` });
   if (f.cat !== 'all') chips.push({ k: 'cat', label: catLabel(f.cat) });
+  if (f.subcat) chips.push({ k: 'subcat', label: subcatLabel(f.subcat) });
   if (f.openOnly) chips.push({ k: 'openOnly', label: t.open });
   if (f.offersOnly) chips.push({ k: 'offersOnly', label: t.offersLbl });
   if (f.inStockOnly) chips.push({ k: 'inStockOnly', label: t.inStock });
@@ -105,7 +112,7 @@ function renderChips() {
 }
 function removeChip(k) {
   const f = S.filters;
-  if (k === 'q') f.q = ''; else if (k === 'cat') f.cat = 'all';
+  if (k === 'q') f.q = ''; else if (k === 'cat') { f.cat = 'all'; f.subcat = ''; } else if (k === 'subcat') f.subcat = '';
   else if (k === 'price') { f.minPrice = 0; f.maxPrice = 0; }
   else if (k === 'radius') f.radius = 0;
   else f[k] = false;
@@ -124,10 +131,10 @@ export function storeCardHTML(id) {
   const offers = offerCount(id);
   const cover = safeImg(s.cover_image_url);
   return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''}" data-store="${id}" role="listitem">
-    <span class="store-thumb">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : '🏪'}</span>
+    <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : '🏪'}</span>
     <span class="store-info">
       <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${vipBadgesHTML(s)}${statusBadge(s)}</span>
-      <span class="store-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ' · 📍 ' + esc(s.location.address_name) : ''}</span>
+      <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ' · 📍 ' + esc(s.location.address_name) : ''}</span>
       <span class="store-badges">
         ${r?.count ? `<span class="badge b-rate">⭐ ${num(`${r.avg.toFixed(1)} (${r.count})`)}</span>` : ''}
         ${offers ? `<span class="badge b-offers">🏷️ ${bdi(`${offers} ${t.offersLbl}`)}</span>` : ''}
@@ -143,7 +150,7 @@ export function storeCardHTML(id) {
 export function renderStoreList() {
   const list = $('store-list'); if (!list) return;
   const ids = visibleStoreIds();
-  $('store-count').textContent = storesAvailText(ids.length, curLang);
+  animateCount($('store-count'), ids.length, n => storesAvailText(Math.round(n), curLang));
   $('panel-count').textContent = storesAvailText(ids.length, curLang);
   if (!Object.keys(S.stores).length) { list.innerHTML = skeletonCards(4); return; }
   if (!ids.length) {
@@ -155,10 +162,16 @@ export function renderStoreList() {
   list.innerHTML = ids.map(storeCardHTML).join('');
 }
 export function renderCatRow() {
-  $('cat-row').innerHTML = CATEGORY_IDS.map(id =>
-    `<button class="cat-chip ${id === S.filters.cat ? 'active' : ''}" data-cat="${id}">${id === 'all' ? '🏪' : CAT_EMOJI[id]} ${esc(catLabel(id))}</button>`).join('');
-  $('f-cat-grid').innerHTML = CATEGORY_IDS.map(id =>
+  const grid = $('f-cat-grid'); if (!grid) return;
+  grid.innerHTML = CATEGORY_IDS.map(id =>
     `<button class="cat-cell ${id === S.filters.cat ? 'active' : ''}" data-cat="${id}"><span class="ico">${id === 'all' ? '🏪' : CAT_EMOJI[id]}</span><span class="lbl">${esc(catLabel(id))}</span></button>`).join('');
+  const subs = SUBCATS[S.filters.cat] || [];
+  const row = $('f-subcat-row');
+  if (row) {
+    row.innerHTML = subs.length ? subs.map(sc =>
+      `<button class="chip ${S.filters.subcat === sc ? 'active' : ''}" data-subcat="${sc}">${esc(subcatLabel(sc))}</button>`).join('') : '';
+    row.hidden = !subs.length;
+  }
 }
 
 /* ── Offers strip (أكبر تخفيضات اليوم) ── */
@@ -236,7 +249,7 @@ export async function openDrawer(storeId) {
   const s = S.stores[storeId]; if (!s) return;
   S.selectedStoreId = storeId; S.drawerStoreId = storeId;
   S.drawerCat = 'all'; S.drawerOffersOnly = false;
-  $('d-search').value = ''; $('d-min-price').value = ''; $('d-max-price').value = '';
+  $('d-search').value = '';
   $('d-offers-toggle').classList.remove('on');
   renderDrawerHeader(s);
   $('d-total').textContent = '–'; $('d-avail').textContent = '–'; $('d-offers-n').textContent = '–';
@@ -333,7 +346,7 @@ function prodCardHTML(p) {
       ${offer ? `<span class="badge-offer">-${discountPct(p)}%</span>` : ''}${!p.in_stock ? `<span class="badge-out">${t.outStock}</span>` : ''}</span>
     <span style="flex:1;min-width:0">
       <span class="prod-name">${esc(p.name)}</span>
-      <span class="prod-cat">${esc(catLabel(p.category))}</span><br>
+      <span class="prod-cat">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.specs?.year ? ' · ' + esc(p.specs.year) : ''}${p.specs?.brand ? ' · ' + esc(p.specs.brand) : ''}</span><br>
       ${p.hide_price ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
         : `<span class="prod-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}`}
       <span class="prod-trust"><span class="trust-tag">✓ ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}</span>
@@ -344,16 +357,10 @@ function prodCardHTML(p) {
 export function renderDrawerProducts() {
   const prods = Object.entries(S.drawerProducts).map(([id, p]) => ({ id, ...p }));
   const q = norm($('d-search').value);
-  const minP = parseFloat($('d-min-price').value) || 0, maxP = parseFloat($('d-max-price').value) || 0;
   const filtered = prods.filter(p => {
     if (S.drawerCat !== 'all' && p.category !== S.drawerCat) return false;
     if (q && !norm(p.name).includes(q)) return false;
     if (S.drawerOffersOnly && !hasOffer(p)) return false;
-    if (!p.hide_price) {
-      const pr = effPrice(p);
-      if (minP > 0 && pr < minP) return false;
-      if (maxP > 0 && pr > maxP) return false;
-    }
     return true;
   });
   $('d-total').textContent = prods.length;
@@ -371,6 +378,17 @@ export function renderDrawerProducts() {
 }
 
 /* ── Product detail ── */
+// Basket control: plain add button, morphing into a − qty + stepper once the
+// product is in the basket (quantity 0 removes it, with undo toast).
+function basketControlHTML(name) {
+  const q = basketQty(name);
+  if (!q) return `<button class="btn-soft2" id="pd-basket">🧺 ${t.addToBasket}</button>`;
+  return `<span class="pd-stepper" role="group" aria-label="${esc(t.qtyLbl)}">
+    <button class="qty-btn" data-pd-qty="-1" aria-label="−">−</button>
+    <span class="pd-stepper-n">🧺 ${q}</span>
+    <button class="qty-btn" data-pd-qty="1" aria-label="+">+</button>
+  </span>`;
+}
 export async function openProdDetail(storeId, prodId) {
   const store = S.stores[storeId];
   const prods = S.productsCache[storeId] || await ensureProducts(storeId).catch(() => ({}));
@@ -384,11 +402,12 @@ export async function openProdDetail(storeId, prodId) {
   const inB = isInBasket(p.name);
   const watching = isWatching(storeId, prodId);
   $('prod-sheet-body').innerHTML = `
-    <div class="sheet-head"><span></span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    ${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.outerHTML='<div class=\\'pd-img-ph\\'>${CAT_EMOJI[p.category] || '🏷️'}</div>'">`
-          : `<div class="pd-img-ph">${CAT_EMOJI[p.category] || '🏷️'}</div>`}
+    <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.outerHTML='<div class=\\'pd-img-ph\\'>${CAT_EMOJI[p.category] || '🏷️'}</div>'">`
+          : `<div class="pd-img-ph">${CAT_EMOJI[p.category] || '🏷️'}</div>`}</div>
     <div class="pd-name">${esc(p.name)}</div>
-    <div class="drawer-meta">${esc(catLabel(p.category))}${p.barcode ? ` · ${num(p.barcode)}` : ''}</div>
+    <div class="drawer-meta">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.barcode ? ` · ${num(p.barcode)}` : ''}</div>
+    ${p.specs && Object.keys(p.specs).length ? `<div class="spec-row">${Object.entries(p.specs).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<span class="spec-chip"><b>${esc(specLabel(k))}:</b> ${bdi(v)}</span>`).join('')}</div>` : ''}
     <div style="display:flex;align-items:center;gap:11px;margin-top:9px;flex-wrap:wrap">
       ${p.hide_price ? `<span style="font-size:16px;color:var(--muted);font-weight:800">${t.callPrice}</span>`
         : `<span class="pd-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old" style="font-size:13px">${fmt(p.price)}</span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
@@ -412,7 +431,7 @@ export async function openProdDetail(storeId, prodId) {
       ${store?.location?.lat ? `<button class="btn-nav" id="pd-nav">${t.navigate}</button>` : ''}
     </div>
     <div class="pd-actions">
-      <button class="btn-soft2 ${inB ? 'on' : ''}" id="pd-basket">🧺 ${inB ? t.inBasket : t.addToBasket}</button>
+      <span id="pd-basket-wrap">${basketControlHTML(p.name)}</span>
       <button class="btn-soft2 ${watching ? 'on' : ''}" id="pd-watch">🔔 ${watching ? t.watching : t.watchPrice}</button>
       <button class="btn-soft2" id="pd-share">↗ ${t.share}</button>
     </div>
@@ -423,7 +442,13 @@ export async function openProdDetail(storeId, prodId) {
   $('pd-wa')?.addEventListener('click', () => window.open(`https://wa.me/${String(store.whatsapp).replace(/\D/g, '')}`, '_blank'));
   $('pd-call')?.addEventListener('click', () => { location.href = `tel:${store.phone}`; });
   $('pd-nav')?.addEventListener('click', () => { closeSheet('prod-sheet'); closeSheet('store-drawer'); startNavigation(storeId); });
-  $('pd-basket').addEventListener('click', e => { addToBasket(p.name); e.currentTarget.classList.add('on'); e.currentTarget.innerHTML = `🧺 ${t.inBasket}`; });
+  const paintBasket = () => { const w = $('pd-basket-wrap'); if (w) w.innerHTML = basketControlHTML(p.name); };
+  $('pd-basket-wrap').addEventListener('click', e => {
+    const add = e.target.closest('#pd-basket');
+    const step = e.target.closest('[data-pd-qty]');
+    if (add) { addToBasket(p.name); paintBasket(); }
+    else if (step) { setBasketQty(p.name, basketQty(p.name) + (+step.dataset.pdQty)); paintBasket(); }
+  });
   $('pd-watch').addEventListener('click', () => toggleWatch(storeId, prodId, p));
   $('pd-share').addEventListener('click', () => shareText('LanGo', `${p.name} — ${p.hide_price ? t.callPrice : fmt(effPrice(p))} · ${store?.name || ''}`, location.href.split('#')[0]));
   $('pd-report').addEventListener('click', async () => {
@@ -437,6 +462,31 @@ export async function openProdDetail(storeId, prodId) {
     el.innerHTML = `<div class="spark-wrap"><div class="spark-head"><span>${t.priceHistory}</span><span>${t.lowestPrice(fmt(Math.min(...prices)))}</span></div>${sparklineSVG(hist)}</div>`;
   }).catch(() => {});
   renderAlsoAt(storeId, p);
+  upgradeCarousel(storeId, p);
+}
+/* swipeable gallery: this product's image + same-product images from other stores */
+async function upgradeCarousel(storeId, p) {
+  if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
+  const q = norm(p.name);
+  const imgs = [];
+  const own = safeImg(p.image_url); if (own) imgs.push(own);
+  for (const [sid, prods] of Object.entries(S.productsCache)) {
+    if (sid === storeId) continue;
+    for (const op of Object.values(prods)) {
+      const im = safeImg(op.image_url);
+      if (im && norm(op.name) === q && !imgs.includes(im)) imgs.push(im);
+    }
+  }
+  const host = $('pd-media');
+  if (!host || imgs.length < 2) return;
+  host.innerHTML = `<div class="pd-carousel"><div class="pd-track">${imgs.map(u =>
+    `<div class="pd-slide"><img src="${esc(u)}" alt="" loading="lazy" onerror="this.parentElement.remove()"></div>`).join('')}</div>
+    <div class="pd-dots">${imgs.map((_, i) => `<span class="${i === 0 ? 'active' : ''}"></span>`).join('')}</div></div>`;
+  const track = host.querySelector('.pd-track'), dots = [...host.querySelectorAll('.pd-dots span')];
+  track.addEventListener('scroll', () => {
+    const i = Math.round(Math.abs(track.scrollLeft) / Math.max(1, track.clientWidth));
+    dots.forEach((d, j) => d.classList.toggle('active', j === i));
+  }, { passive: true });
 }
 async function renderAlsoAt(storeId, p) {
   if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
@@ -470,7 +520,7 @@ export function renderFavorites() {
   const favs = S.favorites.filter(id => S.stores[id]);
   $('fav-title').textContent = `🧡 ${t.favorites} (${favs.length})`;
   const badge = $('fav-badge');
-  badge.hidden = !favs.length; badge.textContent = favs.length;
+  if (badge) { badge.hidden = !favs.length; badge.textContent = favs.length; }
   $('menu-fav-n').textContent = favs.length || '';
   $('fav-list').innerHTML = favs.length ? favs.map(id => {
     const s = S.stores[id];
@@ -489,7 +539,7 @@ export function renderFavorites() {
 let fSwitches = {};
 export function syncFilterUI() {
   const f = S.filters;
-  for (const id of ['header-search-input', 'panel-search-input', 'f-search']) { const el = $(id); if (el && el.value !== f.q) el.value = f.q; }
+  const hs = $('header-search-input'); if (hs && hs.value !== f.q) hs.value = f.q;
   fSwitches.open?.set(f.openOnly); fSwitches.offers?.set(f.offersOnly); fSwitches.stock?.set(f.inStockOnly);
   fSwitches.delivery?.set(f.delivery); fSwitches.cod?.set(f.cod);
   $$('#f-radius-row .chip').forEach(c => c.classList.toggle('active', +c.dataset.km === f.radius));
@@ -499,10 +549,7 @@ export function syncFilterUI() {
 }
 export function initStoreEvents() {
   const onSearch = debounce(v => { S.filters.q = v.trim(); syncFilterUI(); applyFilters(); }, 220);
-  for (const id of ['header-search-input', 'panel-search-input', 'f-search'])
-    $(id).addEventListener('input', e => onSearch(e.target.value));
-  $('panel-search-clear').addEventListener('click', () => { S.filters.q = ''; syncFilterUI(); applyFilters(); });
-  $('panel-search-input').addEventListener('input', e => { $('panel-search-clear').hidden = !e.target.value; });
+  $('header-search-input').addEventListener('input', e => onSearch(e.target.value));
 
   const openFilters = () => { syncFilterUI(); openSheet('filter-sheet'); };
   $('btn-filters').addEventListener('click', openFilters);
@@ -530,7 +577,8 @@ export function initStoreEvents() {
   $('btn-f-reset').addEventListener('click', resetFilters);
   document.addEventListener('click', e => {
     const chip = e.target.closest('[data-chip]'); if (chip) removeChip(chip.dataset.chip);
-    const cat = e.target.closest('[data-cat]'); if (cat) { S.filters.cat = cat.dataset.cat; syncFilterUI(); applyFilters(); }
+    const cat = e.target.closest('[data-cat]'); if (cat) { S.filters.cat = cat.dataset.cat; S.filters.subcat = ''; syncFilterUI(); applyFilters(); }
+    const subcat = e.target.closest('[data-subcat]'); if (subcat) { S.filters.subcat = S.filters.subcat === subcat.dataset.subcat ? '' : subcat.dataset.subcat; syncFilterUI(); applyFilters(); }
     const card = e.target.closest('[data-store]'); if (card) { flyToStore(card.dataset.store); openDrawer(card.dataset.store); }
     const offer = e.target.closest('[data-offer-store]'); if (offer) { flyToStore(offer.dataset.offerStore); openDrawer(offer.dataset.offerStore).then(() => openProdDetail(offer.dataset.offerStore, offer.dataset.offerProd)); }
     const prod = e.target.closest('[data-prod]'); if (prod) openProdDetail(S.drawerStoreId, prod.dataset.prod);
@@ -541,14 +589,28 @@ export function initStoreEvents() {
   });
   const onDrawerFilter = debounce(() => renderDrawerProducts(), 160);
   $('d-search').addEventListener('input', onDrawerFilter);
-  $('d-min-price').addEventListener('input', onDrawerFilter);
-  $('d-max-price').addEventListener('input', onDrawerFilter);
   $('d-offers-toggle').addEventListener('click', e => {
     S.drawerOffersOnly = !S.drawerOffersOnly;
     e.currentTarget.classList.toggle('on', S.drawerOffersOnly);
     renderDrawerProducts();
   });
-  $('btn-favs').addEventListener('click', () => { renderFavorites(); openSheet('fav-sheet'); });
+  $('btn-favs')?.addEventListener('click', () => { renderFavorites(); openSheet('fav-sheet'); });
+  /* pull-to-refresh on the store list */
+  const listEl = $('store-list');
+  let ptrY = null, ptrDy = 0;
+  listEl.addEventListener('touchstart', e => { if (listEl.scrollTop <= 0) { ptrY = e.touches[0].clientY; ptrDy = 0; } }, { passive: true });
+  listEl.addEventListener('touchmove', e => {
+    if (ptrY == null) return;
+    ptrDy = e.touches[0].clientY - ptrY;
+    $('ptr')?.classList.toggle('show', ptrDy > 24);
+  }, { passive: true });
+  listEl.addEventListener('touchend', () => {
+    const go = ptrY != null && ptrDy > 70;
+    ptrY = null; ptrDy = 0;
+    if (!go) { $('ptr')?.classList.remove('show'); return; }
+    emit('stores:refresh');
+    setTimeout(() => $('ptr')?.classList.remove('show'), 700);
+  });
   on('store:open', openDrawer);
   on('sheet:close', id => { if (id === 'store-drawer') { S.selectedStoreId = null; emit('filters:changed'); renderStoreList(); } });
   on('favorites', renderFavorites);

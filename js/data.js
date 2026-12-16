@@ -42,6 +42,7 @@ class FirebaseData {
     ]);
     this.A = authMod; this.D = dbMod;
     const app = initializeApp(FIREBASE_CONFIG);
+    this.app = app;
     this.auth = authMod.getAuth(app);
     this.db = dbMod.getDatabase(app);
     this._pending.forEach(fn => { try { fn(); } catch (e) { console.error('[DATA]', e); } });
@@ -52,6 +53,11 @@ class FirebaseData {
       const { ref, onValue } = this.D;
       onValue(ref(this.db, 'stores'), s => cb(s.val() || {}), e => errCb && errCb(e));
     });
+  }
+  async refreshStores() {
+    const { ref, get } = this.D;
+    const s = await get(ref(this.db, 'stores'));
+    return s.val() || {};
   }
   async getProducts(storeId) {
     const { ref, get } = this.D;
@@ -175,6 +181,10 @@ class FirebaseData {
     const s = await this.D.get(this.D.ref(this.db, `barcode_index/${code}`));
     return s.exists() ? s.val() : null;
   }
+  get firebaseApp() { return this.app || null; }
+  async saveAiCorrection(record) {
+    await this.D.push(this.D.ref(this.db, 'ai_corrections'), { ...record, uid: this.auth?.currentUser?.uid || null });
+  }
   async reportPrice(data) { return this.D.push(this.D.ref(this.db, 'reports'), data).key; }
   async getReports() {
     const s = await this.D.get(this.D.ref(this.db, 'reports'));
@@ -260,11 +270,13 @@ function demoSeed() {
     s3: { name: 'صيدلية الشفاء', category: 'pharmacy', status_mode: '24h', is_open: true, phone: '0555987654', whatsapp: '', has_delivery: true, cod: false, cover_image_url: null, location: { address_name: 'وسط المدينة، تيارت', lat: 35.3750, lng: 1.3200 }, owner: 'other-2', created_at: now - 20 * day, updated_at: now - 3 * day, product_names: ['فيتامين C', 'باراسيتامول 500مغ', 'معقم يدين'] },
     s4: { name: 'محل الأزياء العصرية', category: 'clothing', status_mode: 'auto', opening_time: '09:00', closing_time: '20:00', is_open: false, isVip: true, founder: false, phone: '0770112233', whatsapp: '213770112233', has_delivery: true, cod: true, cover_image_url: null, location: { address_name: 'شارع الاستقلال، تيارت', lat: 35.3700, lng: 1.3180 }, owner: 'other-3', created_at: now - 15 * day, updated_at: now - 5 * day, product_names: ['حذاء رياضي', 'قميص قطني', 'جينز'] },
     s5: { name: 'إلكترونيات التقنية', category: 'electronics', status_mode: 'manual', is_open: true, phone: '0555443322', whatsapp: '213555443322', has_delivery: false, cod: false, cover_image_url: null, location: { address_name: 'حي الجامعة، تيارت', lat: 35.3660, lng: 1.3250 }, owner: 'other-4', created_at: now - 10 * day, updated_at: now - day, product_names: ['سماعات بلوتوث', 'شاحن سريع 25W', 'كابل USB-C'] },
-    s6: { name: 'دجاج الشهية', category: 'food', status_mode: 'manual', is_open: false, phone: '', whatsapp: '', has_delivery: false, cod: false, cover_image_url: null, location: { address_name: 'شارع شركة القطقط، تيارت', lat: 35.3620, lng: 1.3080 }, owner: 'other-5', created_at: now - 8 * day, updated_at: now - 6 * day, product_names: ['دجاج كامل 1كغ', 'بيض 30 حبة'] }
+    s6: { name: 'دجاج الشهية', category: 'food', status_mode: 'manual', is_open: false, phone: '', whatsapp: '', has_delivery: false, cod: false, cover_image_url: null, location: { address_name: 'شارع شركة القطقط، تيارت', lat: 35.3620, lng: 1.3080 }, owner: 'other-5', created_at: now - 8 * day, updated_at: now - 6 * day, product_names: ['دجاج كامل 1كغ', 'بيض 30 حبة'] },
+    s7: { name: 'كهرومنزلية الأطلس', category: 'appliances', subcategory: 'kitchen_app', status_mode: 'auto', opening_time: '09:00', closing_time: '21:00', is_open: true, phone: '0660778899', whatsapp: '213660778899', has_delivery: true, cod: true, cover_image_url: null, location: { address_name: 'طريق السوقر، تيارت', lat: 35.3690, lng: 1.3220 }, owner: 'other-6', created_at: now - 5 * day, updated_at: now - day, product_names: ['ثلاجة Brandt 400L', 'غسالة Condor 8كغ'] },
+    s8: { name: 'سيارات الأطلس', category: 'cars', subcategory: 'cars_sale', status_mode: 'manual', is_open: true, phone: '0770554433', whatsapp: '213770554433', has_delivery: false, cod: false, cover_image_url: null, location: { address_name: 'المنطقة الصناعية، تيارت', lat: 35.3600, lng: 1.3300 }, owner: 'other-7', created_at: now - 3 * day, updated_at: now - day, product_names: ['Hyundai Accent 2021', 'إطار Michelin 195/65 R15'] }
   };
   const products = {
     s1: {
-      p1: { name: 'حليب كانديا 1ل', price: 130, offer_price: 120, category: 'food', in_stock: true, hide_price: false, image_url: null, description: 'حليب معقم كامل الدسم', barcode: '6194002800015', created_at: now - 40 * day, updated_at: now - day },
+      p1: { name: 'حليب كانديا 1ل', price: 130, offer_price: 120, category: 'food', in_stock: true, hide_price: false, image_url: null, description: 'حليب معقم كامل الدسم', barcode: '6194002800011', created_at: now - 40 * day, updated_at: now - day },
       p2: { name: 'زيت عافية 5ل', price: 950, offer_price: null, category: 'food', in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 40 * day, updated_at: now - 3 * day },
       p3: { name: 'سكر 1كغ', price: 95, offer_price: null, category: 'food', in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 40 * day, updated_at: now - 40 * day },
       p4: { name: 'قهوة فاكتو 250غ', price: 250, offer_price: 120, category: 'food', in_stock: true, hide_price: false, image_url: null, description: 'قهوة مطحونة', barcode: null, created_at: now - 40 * day, updated_at: now - day },
@@ -293,6 +305,14 @@ function demoSeed() {
     s6: {
       p1: { name: 'دجاج كامل 1كغ', price: 420, offer_price: null, category: 'food', in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 8 * day, updated_at: now - 6 * day },
       p2: { name: 'بيض 30 حبة', price: 550, offer_price: 480, category: 'food', in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 8 * day, updated_at: now - 6 * day }
+    },
+    s7: {
+      p1: { name: 'ثلاجة Brandt 400L', price: 98000, offer_price: 89000, category: 'appliances', subcategory: 'kitchen_app', specs: { brand: 'Brandt', warranty: 'سنتان', energy: 'A+' }, in_stock: true, hide_price: false, image_url: null, description: 'ثلاجة نوفروست 400 لتر', barcode: null, created_at: now - 5 * day, updated_at: now - day },
+      p2: { name: 'غسالة Condor 8كغ', price: 72000, offer_price: null, category: 'appliances', subcategory: 'laundry', specs: { brand: 'Condor', warranty: 'سنة', energy: 'A' }, in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 5 * day, updated_at: now - day }
+    },
+    s8: {
+      p1: { name: 'Hyundai Accent 2021', price: 2850000, offer_price: null, category: 'cars', subcategory: 'cars_sale', specs: { year: '2021', mileage: '45000 كم', fuel: 'بنزين', transmission: 'أوتوماتيك' }, in_stock: true, hide_price: false, image_url: null, description: 'حالة ممتازة، صيانة دورية', barcode: null, created_at: now - 3 * day, updated_at: now - day },
+      p2: { name: 'إطار Michelin 195/65 R15', price: 14500, offer_price: 12900, category: 'cars', subcategory: 'car_parts', specs: { year: '2024' }, in_stock: true, hide_price: false, image_url: null, description: null, barcode: null, created_at: now - 3 * day, updated_at: now - day }
     }
   };
   const history = {
@@ -321,14 +341,14 @@ function demoSeed() {
   };
   const groups = {
     g_coffee: { name: 'عشاق القهوة في تيارت', desc: 'أفضل القهوة وأرخص الأسعار في تيارت', icon: '☕', category: 'food', city: 'تيارت', owner: 'u_c1', created_at: now - 12 * day, members: { u_c1: true, u_x: true, u_y: true } },
-    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: '🛋️', category: 'home', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, members: { u_f1: true } }
+    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: '🛋️', category: 'furniture', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, members: { u_f1: true } }
   };
   const requests = {
     q1: { product: 'حليب خالٍ من اللاكتوز', city: 'تيارت', note: 'أبحث عنه منذ أسبوع', alias: 'زبون_1024', ts: now - 2 * day }
   };
   return { stores, products, history, ratings, community, groups, requests, reports: {}, views: { s1: { p1: 42, p4: 87 } },
            admins: { 'demo-uid': true },
-           barcode_index: { '6194002800015': { name: 'حليب كانديا 1ل', image_url: null, brand: 'Candia', updated_at: now } } };
+           barcode_index: { '6194002800011': { name: 'حليب كانديا 1ل', image_url: null, brand: 'Candia', updated_at: now } } };
 }
 
 class DemoData {
@@ -343,6 +363,7 @@ class DemoData {
   _emitStores() { this.storesCbs.forEach(cb => cb(structuredClone(this.db.stores))); }
   async init() { /* nothing */ }
   onStores(cb) { this.storesCbs.push(cb); setTimeout(() => cb(structuredClone(this.db.stores)), 60); }
+  refreshStores() { const snap = structuredClone(this.db.stores); this.storesCbs.forEach(cb => cb(snap)); }
   async getProducts(sid) { return structuredClone(this.db.products[sid] || {}); }
   async getAllProducts() { return structuredClone(this.db.products); }
   async saveStore(data, existingId) {
@@ -425,6 +446,11 @@ class DemoData {
     return { liked: !!p.likes[uid], count: p.likeCount };
   }
   async barcodeLookup(code) { return this.db.barcode_index[code] || null; }
+  get firebaseApp() { return null; }
+  async saveAiCorrection(record) {
+    this.db.ai_corrections = this.db.ai_corrections || {};
+    this.db.ai_corrections['c' + Date.now() + Math.floor(Math.random() * 999)] = { ...record, uid: this.user?.uid || null };
+  }
   async reportPrice(data) { const id = 'r' + Date.now().toString(36); this.db.reports[id] = data; this._save(); return id; }
   async getReports() { return Object.entries(this.db.reports).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts); }
   async deleteReport(id) { delete this.db.reports[id]; this._save(); }

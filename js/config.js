@@ -26,23 +26,68 @@ export const CITIES = [
   { name: 'تيسمسيلت', lat: 35.6072, lng: 1.8103 }
 ];
 export const TILE_LAYERS = {
+  // maxNativeZoom verified against Esri service coverage (16 Dec 2026):
+  // World Street Map data ends ~1:4k (z17) outside select urban areas — beyond
+  // that Esri serves blank beige tiles, so Leaflet upscales z17 instead.
+  // World Imagery is rich at z18 in Tiaret but blank at z19 → native 18.
   streets: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-    attribution: 'Tiles © Esri — Source: Esri, HERE, Garmin, © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
+    attribution: 'Tiles © Esri — Source: Esri, HERE, Garmin, © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
+    maxNativeZoom: 17
   },
   satellite: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics'
+    attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics',
+    maxNativeZoom: 18
   }
 };
-export const CATEGORY_IDS = ['all', 'food', 'clothing', 'beauty', 'pharmacy', 'electronics', 'home', 'general'];
-export const CAT_EMOJI = { food: '🛒', clothing: '👗', beauty: '💄', pharmacy: '💊', electronics: '💻', home: '🏠', general: '🏷️' };
+// Fallback tile source used once per tile if the primary CDN errors.
+export const TILE_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+// Firebase AI Logic App Check (reCAPTCHA v3) site key — set after console setup.
+// Empty = AI extraction reports AI_NOT_CONFIGURED gracefully. Never put API keys here.
+export const AI_APPCHECK_SITE_KEY = '';
+/* ── Category taxonomy: ALL commerce, no limits (Lotfi, 16 Dec 2026) ──
+   Existing ids (food/clothing/beauty/pharmacy/electronics/home/general) are
+   kept for data compatibility; new ids extend coverage to every trade. */
+export const CATEGORIES = [
+  { id: 'food', emoji: '🛒', subs: ['supermarket', 'bakery', 'butcher', 'produce', 'sweets', 'drinks'] },
+  { id: 'clothing', emoji: '👗', subs: ['men', 'women', 'kids_cloth', 'shoes', 'accessories'] },
+  { id: 'beauty', emoji: '💄', subs: ['makeup', 'perfume', 'skincare', 'hair'] },
+  { id: 'pharmacy', emoji: '💊', subs: ['medicine', 'supplements', 'medical', 'optics'] },
+  { id: 'electronics', emoji: '💻', subs: ['phones', 'computers', 'audio', 'gaming', 'accessories_e'] },
+  { id: 'appliances', emoji: '🔌', subs: ['kitchen_app', 'laundry', 'climate', 'small_app'] },
+  { id: 'furniture', emoji: '🛋️', subs: ['living', 'bedroom', 'office', 'decor'] },
+  { id: 'home', emoji: '🏠', subs: ['kitchen', 'cleaning', 'tools', 'garden'] },
+  { id: 'cars', emoji: '🚗', subs: ['cars_sale', 'car_parts', 'motorcycles', 'car_service'] },
+  { id: 'building', emoji: '🧱', subs: ['materials', 'paint', 'plumbing', 'electrical'] },
+  { id: 'sports', emoji: '⚽', subs: ['fitness', 'outdoor', 'bikes'] },
+  { id: 'kids', emoji: '🧸', subs: ['toys', 'baby', 'school'] },
+  { id: 'books', emoji: '📚', subs: ['books', 'stationery', 'office_supplies'] },
+  { id: 'pets', emoji: '🐾', subs: ['pet_food', 'pet_care'] },
+  { id: 'services', emoji: '🛠️', subs: ['repair', 'cleaning_svc', 'delivery_svc', 'beauty_svc'] },
+  { id: 'general', emoji: '🏷️', subs: [] },
+  { id: 'other', emoji: '✨', subs: [] }
+];
+export const CATEGORY_IDS = ['all', ...CATEGORIES.map(c => c.id)];
+export const CAT_EMOJI = Object.fromEntries(CATEGORIES.map(c => [c.id, c.emoji]));
+export const SUBCATS = Object.fromEntries(CATEGORIES.map(c => [c.id, c.subs]));
+/* category-aware product fields (stored in product.specs); generic fields stay the fallback */
+export const CAT_FIELDS = {
+  cars: ['year', 'mileage', 'fuel', 'transmission'],
+  appliances: ['brand', 'warranty', 'energy'],
+  electronics: ['brand', 'warranty'],
+  furniture: ['material', 'dimensions'],
+  clothing: ['brand', 'size'],
+  building: ['brand', 'unit']
+};
 export const GROUPS = [
   { id: 'clothing', icon: '👗' }, { id: 'furniture', icon: '🛋️' }, { id: 'electronics', icon: '📱' },
-  { id: 'food', icon: '🛒' }, { id: 'beauty', icon: '💄' }, { id: 'pharmacy', icon: '💊' }, { id: 'deals', icon: '🏷️' }
+  { id: 'food', icon: '🛒' }, { id: 'beauty', icon: '💄' }, { id: 'pharmacy', icon: '💊' },
+  { id: 'cars', icon: '🚗' }, { id: 'appliances', icon: '🔌' }, { id: 'building', icon: '🧱' },
+  { id: 'services', icon: '🛠️' }, { id: 'sports', icon: '⚽' }, { id: 'deals', icon: '🏷️' }
 ];
 // Official seed groups above; Lotfi's flagship design also allows user-created groups (groups/{gid} in RTDB)
-export const GROUP_ICONS = ['👗', '🛋️', '📱', '🛒', '💄', '💊', '🏷️', '☕', '🍞', '⚽', '📚', '🧸', '🔧', '🎮', '🏠', '💎'];
+export const GROUP_ICONS = ['👗', '🛋️', '📱', '🛒', '💄', '💊', '🏷️', '☕', '🍞', '⚽', '📚', '🧸', '🔧', '🎮', '🏠', '💎', '🚗', '🔌', '🧱', '🛠️', '🐾', '✨'];
 export const POSTS_PAGE = 20;      // pagination: newest 15–20 posts per page (spec)
 export const VIP_LIMIT = 3000;     // first 3,000 shops get VIP/Founder status (spec)
 export const REROUTE_DIST_M = 30;  // off-route rerouting threshold in metres (spec)

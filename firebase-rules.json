@@ -15,6 +15,12 @@
       ".read": true,
       ".write": "auth != null"
     },
+    "ai_corrections": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+      "$cid": {
+        ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid"
+      }
+    },
     "community": {
       "$gid": {
         "$postId": {

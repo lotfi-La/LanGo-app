@@ -5,7 +5,7 @@ import { $, $$, esc, toast, netToast, timeSince, getUserId, getAlias, starsHTML 
 import { t, setLang, curLang } from './i18n.js';
 import { CITIES, DEMO } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
-import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState } from './ui.js';
+import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch } from './ui.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI } from './map.js';
 import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllProducts, loadRatingsSummaries, renderFavorites } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
@@ -93,6 +93,17 @@ async function submitRating() {
     loadRatingsSummaries().then(renderStoreList);
   } catch (e) { toast(t.saveErr + (e.message || '')); }
   finally { setBusy(btn, false); }
+}
+
+/* ── settings ── */
+function renderSettings() {
+  const el = $('set-loc-state'); if (!el) return;
+  el.textContent = S.loc.state === 'granted' ? `📍 ${t.locGranted}`
+    : S.loc.state === 'manual' ? `📍 ${t.locManualCity(S.loc.label)}`
+    : (S.loc.state === 'denied' || S.loc.state === 'unavailable') ? `📍 ${t.locDeniedState}`
+    : `📍 ${t.locApproxState}`;
+  const sw = $('set-offer-alerts');
+  if (sw) { const onv = localStorage.getItem('lango_offer_alerts') !== '0'; sw.classList.toggle('on', onv); sw.setAttribute('aria-checked', String(onv)); }
 }
 
 /* ── account sheet ── */
@@ -202,7 +213,8 @@ async function boot() {
     }
   });
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
-  $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); openSheet('settings-sheet'); });
+  $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
+  $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });
   $('menu-request').addEventListener('click', () => {
     closeSheet('account-sheet');
     $('req-city').innerHTML = CITIES.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
@@ -221,12 +233,26 @@ async function boot() {
     emit('lang:changed');
   });
   $('travel-cost').value = S.travelCost;
-  $('travel-cost').addEventListener('change', e => {
+  const saveTravel = e => {
     const v = Math.max(0, Number(e.target.value) || 0);
     S.travelCost = v;
     localStorage.setItem('lango_travel_cost', String(v));
-  });
+  };
+  $('travel-cost').addEventListener('input', saveTravel);
+  $('travel-cost').addEventListener('change', saveTravel);
   $('btn-clear-cache').addEventListener('click', () => { clearCache(); toast(t.cleared); });
+  bindSwitch($('set-offer-alerts'), localStorage.getItem('lango_offer_alerts') !== '0', v => {
+    localStorage.setItem('lango_offer_alerts', v ? '1' : '0');
+  });
+  $('btn-set-loc-gps').addEventListener('click', () => { closeSheet('settings-sheet'); requestLocation(); });
+  $('btn-set-loc-city').addEventListener('click', () => { closeSheet('settings-sheet'); emit('loc:help'); });
+  $('btn-set-seller').addEventListener('click', () => { closeSheet('settings-sheet'); $('menu-seller')?.click(); });
+  $('btn-set-import').addEventListener('click', () => {
+    closeSheet('settings-sheet');
+    $('menu-seller')?.click();
+    setTimeout(() => emit('wizard:open'), 400);
+  });
+  on('loc:changed', renderSettings);
 
   // ratings
   ratingStars = buildStars($('rating-stars'), v => { $('rating-label').textContent = t.ratingLabels[v] || ''; }, 0);
@@ -285,7 +311,7 @@ async function boot() {
     return;
   }
   let firstLoad = true;
-  Data.onStores(stores => {
+  const handleStores = stores => {
     S.stores = stores;
     saveToCache(stores);
     renderStoreList();
@@ -297,13 +323,17 @@ async function boot() {
       loadRatingsSummaries().catch(() => {});
       renderGroups().catch(() => {});
     }
-  }, () => {
+  };
+  Data.onStores(handleStores, () => {
     const cached = loadFromCache();
     if (cached) {
       S.stores = cached.stores; S.productsCache = cached.products || {};
       renderStoreList(); renderOffers(); renderPins(); fitStores();
       showOfflineBanner();
     }
+  });
+  on('stores:refresh', async () => {
+    try { const s = await Data.refreshStores(); if (s && typeof s === 'object') handleStores(s); } catch {}
   });
   if (!navigator.onLine) showOfflineBanner();
   on('auth:changed', renderAccount);

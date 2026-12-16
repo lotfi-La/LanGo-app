@@ -65,6 +65,17 @@ export function toast(msg, dur = 2800) {
   el.textContent = msg; el.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), dur);
 }
+// Toast with a single action button (e.g. «تراجع» undo). Icon + message + action.
+export function toastAction(msg, actionLabel, onAction, dur = 4500) {
+  const el = $('toast'); if (!el) return;
+  el.innerHTML = '';
+  const span = document.createElement('span'); span.textContent = msg;
+  const btn = document.createElement('button'); btn.className = 'toast-action'; btn.textContent = actionLabel;
+  btn.addEventListener('click', () => { el.classList.remove('show'); clearTimeout(toastTimer); onAction && onAction(); });
+  el.append(span, btn);
+  el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), dur);
+}
 let netTimer;
 export function netToast(msg, type, dur = 0) {
   const el = $('net-toast'); if (!el) return;
