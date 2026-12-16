@@ -1,0 +1,109 @@
+// LanGo v2 — UI primitives: sheet manager (✕ / backdrop / Escape / swipe-down),
+// screens, switches, stars. Audit fix: v1 sheets often could not be closed and
+// closed sheets kept blocking clicks — here closed = visibility:hidden + no hit area.
+import { $, $$ } from './utils.js';
+import { emit } from './state.js';
+
+const openStack = [];
+export function openSheet(id) {
+  const el = $(id); if (!el) return;
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add('open'));
+  if (!openStack.includes(id)) openStack.push(id);
+  const bd = $('sheet-backdrop');
+  bd.hidden = false; requestAnimationFrame(() => bd.classList.add('show'));
+  document.body.style.overflow = 'hidden';
+  emit('sheet:open', id);
+}
+export function closeSheet(id) {
+  const el = $(id); if (!el) return;
+  el.classList.remove('open');
+  const i = openStack.indexOf(id); if (i >= 0) openStack.splice(i, 1);
+  setTimeout(() => { if (!el.classList.contains('open')) el.hidden = true; }, 360);
+  if (!openStack.length) {
+    const bd = $('sheet-backdrop');
+    bd.classList.remove('show');
+    setTimeout(() => { if (!openStack.length) bd.hidden = true; }, 260);
+    document.body.style.overflow = '';
+  }
+  emit('sheet:close', id);
+}
+export function closeTopSheet() {
+  const top = openStack[openStack.length - 1];
+  if (top) closeSheet(top);
+  return !!top;
+}
+export const isSheetOpen = id => openStack.includes(id);
+
+export function initSheets() {
+  $('sheet-backdrop').addEventListener('click', closeTopSheet);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTopSheet(); });
+  $$('.sheet').forEach(sheet => {
+    sheet.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeSheet(sheet.id); });
+    // swipe-down to close (mobile bottom sheets)
+    const grab = sheet.querySelector('[data-grab]');
+    if (!grab) return;
+    let startY = null;
+    grab.addEventListener('touchstart', e => { startY = e.touches[0].clientY; }, { passive: true });
+    grab.addEventListener('touchmove', e => {
+      if (startY == null) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy > 0) sheet.style.transform = `translateY(${dy}px)`;
+    }, { passive: true });
+    grab.addEventListener('touchend', e => {
+      const dy = (e.changedTouches[0]?.clientY ?? startY) - startY;
+      sheet.style.transform = '';
+      if (dy > 90) closeSheet(sheet.id);
+      startY = null;
+    });
+  });
+}
+
+export function showScreen(id) {
+  $$('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+  const nav = $('pill-nav');
+  nav.hidden = !['customer', 'community', 'group-posts'].includes(id);
+  emit('screen', id);
+}
+export function setTab(tab) {
+  $$('.pill-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+}
+
+/* switch helper: whole row toggles */
+export function bindSwitch(el, initial, onChange) {
+  const set = v => { el.classList.toggle('on', !!v); el.setAttribute('aria-checked', String(!!v)); };
+  set(initial);
+  el.addEventListener('click', e => { e.preventDefault(); const v = !el.classList.contains('on'); set(v); onChange && onChange(v); });
+  return { get: () => el.classList.contains('on'), set };
+}
+
+/* star selector */
+export function buildStars(container, onPick, initial = 0) {
+  container.innerHTML = [1, 2, 3, 4, 5].map(n =>
+    `<button type="button" class="star-btn" data-star="${n}" aria-label="${n}">☆</button>`).join('');
+  let value = initial;
+  const paint = () => $$('.star-btn', container).forEach(b => {
+    const s = +b.dataset.star;
+    b.textContent = s <= value ? '⭐' : '☆';
+    b.style.filter = s <= value ? 'drop-shadow(0 0 3px rgba(232,161,0,.55))' : '';
+  });
+  container.addEventListener('click', e => {
+    const b = e.target.closest('.star-btn'); if (!b) return;
+    value = +b.dataset.star; paint(); onPick && onPick(value);
+  });
+  paint();
+  return { get: () => value, set: v => { value = v; paint(); } };
+}
+
+export function skeletonCards(n = 3) {
+  return Array.from({ length: n }, () =>
+    `<div class="skel-card"><div class="skel-thumb skeleton"></div><div style="flex:1"><div class="skel-line skeleton"></div><div class="skel-line short skeleton"></div></div></div>`).join('');
+}
+export function emptyState(icon, title, sub = '', btnHtml = '') {
+  return `<div class="empty"><div class="big">${icon}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${btnHtml}</div>`;
+}
+export function setBusy(btn, busy, busyText) {
+  if (!btn) return;
+  if (busy) { btn.dataset.orig = btn.innerHTML; btn.disabled = true; btn.innerHTML = `<span class="spinner" style="width:17px;height:17px;border-width:2.5px;margin:0"></span> ${busyText || ''}`; }
+  else { btn.disabled = false; if (btn.dataset.orig) btn.innerHTML = btn.dataset.orig; }
+}
