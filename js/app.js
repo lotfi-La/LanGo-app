@@ -247,62 +247,96 @@ async function boot() {
   });
   /* Tab swipe — conflict-free rule: horizontal tab swipes apply ONLY when no
      sheet is open (sheets keep their vertical drag/expand gestures), only on
-     the customer/community screens, and on the Map tab only from a 24px
-     screen-edge start so map panning is never hijacked. RTL mirrors the
-     direction (Arabic: swipe right = next tab). Navigation WRAPS: past the
-     last tab comes the first and vice versa, so both directions always
-     work — including from the account sheet (horizontal swipe closes it
-     and moves on) and from either map edge. */
+     the customer/community screens, and on the Map tab only from a 32px
+     screen-edge start (either edge, either direction) or from the header /
+     bottom-nav chrome, so map panning is never hijacked. Handlers run in
+     the CAPTURE phase and, once an edge drag passes the horizontal
+     threshold, stop the move from reaching Leaflet — otherwise Leaflet
+     swallows the drag as a pan (live defect: wrap from Map failed).
+     RTL mirrors the direction (Arabic: swipe right = next tab). Navigation
+     WRAPS: past the last tab comes the first and vice versa, so both
+     directions always work — including from the account sheet (horizontal
+     swipe closes it and moves on). A completed drag suppresses the click
+     that follows it, so dragging over a card never opens the card. */
+  const SWIPE_EDGE = 32;
   let swipeStart = null;
-  function beginSwipe(x, y) {
+  let suppressClickUntil = 0;
+  const atEdge = x => x <= SWIPE_EDGE || x >= innerWidth - SWIPE_EDGE;
+  function beginSwipe(x, y, target) {
     const accountOpen = document.getElementById('account-sheet')?.classList.contains('open');
     if (anySheetOpen() && !accountOpen) { swipeStart = null; return; }
     const scr = document.querySelector('.screen.active')?.id;
     if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
-    swipeStart = { x, y, time: Date.now(), tab: accountOpen ? 'account' : currentTab(), fromAccount: accountOpen };
+    swipeStart = {
+      x, y, time: Date.now(),
+      tab: accountOpen ? 'account' : currentTab(),
+      fromAccount: accountOpen,
+      fromChrome: !!target?.closest?.('.float-header, #pill-nav'),
+      engaged: false
+    };
+  }
+  function trackSwipeMove(x, y, e) {
+    if (!swipeStart || swipeStart.engaged) return;
+    const dx = x - swipeStart.x, dy = y - swipeStart.y;
+    if (swipeStart.tab === 'map' && !swipeStart.fromChrome && atEdge(swipeStart.x)
+      && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      swipeStart.engaged = true; // this drag is a tab swipe, not a pan
+      e.preventDefault();
+      e.stopPropagation(); // keep Leaflet from panning under the swipe
+    }
   }
   function endSwipe(x, y) {
     if (!swipeStart) return;
     const dx = x - swipeStart.x, dy = y - swipeStart.y;
     const dt = Date.now() - swipeStart.time;
-    const startX = swipeStart.x, fromTab = swipeStart.tab, fromAccount = swipeStart.fromAccount;
+    const { x: startX, tab: fromTab, fromAccount, fromChrome } = swipeStart;
     swipeStart = null;
     if (dt > 600 || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
-    if (fromTab === 'map') {
-      const edge = 24;
-      if (startX > edge && startX < innerWidth - edge) return; // map panning wins; BOTH edges switch
-    }
+    suppressClickUntil = Date.now() + 600; // the drag's trailing click must not activate anything
+    if (fromTab === 'map' && !fromChrome && !atEdge(startX)) return; // map panning wins; BOTH edges switch
     const rtl = document.documentElement.dir === 'rtl' || getComputedStyle(document.body).direction === 'rtl';
     const dir = (dx < 0 ? 1 : -1) * (rtl ? -1 : 1); // +1 = next tab
     const idx = (TABS.indexOf(fromTab) + dir + TABS.length) % TABS.length; // wrap-around
     if (fromAccount) closeSheet('account-sheet');
     goTab(TABS[idx], dir);
   }
+  // Swallow the synthetic click that follows a completed swipe drag.
+  document.addEventListener('click', e => {
+    if (Date.now() < suppressClickUntil) {
+      suppressClickUntil = 0;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   document.addEventListener('touchstart', e => {
     const t0 = e.touches[0];
-    beginSwipe(t0.clientX, t0.clientY);
-  }, { passive: true });
+    beginSwipe(t0.clientX, t0.clientY, e.target);
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', e => {
+    const t0 = e.touches[0];
+    trackSwipeMove(t0.clientX, t0.clientY, e);
+  }, { capture: true, passive: false });
   document.addEventListener('touchend', e => {
     const t0 = e.changedTouches[0];
     endSwipe(t0.clientX, t0.clientY);
-  }, { passive: true });
+  }, { capture: true, passive: true });
   /* Desktop mouse/pen drags: same swipe via Pointer Events (touch keeps
-     the touch handlers above). Capture the pointer, suppress text
-     selection while dragging, and ignore drags that start on interactive
-     controls so clicks/inputs keep working. */
+     the touch handlers above). Capture-phase so edge starts on the map
+     are seen before Leaflet claims them; drags may start on buttons and
+     chrome (header / bottom nav) — a plain click still works because
+     only a real drag suppresses the trailing click. Text inputs and
+     selects keep their native behavior. */
   let mouseSwipe = null;
   document.addEventListener('pointerdown', e => {
     if (e.pointerType === 'touch' || e.button !== 0) return;
-    if (e.target.closest('input, textarea, select, button, a, label, [data-no-swipe]')) { mouseSwipe = null; return; }
-    // On the map, mouse drags pan — only edge starts may become tab swipes.
-    if (e.target.closest('.leaflet-container') && e.clientX > 24 && e.clientX < innerWidth - 24) { mouseSwipe = null; return; }
-    beginSwipe(e.clientX, e.clientY);
+    if (e.target.closest('input, textarea, select, [data-no-swipe]')) { mouseSwipe = null; return; }
+    beginSwipe(e.clientX, e.clientY, e.target);
     if (!swipeStart) { mouseSwipe = null; return; }
     mouseSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
-    try { e.target.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
-  });
+  }, true);
   document.addEventListener('pointermove', e => {
     if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
+    trackSwipeMove(e.clientX, e.clientY, e);
     const dx = e.clientX - mouseSwipe.x, dy = e.clientY - mouseSwipe.y;
     if (!mouseSwipe.dragging && Math.hypot(dx, dy) > 8) {
       mouseSwipe.dragging = true;
@@ -310,7 +344,7 @@ async function boot() {
       window.getSelection?.()?.removeAllRanges();
     }
     if (mouseSwipe.dragging) e.preventDefault();
-  });
+  }, true);
   const endMouseSwipe = e => {
     if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
     const wasDragging = mouseSwipe.dragging;
@@ -319,8 +353,8 @@ async function boot() {
     if (wasDragging) endSwipe(e.clientX, e.clientY);
     else swipeStart = null;
   };
-  document.addEventListener('pointerup', endMouseSwipe);
-  document.addEventListener('pointercancel', endMouseSwipe);
+  document.addEventListener('pointerup', endMouseSwipe, true);
+  document.addEventListener('pointercancel', endMouseSwipe, true);
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
   $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
   $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });

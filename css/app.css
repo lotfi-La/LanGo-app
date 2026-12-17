@@ -625,6 +625,14 @@ html[dir="rtl"] .comp-go{transform:scaleX(-1)}
 .btn-admin-sm.danger{background:var(--red-bg);color:var(--red);border-color:var(--red-bg)}
 .btn-danger{background:var(--red-bg);color:var(--red);border:1px solid var(--red-bg);border-radius:14px;font-weight:800;cursor:pointer}
 .btn-danger.big{width:100%;padding:13px;font-size:15px;margin-top:10px}
+.modal-overlay{position:fixed;inset:0;z-index:1500;background:rgba(20,22,24,.55);display:flex;align-items:center;justify-content:center;padding:20px}
+.modal-overlay[hidden]{display:none}
+.modal-card{background:var(--surface);border-radius:18px;box-shadow:var(--shadow-2);max-width:380px;width:100%;padding:20px;text-align:center}
+.modal-title{font-size:17px;font-weight:900;color:var(--red);margin-bottom:8px}
+.modal-text{font-size:14px;line-height:1.6;margin:0 0 16px}
+.modal-actions{display:flex;gap:10px}
+.modal-actions button{flex:1;padding:12px;font-size:14px;border-radius:14px}
+.modal-actions .btn-danger{background:var(--red);color:#fff;border-color:var(--red)}
 body.tab-swiping,body.tab-swiping *{user-select:none!important;-webkit-user-select:none!important;cursor:grabbing!important}
 .analytics-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
 .analytics-row{display:flex;align-items:center;gap:9px;padding:8px 2px;border-bottom:1px solid var(--border-2);font-size:12.5px}
@@ -816,7 +824,7 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 .ai-error{margin-top:14px;border:1px solid #e05252;background:rgba(224,82,82,.08);border-radius:14px;padding:14px;text-align:center}
 .ai-error-title{font-weight:800;color:#e05252;margin-bottom:6px}
 .ai-error-msg{font-size:14px;margin-bottom:10px}
-.ai-error-detail{font-size:11px;opacity:.75;word-break:break-word;text-align:left;margin-bottom:10px;font-family:monospace}
+.ai-error-detail{font-size:11px;opacity:.75;word-break:break-word;overflow-wrap:anywhere;white-space:normal;text-align:left;margin-bottom:10px;font-family:monospace}
 
 /* ── Sheet full-screen state (drag up / ⤢) ── */
 .sheet{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .22s ease,visibility .32s,height .3s cubic-bezier(.32,.72,0,1),border-radius .3s ease}

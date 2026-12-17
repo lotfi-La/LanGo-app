@@ -441,19 +441,36 @@ export function initCommunityEvents() {
     } catch { toast(t.uploadFail); }
   });
   $('btn-create-group-submit').addEventListener('click', submitGroup);
-  $('btn-delete-group').addEventListener('click', async () => {
+  // Delete uses an in-app confirm modal: native confirm() silently returns
+  // false in some webviews/PWA shells, which made the button look dead.
+  $('btn-delete-group').addEventListener('click', e => {
+    e.preventDefault();
     if (!editingGid) return;
-    if (!confirm(t.delGroupConfirm)) return;
-    const btn = $('btn-delete-group');
+    const g = S.groups[editingGid];
+    $('del-group-text').textContent = `${t.delGroupConfirm}${g?.name ? ` «${g.name}»` : ''}`;
+    $('del-group-modal').hidden = false;
+  });
+  $('del-group-cancel').addEventListener('click', e => {
+    e.preventDefault();
+    $('del-group-modal').hidden = true;
+  });
+  $('del-group-modal').addEventListener('click', e => {
+    if (e.target === $('del-group-modal')) $('del-group-modal').hidden = true; // tap outside = cancel
+  });
+  $('del-group-confirm').addEventListener('click', async e => {
+    e.preventDefault();
+    if (!editingGid) { $('del-group-modal').hidden = true; return; }
+    const btn = $('del-group-confirm');
     setBusy(btn, true, t.saving);
     try {
       await Data.deleteGroup(editingGid); // removes groups/$gid + community/$gid
+      $('del-group-modal').hidden = true;
       closeSheet('group-form-sheet');
       toast(t.groupDeleted);
       S.currentGroupId = null;
       showScreen('community');
       await renderGroups();
-    } catch (e) { toast(saveErrText(e)); }
+    } catch (err) { toast(saveErrText(err)); }
     finally { setBusy(btn, false); }
   });
   $('g-icons').addEventListener('click', e => {

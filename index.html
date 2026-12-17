@@ -755,10 +755,22 @@
     </div>
     <label class="f-label"><span data-i18n="groupRules">قوانين المجموعة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label>
     <textarea class="f-input" id="g-rules" rows="3" maxlength="1000"></textarea>
-    <button class="btn-primary big" id="btn-create-group-submit" data-i18n="createGroup">إنشاء مجموعة</button>
-    <button class="btn-danger big" id="btn-delete-group" data-i18n="delGroup" hidden>🗑️ حذف المجموعة</button>
+    <button type="button" class="btn-primary big" id="btn-create-group-submit" data-i18n="createGroup">إنشاء مجموعة</button>
+    <button type="button" class="btn-danger big" id="btn-delete-group" data-i18n="delGroup" hidden>🗑️ حذف المجموعة</button>
   </div>
 </section>
+
+<!-- Delete-group confirmation (in-app modal: native confirm() is dead in some webviews) -->
+<div class="modal-overlay" id="del-group-modal" hidden>
+  <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="del-group-title">
+    <div class="modal-title" id="del-group-title">🗑️ <span data-i18n="delGroup">حذف المجموعة</span></div>
+    <p class="modal-text" id="del-group-text"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn-soft" id="del-group-cancel" data-i18n="cancelBtn">إلغاء</button>
+      <button type="button" class="btn-danger" id="del-group-confirm" data-i18n="delGroupFinal">حذف نهائي</button>
+    </div>
+  </div>
+</div>
 
 <!-- Comments -->
 <section class="sheet tall" id="comments-sheet" role="dialog" aria-modal="true" hidden>

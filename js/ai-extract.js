@@ -26,13 +26,12 @@
 // `.userMessage` safe to show to the seller.
 
 export const AI_CATEGORIES = ['food', 'clothing', 'beauty', 'pharmacy', 'electronics', 'appliances', 'furniture', 'home', 'cars', 'building', 'sports', 'kids', 'books', 'pets', 'services', 'general', 'other'];
-// Model chain (Lotfi, 17 Dec 2026: use the better model that does the job).
-// gemini-2.5-pro reads Arabic packaging best; per-photo cost is a fraction
-// of a cent at LanGo's scale. Fallbacks engage only on model-availability
-// errors. All IDs verified supported by Firebase AI Logic / Gemini
-// Developer API docs (17 Dec 2026).
-export const DEFAULT_AI_MODEL = 'gemini-2.5-pro';
-export const AI_MODEL_CHAIN = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+// Model chain. gemini-2.5-flash is primary: live verification (17 Dec 2026)
+// showed gemini-2.5-pro returns "[404] This model models/gemini-2.5-pro is
+// no longer available to new users" on the Gemini Developer API, so pro is
+// only a last-resort tail entry for projects where it still works.
+export const DEFAULT_AI_MODEL = 'gemini-2.5-flash';
+export const AI_MODEL_CHAIN = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.5-pro'];
 
 // firebase-ai.js does not exist in SDK 10.12.2 (only the old
 // firebase-vertexai-preview.js). These gstatic versions ship firebase-ai.js
@@ -61,7 +60,7 @@ export function errorDetail(err) {
   if (!err) return '';
   const status = httpStatus(err);
   const raw = `${err.stage ? `stage=${err.stage} ` : ''}${err.code ? `[${err.code}] ` : ''}${status ? `HTTP ${status} ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
-  return raw.length > 240 ? raw.slice(0, 240) + '…' : raw;
+  return raw.length > 400 ? raw.slice(0, 400) + '…' : raw;
 }
 
 function aiError(code, detail, cause) {
@@ -457,7 +456,13 @@ export function classifyError(err) {
 function isModelError(err) {
   const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
   const status = httpStatus(err);
-  return status === 404 || msg.includes('models/') && (msg.includes('not found') || msg.includes('not supported'))
+  // Any 404 from a model call means that model id is not served for this
+  // project (e.g. "[404] This model models/gemini-2.5-pro is no longer
+  // available to new users") — the chain must fall through to the next id.
+  if (status === 404) return true;
+  const modelCtx = msg.includes('models/') || msg.includes('model');
+  return modelCtx && (msg.includes('not found') || msg.includes('not supported') || msg.includes('no longer available')
+    || msg.includes('not available') || msg.includes('unavailable') || msg.includes('does not exist'))
     || msg.includes('model not found') || msg.includes('unsupported model') || msg.includes('invalid model')
     || msg.includes('is not supported for generatecontent') || msg.includes('unknown model');
 }
@@ -522,6 +527,32 @@ async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
   return rows;
 }
 
+/**
+ * Walk the model chain: attempt(modelName) resolves to rows or throws.
+ * Falls through to the next model on ANY model-availability failure
+ * (404 / model-unavailable fetch-errors) and on transient 500/503s.
+ * App Check failures abort the chain immediately (the caller retries the
+ * whole chain with the other token mode). When every model fails, the
+ * LAST model's error is reported — never the first.
+ */
+export async function runModelChain(modelChain, attempt) {
+  let lastErr = null;
+  for (const modelName of modelChain) {
+    try {
+      const rows = await attempt(modelName);
+      return { rows, model: modelName };
+    } catch (e) {
+      if (e?.code === 'AI_PARSE') throw e;
+      lastErr = e;
+      const cls = classifyError(e);
+      if (cls === 'AI_APPCHECK') throw e; // caller retries with other token mode
+      if (cls === 'AI_MODEL' || httpStatus(e) === 404 || isTransientServerError(e)) continue; // next model
+      throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
+    }
+  }
+  throw aiError(classifyError(lastErr), lastErr?.message || 'Firebase AI Logic request failed.', lastErr);
+}
+
 async function extractLive(file, opts) {
   if (!opts.firebaseApp) {
     throw aiError('AI_NOT_CONFIGURED', 'No Firebase app was provided for the live AI path.');
@@ -535,23 +566,23 @@ async function extractLive(file, opts) {
   const tokenModes = opts.appCheckSiteKey ? [false, true] : [false];
   let lastErr = null;
   for (const useLimitedUseTokens of tokenModes) {
-    for (const modelName of modelChain) {
-      try {
-        const rows = await extractWithModel(opts, modelName, inline, useLimitedUseTokens);
-        return { rows, source: 'ai', model: modelName };
-      } catch (e) {
-        if (e?.code === 'AI_PARSE') throw e;
-        lastErr = e;
-        console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
-        const cls = classifyError(e);
-        if (cls === 'AI_APPCHECK') break; // retry chain with the other token mode
-        if (cls === 'AI_MODEL' || isTransientServerError(e)) continue; // next model
-        throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
-      }
+    try {
+      const { rows, model } = await runModelChain(modelChain, async modelName => {
+        try {
+          return await extractWithModel(opts, modelName, inline, useLimitedUseTokens);
+        } catch (e) {
+          console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
+          throw e;
+        }
+      });
+      return { rows, source: 'ai', model };
+    } catch (e) {
+      lastErr = e;
+      if (classifyError(e) !== 'AI_APPCHECK') throw e; // chain already reported its last model
+      // App Check-class failure: fall through to the other token mode.
     }
-    if (lastErr && classifyError(lastErr) !== 'AI_APPCHECK') break;
   }
-  throw aiError(classifyError(lastErr), lastErr?.message || 'Firebase AI Logic request failed.', lastErr);
+  throw aiError('AI_APPCHECK', lastErr?.message || 'App Check token exchange failed.', lastErr);
 }
 
 /* ───────────────────────── public API ───────────────────────── */
