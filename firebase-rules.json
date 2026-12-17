@@ -1,363 +1,363 @@
 {
- "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules (drop this _comment key). Admin = admins/<uid> === true. Round 19 security rebuild (audit 17 Dec 2026): owner-immutable stores/groups; protected fields (suspended/isVip/founder/paid/testStore/verified_revoked/tier/tierRank/tierUntil) enforced with .validate unchanged-unless-admin (cascade-proof); founder ranks bound to meta/rankClaims in one atomic update (counter burn rejected); requests create-own; barcode_index create-only non-anonymous; ratings owner-reply-only + stars 1-5; confirmations key-format bound; group membership moved to group_members (private lists no longer world-readable); size/type/timestamp validates throughout; views/stats/likeCount +1-step validates. PUBLISH IMMEDIATELY after push — live rules still allow store takeover (F-01).",
- "rules": {
-  ".read": false,
-  ".write": false,
-  "admins": {
-   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-   ".write": false,
-   "$uid": {
-    ".read": "auth != null && auth.uid === $uid",
-    ".write": false
-   }
-  },
-  "barcode_index": {
-   ".read": true,
-   "$code": {
-    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists()))",
-    ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length <= 120 && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000)) && (!newData.hasChild('brand') || newData.child('brand').val() === null || (newData.child('brand').isString() && newData.child('brand').val().length <= 60))"
-   }
-  },
-  "product_index": {
-   ".read": true,
-   ".indexOn": [
-    "name_lc",
-    "storeId"
-   ],
-   "$pid": {
-    ".write": "auth != null && (root.child('stores').child(newData.child('storeId').val()).child('owner').val() === auth.uid || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".validate": "newData.hasChildren(['storeId', 'name_lc']) && newData.child('storeId').isString() && newData.child('storeId').val().length <= 80 && newData.child('name_lc').isString() && newData.child('name_lc').val().length <= 160 && (!newData.hasChild('price') || newData.child('price').val() === null || (newData.child('price').isNumber() && newData.child('price').val() >= 0 && newData.child('price').val() <= 10000000))"
-   }
-  },
-  "ai_corrections": {
-   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-   "$cid": {
-    ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
-    ".validate": "newData.child('uid').isString()"
-   }
-  },
-  "community": {
-   "$gid": {
-    ".read": "(root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$postId": {
-     ".write": "auth != null && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true) && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "(!data.exists() ? (newData.hasChildren(['userId', 'ts']) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000) : newData.child('userId').val() === data.child('userId').val()) && (!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 4000)) && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000))",
-     "likeCount": {
-      ".write": "auth != null",
-      ".validate": "newData.isNumber() && newData.val() >= 0 && (data.exists() ? (newData.val() === data.val() + 1 || newData.val() === data.val() - 1) : newData.val() === 1)"
-     },
-     "likes": {
+  "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules (drop this _comment key). Admin = admins/<uid> === true. Round 19 security rebuild (audit 17 Dec 2026): owner-immutable stores/groups; protected fields (suspended/isVip/founder/paid/testStore/verified_revoked/tier/tierRank/tierUntil) enforced with .validate unchanged-unless-admin (cascade-proof); founder ranks bound to meta/rankClaims in one atomic update (counter burn rejected); requests create-own; barcode_index create-only non-anonymous; ratings owner-reply-only + stars 1-5; confirmations key-format bound; group membership moved to group_members (private lists no longer world-readable); size/type/timestamp validates throughout; views/stats/likeCount +1-step validates. PUBLISH IMMEDIATELY after push — live rules still allow store takeover (F-01).",
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "admins": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+      ".write": false,
       "$uid": {
-       ".write": "auth != null && auth.uid === $uid",
-       ".validate": "newData.isBoolean()"
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": false
       }
-     },
-     "comments": {
+    },
+    "barcode_index": {
+      ".read": true,
+      "$code": {
+        ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists()))",
+        ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length <= 120 && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000)) && (!newData.hasChild('brand') || newData.child('brand').val() === null || (newData.child('brand').isString() && newData.child('brand').val().length <= 60))"
+      }
+    },
+    "product_index": {
+      ".read": true,
+      ".indexOn": [
+        "name_lc",
+        "storeId"
+      ],
+      "$pid": {
+        ".write": "auth != null && (root.child('stores').child(newData.child('storeId').val()).child('owner').val() === auth.uid || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".validate": "newData.hasChildren(['storeId', 'name_lc']) && newData.child('storeId').isString() && newData.child('storeId').val().length <= 80 && newData.child('name_lc').isString() && newData.child('name_lc').val().length <= 160 && (!newData.hasChild('price') || newData.child('price').val() === null || (newData.child('price').isNumber() && newData.child('price').val() >= 0 && newData.child('price').val() <= 10000000))"
+      }
+    },
+    "ai_corrections": {
+      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
       "$cid": {
-       ".write": "auth != null && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true) && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-       ".validate": "(!data.exists() ? (newData.hasChildren(['userId', 'ts', 'text']) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000) : newData.child('userId').val() === data.child('userId').val()) && newData.child('text').isString() && newData.child('text').val().length <= 1000"
+        ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
+        ".validate": "newData.child('uid').isString()"
       }
-     }
+    },
+    "community": {
+      "$gid": {
+        ".read": "(root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$postId": {
+          ".write": "auth != null && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true) && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "(!data.exists() ? (newData.hasChildren(['userId', 'ts']) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000) : newData.child('userId').val() === data.child('userId').val()) && (!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 4000)) && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000))",
+          "likeCount": {
+            ".write": "auth != null",
+            ".validate": "newData.isNumber() && newData.val() >= 0 && (data.exists() ? (newData.val() === data.val() + 1 || newData.val() === data.val() - 1) : newData.val() === 1)"
+          },
+          "likes": {
+            "$uid": {
+              ".write": "auth != null && auth.uid === $uid",
+              ".validate": "newData.isBoolean()"
+            }
+          },
+          "comments": {
+            "$cid": {
+              ".write": "auth != null && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true) && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+              ".validate": "(!data.exists() ? (newData.hasChildren(['userId', 'ts', 'text']) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000) : newData.child('userId').val() === data.child('userId').val()) && newData.child('text').isString() && newData.child('text').val().length <= 1000"
+            }
+          }
+        }
+      }
+    },
+    "groups": {
+      ".read": true,
+      "$gid": {
+        ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid) || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".validate": "newData.hasChildren(['name', 'owner']) && (root.child('admins').child(auth.uid).exists() === true || !data.exists() || newData.child('owner').val() === data.child('owner').val())",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 80"
+        },
+        "desc": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
+        },
+        "cover": {
+          ".validate": "newData.isString() && newData.val().length <= 600000"
+        },
+        "city": {
+          ".validate": "newData.isString() && newData.val().length <= 80"
+        },
+        "created_at": {
+          ".validate": "(newData.val() === data.val() || (newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000))"
+        },
+        "memberCount": {
+          ".write": "auth != null",
+          ".validate": "newData.isNumber() && newData.val() >= 0 && (root.child('admins').child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || !data.exists() || newData.val() === data.val() + 1 || newData.val() === data.val() - 1)"
+        },
+        "members": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+          ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+        },
+        "joinRequests": {
+          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+          ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+        }
+      }
+    },
+    "group_members": {
+      "$gid": {
+        ".read": "auth != null && (root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && ((auth.uid === $uid && (root.child('groups').child($gid).child('privacy').val() !== 'private' || data.exists() || !newData.exists())) || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "newData.isBoolean() && newData.val() === true"
+        }
+      }
+    },
+    "group_join_requests": {
+      "$gid": {
+        ".read": "auth != null && (root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && (auth.uid === $uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "(!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && (!newData.hasChild('ts') || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000))"
+        }
+      }
+    },
+    "price_history": {
+      ".read": true,
+      "$sid": {
+        "$pid": {
+          "$hid": {
+            ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (root.child('stores').child($sid).child('owner').val() === auth.uid && !data.exists()))",
+            ".validate": "newData.hasChildren(['price', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
+          }
+        }
+      }
+    },
+    "products": {
+      ".read": true,
+      "$sid": {
+        ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$pid": {
+          ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 120 && (!newData.hasChild('price') || newData.child('price').val() === null || (newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000)) && (!newData.hasChild('offer_price') || newData.child('offer_price').val() === null || (newData.child('offer_price').isNumber() && newData.child('offer_price').val() > 0 && newData.child('price').isNumber() && newData.child('offer_price').val() < newData.child('price').val())) && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000)) && (!newData.hasChild('image_thumb') || newData.child('image_thumb').val() === null || (newData.child('image_thumb').isString() && newData.child('image_thumb').val().length <= 24000)) && (!newData.hasChild('barcode') || newData.child('barcode').val() === null || (newData.child('barcode').isString() && newData.child('barcode').val().length <= 20)) && (!newData.hasChild('category') || (newData.child('category').isString() && newData.child('category').val().length <= 40)) && (!newData.hasChild('created_at') || (newData.child('created_at').isNumber() && (newData.child('created_at').val() === data.child('created_at').val() || (newData.child('created_at').val() <= now + 60000 && newData.child('created_at').val() >= now - 86400000))))"
+        }
+      }
+    },
+    "ratings": {
+      ".read": true,
+      "$sid": {
+        "$uid": {
+          ".write": "auth != null && ((auth.uid === $uid && root.child('stores').child($sid).child('owner').val() !== auth.uid) || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "newData.hasChildren(['stars']) && newData.child('stars').isNumber() && newData.child('stars').val() >= 1 && newData.child('stars').val() <= 5 && (!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 500)) && (!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && (newData.child('seller_reply').val() === data.child('seller_reply').val() || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          "seller_reply": {
+            ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+            ".validate": "newData.isString() && newData.val().length <= 500"
+          },
+          "seller_reply_ts": {
+            ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+            ".validate": "newData.isNumber() && newData.val() <= now + 60000"
+          }
+        }
+      }
+    },
+    "reports": {
+      ".indexOn": [
+        "ts",
+        "storeId"
+      ],
+      ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (query.orderByChild === 'storeId' && root.child('stores').child(query.equalTo).child('owner').val() === auth.uid))",
+      "$rid": {
+        ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid || data.child('uid').val() === auth.uid)",
+        ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && newData.exists() && root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid))",
+        ".validate": "(root.child('admins').child(auth.uid).exists() === true || !data.exists() || (newData.child('correctPrice').val() === data.child('correctPrice').val() && newData.child('productName').val() === data.child('productName').val() && newData.child('productId').val() === data.child('productId').val() && newData.child('storeId').val() === data.child('storeId').val() && newData.child('storeName').val() === data.child('storeName').val() && newData.child('price').val() === data.child('price').val() && newData.child('uid').val() === data.child('uid').val() && newData.child('alias').val() === data.child('alias').val() && newData.child('ts').val() === data.child('ts').val() && (newData.child('status').val() === 'accepted' || newData.child('status').val() === 'dismissed' || newData.child('status').val() === data.child('status').val()))) && (!newData.hasChild('productName') || (newData.child('productName').isString() && newData.child('productName').val().length <= 120)) && (!newData.hasChild('correctPrice') || newData.child('correctPrice').val() === null || (newData.child('correctPrice').isNumber() && newData.child('correctPrice').val() >= 0 && newData.child('correctPrice').val() <= 10000000)) && (!newData.hasChild('ts') || newData.child('ts').val() === data.child('ts').val() || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000))"
+      }
+    },
+    "price_confirmations": {
+      ".read": true,
+      "$sid": {
+        "$pid": {
+          "$uidDay": {
+            ".write": "auth != null && !data.exists() && $uidDay.beginsWith(auth.uid + '_') && $uidDay.matches(/_[0-9]{8}$/)",
+            ".validate": "newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000"
+          }
+        }
+      }
+    },
+    "requests": {
+      ".read": "auth != null && (auth.token.firebase.sign_in_provider !== 'anonymous' || root.child('admins').child(auth.uid).exists() === true)",
+      "$qid": {
+        ".read": "auth != null && (data.child('userId').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('userId').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['product', 'userId', 'ts']) && newData.child('product').isString() && newData.child('product').val().length >= 1 && newData.child('product').val().length <= 120 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 300)) && (!newData.hasChild('city') || (newData.child('city').isString() && newData.child('city').val().length <= 80)) && (!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
+      }
+    },
+    "sellers": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".write": "auth != null && auth.uid === $uid",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 80"
+        },
+        "phone": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        }
+      }
+    },
+    "stores": {
+      ".read": true,
+      ".indexOn": [
+        "geohash",
+        "location/lat",
+        "owner",
+        "tierRank"
+      ],
+      "$sid": {
+        ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid && auth.token.firebase.sign_in_provider !== 'anonymous') || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".validate": "newData.hasChildren(['name', 'owner']) && (root.child('admins').child(auth.uid).exists() === true || ((!data.exists() || newData.child('owner').val() === data.child('owner').val()) && newData.child('suspended').val() === data.child('suspended').val() && newData.child('isVip').val() === data.child('isVip').val() && newData.child('founder').val() === data.child('founder').val() && newData.child('verified_revoked').val() === data.child('verified_revoked').val() && newData.child('paid').val() === data.child('paid').val() && newData.child('testStore').val() === data.child('testStore').val() && (newData.child('tierRank').val() === data.child('tierRank').val() || (!data.child('tierRank').exists() && newData.child('tierRank').isNumber() && newData.child('tierRank').val() >= 1 && root.child('meta').child('rankClaims').child('' + newData.child('tierRank').val()).child('sid').val() === $sid)) && (newData.child('tier').val() === data.child('tier').val() || (!data.child('tier').exists() && ((newData.child('tier').val() === 'founder' && newData.child('tierRank').isNumber() && newData.child('tierRank').val() <= 100) || (newData.child('tier').val() === 'vip' && newData.child('tierRank').isNumber() && newData.child('tierRank').val() > 100 && newData.child('tierRank').val() <= 3000) || (newData.child('branchOf').exists() && root.child('stores').child(newData.child('branchOf').val()).child('tier').val() === newData.child('tier').val())))) && (newData.child('tierUntil').val() === data.child('tierUntil').val() || (newData.child('tierUntil').isNumber() && newData.child('tierUntil').val() <= now + (newData.child('tier').val() === 'founder' ? 63072000000 : 31536000000) + 2678400000 && (!data.child('tierUntil').exists() || newData.child('tierUntil').val() >= data.child('tierUntil').val())))))",
+        "name": {
+          ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 80"
+        },
+        "category": {
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "category_custom": {
+          ".validate": "newData.isString() && newData.val().length <= 80"
+        },
+        "phone": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "whatsapp": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "cover_image_url": {
+          ".validate": "newData.isString() && newData.val().length <= 600000"
+        },
+        "photoThumb": {
+          ".validate": "newData.isString() && newData.val().length <= 24000"
+        },
+        "photoRef": {
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "currency": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Z]{3}$/)"
+        },
+        "accent": {
+          ".validate": "newData.isString() && newData.val().matches(/^#[0-9a-fA-F]{6}$/)"
+        },
+        "geohash": {
+          ".validate": "newData.isString() && newData.val().length <= 12"
+        },
+        "opening_time": {
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+        },
+        "closing_time": {
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9]{2}:[0-9]{2}$/)"
+        },
+        "created_at": {
+          ".validate": "(newData.val() === data.val() || (newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000))"
+        },
+        "location": {
+          "lat": {
+            ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
+          },
+          "lng": {
+            ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
+          },
+          "address_name": {
+            ".validate": "newData.isString() && newData.val().length <= 200"
+          },
+          "city": {
+            ".validate": "newData.isString() && newData.val().length <= 80"
+          }
+        },
+        "product_names": {
+          "$i": {
+            ".validate": "newData.isString() && newData.val().length <= 120"
+          }
+        }
+      }
+    },
+    "views": {
+      ".read": true,
+      "$sid": {
+        "$pid": {
+          ".write": "auth != null",
+          ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
+        }
+      }
+    },
+    "photos": {
+      ".read": true,
+      "$sid": {
+        ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".validate": "(!newData.hasChild('full') || (newData.child('full').isString() && newData.child('full').val().length <= 600000)) && (!newData.hasChild('thumb') || (newData.child('thumb').isString() && newData.child('thumb').val().length <= 24000))"
+      },
+      "products": {
+        "$pid": {
+          ".write": "auth != null && (root.child('stores').child(root.child('product_index').child($pid).child('storeId').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "(!newData.hasChild('full') || (newData.child('full').isString() && newData.child('full').val().length <= 600000)) && (!newData.hasChild('thumb') || (newData.child('thumb').isString() && newData.child('thumb').val().length <= 24000))"
+        }
+      }
+    },
+    "price_suggestions": {
+      ".indexOn": [
+        "sid"
+      ],
+      "$id": {
+        ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || data.child('uid').val() === auth.uid)",
+        ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        ".validate": "newData.hasChildren(['sid', 'pid', 'price', 'uid', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000 && newData.child('sid').isString() && newData.child('sid').val().length <= 80 && newData.child('pid').isString() && newData.child('pid').val().length <= 80 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
+      }
+    },
+    "ai_usage": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$month": {
+          ".write": "auth != null && auth.uid === $uid && $month.matches(/^[0-9]{6}$/)",
+          ".validate": "newData.isNumber() && newData.val() <= 120 && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
+        }
+      }
+    },
+    "meta": {
+      "storeCounter": {
+        ".read": "auth != null",
+        ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && newData.isNumber() && ((!data.exists() && newData.val() === 1) || newData.val() === data.val() + 1) && newData.parent().child('rankClaims').child('' + newData.val()).exists()))"
+      },
+      "rankClaims": {
+        "$rank": {
+          ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || data.child('uid').val() === auth.uid)",
+          ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists() && newData.child('uid').val() === auth.uid))",
+          ".validate": "root.child('admins').child(auth.uid).exists() === true || (newData.child('rank').isNumber() && '' + newData.child('rank').val() === $rank && newData.child('rank').val() === root.child('meta').child('storeCounter').val() && newData.child('sid').isString() && root.child('stores').child(newData.child('sid').val()).child('owner').val() === auth.uid && root.child('stores').child(newData.child('sid').val()).child('tierRank').val() === newData.child('rank').val())"
+        }
+      }
+    },
+    "follows": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "$sid": {
+          ".validate": "newData.isBoolean()"
+        }
+      }
+    },
+    "store_followers": {
+      "$sid": {
+        ".read": true,
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isBoolean()"
+        }
+      }
+    },
+    "notifications": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$nid": {
+          ".write": "auth != null && (auth.uid === $uid || (!data.exists() && root.child('stores').child(newData.child('sid').val()).child('owner').val() === auth.uid && root.child('store_followers').child(newData.child('sid').val()).child($uid).exists() === true) || root.child('admins').child(auth.uid).exists() === true)",
+          ".validate": "(!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 300)) && (!newData.hasChild('ts') || newData.child('ts').val() === data.child('ts').val() || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000))"
+        }
+      }
+    },
+    "stats": {
+      "$sid": {
+        ".read": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+        "$field": {
+          ".write": "auth != null",
+          ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
+        }
+      }
     }
-   }
-  },
-  "groups": {
-   ".read": true,
-   "$gid": {
-    ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid) || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".validate": "newData.hasChildren(['name', 'owner']) && (root.child('admins').child(auth.uid).exists() === true || !data.exists() || newData.child('owner').val() === data.child('owner').val())",
-    "name": {
-     ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 80"
-    },
-    "desc": {
-     ".validate": "newData.isString() && newData.val().length <= 500"
-    },
-    "cover": {
-     ".validate": "newData.isString() && newData.val().length <= 600000"
-    },
-    "city": {
-     ".validate": "newData.isString() && newData.val().length <= 80"
-    },
-    "created_at": {
-     ".validate": "(newData.val() === data.val() || (newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000))"
-    },
-    "memberCount": {
-     ".write": "auth != null",
-     ".validate": "newData.isNumber() && newData.val() >= 0 && (root.child('admins').child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || !data.exists() || newData.val() === data.val() + 1 || newData.val() === data.val() - 1)"
-    },
-    "members": {
-     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-     ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-    },
-    "joinRequests": {
-     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-     ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-    }
-   }
-  },
-  "group_members": {
-   "$gid": {
-    ".read": "auth != null && (root.child('group_members').child($gid).child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$uid": {
-     ".read": "auth != null && auth.uid === $uid",
-     ".write": "auth != null && ((auth.uid === $uid && (root.child('groups').child($gid).child('privacy').val() !== 'private' || data.exists() || !newData.exists())) || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "newData.isBoolean() && newData.val() === true"
-    }
-   }
-  },
-  "group_join_requests": {
-   "$gid": {
-    ".read": "auth != null && (root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$uid": {
-     ".read": "auth != null && auth.uid === $uid",
-     ".write": "auth != null && (auth.uid === $uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "(!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && (!newData.hasChild('ts') || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000))"
-    }
-   }
-  },
-  "price_history": {
-   ".read": true,
-   "$sid": {
-    "$pid": {
-     "$hid": {
-      ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (root.child('stores').child($sid).child('owner').val() === auth.uid && !data.exists()))",
-      ".validate": "newData.hasChildren(['price', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
-     }
-    }
-   }
-  },
-  "products": {
-   ".read": true,
-   "$sid": {
-    ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$pid": {
-     ".validate": "newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length >= 1 && newData.child('name').val().length <= 120 && (!newData.hasChild('price') || newData.child('price').val() === null || (newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000)) && (!newData.hasChild('offer_price') || newData.child('offer_price').val() === null || (newData.child('offer_price').isNumber() && newData.child('offer_price').val() > 0 && newData.child('price').isNumber() && newData.child('offer_price').val() < newData.child('price').val())) && (!newData.hasChild('image_url') || newData.child('image_url').val() === null || (newData.child('image_url').isString() && newData.child('image_url').val().length <= 600000)) && (!newData.hasChild('image_thumb') || newData.child('image_thumb').val() === null || (newData.child('image_thumb').isString() && newData.child('image_thumb').val().length <= 24000)) && (!newData.hasChild('barcode') || newData.child('barcode').val() === null || (newData.child('barcode').isString() && newData.child('barcode').val().length <= 20)) && (!newData.hasChild('category') || (newData.child('category').isString() && newData.child('category').val().length <= 40)) && (!newData.hasChild('created_at') || (newData.child('created_at').isNumber() && (newData.child('created_at').val() === data.child('created_at').val() || (newData.child('created_at').val() <= now + 60000 && newData.child('created_at').val() >= now - 86400000))))"
-    }
-   }
-  },
-  "ratings": {
-   ".read": true,
-   "$sid": {
-    "$uid": {
-     ".write": "auth != null && ((auth.uid === $uid && !root.child('stores').child($sid).child('owner').val() === auth.uid) || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "newData.hasChildren(['stars']) && newData.child('stars').isNumber() && newData.child('stars').val() >= 1 && newData.child('stars').val() <= 5 && (!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 500)) && (!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && (newData.child('seller_reply').val() === data.child('seller_reply').val() || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     "seller_reply": {
-      ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-      ".validate": "newData.isString() && newData.val().length <= 500"
-     },
-     "seller_reply_ts": {
-      ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-      ".validate": "newData.isNumber() && newData.val() <= now + 60000"
-     }
-    }
-   }
-  },
-  "reports": {
-   ".indexOn": [
-    "ts",
-    "storeId"
-   ],
-   ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (query.orderByChild === 'storeId' && root.child('stores').child(query.equalTo).child('owner').val() === auth.uid))",
-   "$rid": {
-    ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid || data.child('uid').val() === auth.uid)",
-    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && newData.exists() && root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid))",
-    ".validate": "(root.child('admins').child(auth.uid).exists() === true || !data.exists() || (newData.child('correctPrice').val() === data.child('correctPrice').val() && newData.child('productName').val() === data.child('productName').val() && newData.child('productId').val() === data.child('productId').val() && newData.child('storeId').val() === data.child('storeId').val() && newData.child('storeName').val() === data.child('storeName').val() && newData.child('price').val() === data.child('price').val() && newData.child('uid').val() === data.child('uid').val() && newData.child('alias').val() === data.child('alias').val() && newData.child('ts').val() === data.child('ts').val() && (newData.child('status').val() === 'accepted' || newData.child('status').val() === 'dismissed' || newData.child('status').val() === data.child('status').val()))) && (!newData.hasChild('productName') || (newData.child('productName').isString() && newData.child('productName').val().length <= 120)) && (!newData.hasChild('correctPrice') || newData.child('correctPrice').val() === null || (newData.child('correctPrice').isNumber() && newData.child('correctPrice').val() >= 0 && newData.child('correctPrice').val() <= 10000000)) && (!newData.hasChild('ts') || newData.child('ts').val() === data.child('ts').val() || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000))"
-   }
-  },
-  "price_confirmations": {
-   ".read": true,
-   "$sid": {
-    "$pid": {
-     "$uidDay": {
-      ".write": "auth != null && !data.exists() && $uidDay.matches(auth.uid + '_[0-9]{8}')",
-      ".validate": "newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000"
-     }
-    }
-   }
-  },
-  "requests": {
-   ".read": "auth != null && (auth.token.firebase.sign_in_provider !== 'anonymous' || root.child('admins').child(auth.uid).exists() === true)",
-   "$qid": {
-    ".read": "auth != null && (data.child('userId').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('userId').val() === auth.uid) || (data.exists() && !newData.exists() && data.child('userId').val() === auth.uid))",
-    ".validate": "newData.hasChildren(['product', 'userId', 'ts']) && newData.child('product').isString() && newData.child('product').val().length >= 1 && newData.child('product').val().length <= 120 && (!newData.hasChild('note') || (newData.child('note').isString() && newData.child('note').val().length <= 300)) && (!newData.hasChild('city') || (newData.child('city').isString() && newData.child('city').val().length <= 80)) && (!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
-   }
-  },
-  "sellers": {
-   "$uid": {
-    ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".write": "auth != null && auth.uid === $uid",
-    "name": {
-     ".validate": "newData.isString() && newData.val().length <= 80"
-    },
-    "phone": {
-     ".validate": "newData.isString() && newData.val().length <= 32"
-    }
-   }
-  },
-  "stores": {
-   ".read": true,
-   ".indexOn": [
-    "geohash",
-    "location/lat",
-    "owner",
-    "tierRank"
-   ],
-   "$sid": {
-    ".write": "auth != null && ((!data.exists() && newData.child('owner').val() === auth.uid && auth.token.firebase.sign_in_provider !== 'anonymous') || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".validate": "newData.hasChildren(['name', 'owner']) && (root.child('admins').child(auth.uid).exists() === true || ((!data.exists() || newData.child('owner').val() === data.child('owner').val()) && newData.child('suspended').val() === data.child('suspended').val() && newData.child('isVip').val() === data.child('isVip').val() && newData.child('founder').val() === data.child('founder').val() && newData.child('verified_revoked').val() === data.child('verified_revoked').val() && newData.child('paid').val() === data.child('paid').val() && newData.child('testStore').val() === data.child('testStore').val() && (newData.child('tierRank').val() === data.child('tierRank').val() || (!data.child('tierRank').exists() && newData.child('tierRank').isNumber() && newData.child('tierRank').val() >= 1 && root.child('meta').child('rankClaims').child('' + newData.child('tierRank').val()).child('sid').val() === $sid)) && (newData.child('tier').val() === data.child('tier').val() || (!data.child('tier').exists() && ((newData.child('tier').val() === 'founder' && newData.child('tierRank').isNumber() && newData.child('tierRank').val() <= 100) || (newData.child('tier').val() === 'vip' && newData.child('tierRank').isNumber() && newData.child('tierRank').val() > 100 && newData.child('tierRank').val() <= 3000) || (newData.child('branchOf').exists() && root.child('stores').child(newData.child('branchOf').val()).child('tier').val() === newData.child('tier').val())))) && (newData.child('tierUntil').val() === data.child('tierUntil').val() || (newData.child('tierUntil').isNumber() && newData.child('tierUntil').val() <= now + (newData.child('tier').val() === 'founder' ? 63072000000 : 31536000000) + 2678400000 && (!data.child('tierUntil').exists() || newData.child('tierUntil').val() >= data.child('tierUntil').val())))))",
-    "name": {
-     ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 80"
-    },
-    "category": {
-     ".validate": "newData.isString() && newData.val().length <= 40"
-    },
-    "category_custom": {
-     ".validate": "newData.isString() && newData.val().length <= 80"
-    },
-    "phone": {
-     ".validate": "newData.isString() && newData.val().length <= 32"
-    },
-    "whatsapp": {
-     ".validate": "newData.isString() && newData.val().length <= 32"
-    },
-    "cover_image_url": {
-     ".validate": "newData.isString() && newData.val().length <= 600000"
-    },
-    "photoThumb": {
-     ".validate": "newData.isString() && newData.val().length <= 24000"
-    },
-    "photoRef": {
-     ".validate": "newData.isString() && newData.val().length <= 200"
-    },
-    "currency": {
-     ".validate": "newData.isString() && newData.val().matches('[A-Z]{3}')"
-    },
-    "accent": {
-     ".validate": "newData.isString() && newData.val().matches('#[0-9a-fA-F]{6}')"
-    },
-    "geohash": {
-     ".validate": "newData.isString() && newData.val().length <= 12"
-    },
-    "opening_time": {
-     ".validate": "newData.isString() && newData.val().matches('[0-9]{2}:[0-9]{2}')"
-    },
-    "closing_time": {
-     ".validate": "newData.isString() && newData.val().matches('[0-9]{2}:[0-9]{2}')"
-    },
-    "created_at": {
-     ".validate": "(newData.val() === data.val() || (newData.isNumber() && newData.val() <= now + 60000 && newData.val() >= now - 86400000))"
-    },
-    "location": {
-     "lat": {
-      ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
-     },
-     "lng": {
-      ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
-     },
-     "address_name": {
-      ".validate": "newData.isString() && newData.val().length <= 200"
-     },
-     "city": {
-      ".validate": "newData.isString() && newData.val().length <= 80"
-     }
-    },
-    "product_names": {
-     "$i": {
-      ".validate": "newData.isString() && newData.val().length <= 120"
-     }
-    }
-   }
-  },
-  "views": {
-   ".read": true,
-   "$sid": {
-    "$pid": {
-     ".write": "auth != null",
-     ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
-    }
-   }
-  },
-  "photos": {
-   ".read": true,
-   "$sid": {
-    ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".validate": "(!newData.hasChild('full') || (newData.child('full').isString() && newData.child('full').val().length <= 600000)) && (!newData.hasChild('thumb') || (newData.child('thumb').isString() && newData.child('thumb').val().length <= 24000))"
-   },
-   "products": {
-    "$pid": {
-     ".write": "auth != null && (root.child('stores').child(root.child('product_index').child($pid).child('storeId').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "(!newData.hasChild('full') || (newData.child('full').isString() && newData.child('full').val().length <= 600000)) && (!newData.hasChild('thumb') || (newData.child('thumb').isString() && newData.child('thumb').val().length <= 24000))"
-    }
-   }
-  },
-  "price_suggestions": {
-   ".indexOn": [
-    "sid"
-   ],
-   "$id": {
-    ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || data.child('uid').val() === auth.uid)",
-    ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".validate": "newData.hasChildren(['sid', 'pid', 'price', 'uid', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000 && newData.child('sid').isString() && newData.child('sid').val().length <= 80 && newData.child('pid').isString() && newData.child('pid').val().length <= 80 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
-   }
-  },
-  "ai_usage": {
-   "$uid": {
-    ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$month": {
-     ".write": "auth != null && auth.uid === $uid && $month.matches('[0-9]{6}')",
-     ".validate": "newData.isNumber() && newData.val() <= 120 && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
-    }
-   }
-  },
-  "meta": {
-   "storeCounter": {
-    ".read": "auth != null",
-    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && newData.isNumber() && ((!data.exists() && newData.val() === 1) || newData.val() === data.val() + 1) && newData.parent().child('rankClaims').child('' + newData.val()).exists()))"
-   },
-   "rankClaims": {
-    "$rank": {
-     ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || data.child('uid').val() === auth.uid)",
-     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists() && newData.child('uid').val() === auth.uid))",
-     ".validate": "root.child('admins').child(auth.uid).exists() === true || (newData.child('rank').isNumber() && '' + newData.child('rank').val() === $rank && newData.child('rank').val() === root.child('meta').child('storeCounter').val() && newData.child('sid').isString() && root.child('stores').child(newData.child('sid').val()).child('owner').val() === auth.uid && root.child('stores').child(newData.child('sid').val()).child('tierRank').val() === newData.child('rank').val())"
-    }
-   }
-  },
-  "follows": {
-   "$uid": {
-    ".read": "auth != null && auth.uid === $uid",
-    ".write": "auth != null && auth.uid === $uid",
-    "$sid": {
-     ".validate": "newData.isBoolean()"
-    }
-   }
-  },
-  "store_followers": {
-   "$sid": {
-    ".read": true,
-    "$uid": {
-     ".write": "auth != null && auth.uid === $uid",
-     ".validate": "newData.isBoolean()"
-    }
-   }
-  },
-  "notifications": {
-   "$uid": {
-    ".read": "auth != null && auth.uid === $uid",
-    "$nid": {
-     ".write": "auth != null && (auth.uid === $uid || (!data.exists() && root.child('stores').child(newData.child('sid').val()).child('owner').val() === auth.uid && root.child('store_followers').child(newData.child('sid').val()).child($uid).exists() === true) || root.child('admins').child(auth.uid).exists() === true)",
-     ".validate": "(!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 300)) && (!newData.hasChild('ts') || newData.child('ts').val() === data.child('ts').val() || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000))"
-    }
-   }
-  },
-  "stats": {
-   "$sid": {
-    ".read": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    "$field": {
-     ".write": "auth != null",
-     ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
-    }
-   }
   }
- }
 }
