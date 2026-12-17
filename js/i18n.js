@@ -91,6 +91,7 @@ export const LANGS = {
  delRow: 'حذف',
  issues: {'missing name':'الاسم مفقود','missing price':'السعر مفقود','invalid price':'سعر غير صالح','price zero':'السعر صفر','invalid offer price':'سعر عرض غير صالح','offer price not lower than price':'سعر العرض ليس أقل من السعر','missing barcode':'بدون باركود','invalid barcode':'باركود غير صالح','barcode length':'طول الباركود غير معتاد','duplicate barcode in file':'باركود مكرر في الملف','invalid quantity':'كمية غير صالحة','negative quantity':'كمية سالبة'},
  about: 'عن LanGo', madeIn: 'صُنع في الجزائر',
+ updateAvailable: 'يتوفر تحديث جديد', updateNow: 'تحديث الآن', checkUpdates: 'التحقق من التحديثات', upToDate: 'أنت على أحدث إصدار', updateChecking: 'جارٍ التحقق…', versionLbl: 'الإصدار',
  aboutText: 'LanGo رفيقك اليومي للتسوق الذكي: اكتشف أسعار المحلات القريبة منك على خريطة واحدة، قارن بينها في ثوانٍ، واختر الأرخص والأقرب دائمًا. تابع العروض، ابنِ سلة مقارنتك، وشارك تجاربك مع مجتمع مدينتك. الأسعار والتوفر يعرضهما التجار أنفسهم ويحدّثونهما باستمرار.',
  ratingSub: 'شاركنا رأيك في هذا المحل', submitRating: 'إرسال التقييم', selectRating: 'اختر تقييمك',
  ratedBefore: 'قيّمت هذا المحل سابقاً — يمكنك التعديل', ratingThanks: 'شكراً على تقييمك!',
@@ -198,6 +199,7 @@ export const LANGS = {
  },
  accountCreated: e =>`تم إنشاء الحساب بنجاح! مرحباً ${e}`,
  deliversBadge: 'توصيل', codBadge: 'عند الاستلام', currency: 'د.ج',
+ appTitle: 'LanGo — أسعار محلاتك القريبة', kmUnit: 'كم',
  shareStoreText: (n, a) =>`${n}${a ? ' — ' + a :''} على LanGo`,
  shareCompText: (q, lines) =>`مقارنة أسعار «${q}» على LanGo:\n${lines}`,
  priceDropped: (n, p) =>`نزل سعر «${n}» إلى ${p}`,
@@ -356,6 +358,7 @@ export const LANGS = {
  delRow: 'Delete',
  issues: {'missing name':'Missing name','missing price':'Missing price','invalid price':'Invalid price','price zero':'Price is zero','invalid offer price':'Invalid offer price','offer price not lower than price':'Offer not below price','missing barcode':'No barcode','invalid barcode':'Invalid barcode','barcode length':'Unusual barcode length','duplicate barcode in file':'Duplicate barcode in file','invalid quantity':'Invalid quantity','negative quantity':'Negative quantity'},
  about: 'About LanGo', madeIn: 'Made in Algeria',
+ updateAvailable: 'A new update is available', updateNow: 'Update now', checkUpdates: 'Check for updates', upToDate: 'You are on the latest version', updateChecking: 'Checking…', versionLbl: 'Version',
  aboutText: 'LanGo is your everyday smart-shopping companion: discover nearby store prices on one map, compare them in seconds, and always pick the cheapest and nearest. Follow offers, build your comparison basket, and share experiences with your city community. Prices and availability are listed and kept up to date by the merchants themselves.',
  ratingSub: 'Share your experience with this store', submitRating: 'Submit rating', selectRating: 'Select your rating',
  ratedBefore: 'You rated this store before — you can update it', ratingThanks: 'Thanks for your review!',
@@ -463,6 +466,7 @@ export const LANGS = {
  },
  accountCreated: e =>`Account created! Welcome ${e}`,
  deliversBadge: 'Delivery', codBadge: 'COD', currency: 'DZD',
+ appTitle: 'LanGo — Nearby store prices', kmUnit: 'km',
  shareStoreText: (n, a) =>`${n}${a ? ' — ' + a :''} on LanGo`,
  shareCompText: (q, lines) =>`Price comparison for “${q}” on LanGo:\n${lines}`,
  priceDropped: (n, p) =>`“${n}” dropped to ${p}`,
@@ -574,6 +578,13 @@ export function setLang(l) {
  localStorage.setItem('lango_lang', l);
  const root = document.documentElement;
  root.setAttribute('lang', t.lang); root.setAttribute('dir', t.dir);
+ document.title = t.appTitle;
+ // Round 14: max-distance filter chips carry the unit in their label —
+ // rebuild from data-km so «1 كم» becomes «1 km» in English.
+ document.querySelectorAll('[data-km]').forEach(el => {
+ const km = Number(el.dataset.km);
+ if (km > 0) el.textContent = `${km} ${t.kmUnit}`;
+ });
  document.querySelectorAll('[data-i18n]').forEach(el => {
  const k = el.dataset.i18n;
  if (typeof t[k] ==='string') el.textContent = t[k];

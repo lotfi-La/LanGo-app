@@ -1,6 +1,10 @@
-// LanGo v2 service worker — precache app shell, runtime-cache map tiles & fonts.
-// Strategy per web.dev PWA guidance: cache-first shell, stale-while-revalidate for tiles.
-const VERSION = 'lango-v2.2.1';
+// LanGo v2 service worker — proper PWA update flow (round 14).
+// Navigations: network-first (HTML never stale). Static assets:
+// stale-while-revalidate under a versioned cache. A new SW version
+// WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
+// then activates, claims clients and the page reloads once —
+// installed apps update without reinstalling.
+const VERSION = 'lango-v2.2.3';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js',
@@ -11,16 +15,24 @@ const SHELL = [
   './vendor/fonts/cairo-400.ttf', './vendor/fonts/cairo-600.ttf', './vendor/fonts/cairo-700.ttf',
   './vendor/fonts/cairo-800.ttf', './vendor/fonts/cairo-900.ttf',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png', './icons/favicon-32.png'
+  './icons/apple-touch-icon.png', './icons/favicon-32.png', './icons/favicon-16.png', './icons/favicon-48.png', './icons/favicon.ico'
 ];
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org', 'unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // Precache with cache:'reload' so a deploy's new files are fetched
+  // fresh (never HTTP-cache stale), then WAIT: activation happens on
+  // the user's «تحديث الآن» tap (or automatically on first install).
+  e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(u =>
+    fetch(u, { cache: 'reload' }).then(r => { if (r.ok) return c.put(u, r); }).catch(() => {})
+  ))));
+});
+self.addEventListener('message', e => {
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', e => {
   e.waitUntil(
-    caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k))))
+    caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION && k !== VERSION + '-tiles').map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -43,8 +55,10 @@ self.addEventListener('fetch', e => {
     }));
     return;
   }
-  // City dataset: lazy-loaded once, then cache-first (stale-while-revalidate)
-  if (url.pathname.endsWith('/data-cities.json')) {
+  // Same-origin static assets (JS/CSS/vendor/icons/cities): stale-while-
+  // revalidate — instant from cache, refreshed in the background, so a
+  // deploy lands on the next load even before the SW version changes.
+  if (url.origin === self.location.origin) {
     e.respondWith(caches.open(VERSION).then(async cache => {
       const hit = await cache.match(e.request);
       const net = fetch(e.request).then(res => { if (res.ok) cache.put(e.request, res.clone()); return res; }).catch(() => hit);

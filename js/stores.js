@@ -303,11 +303,20 @@ export function storeCardHTML(id) {
     </span>
   </button>`;
 }
+let lastListSig = '';
 export function renderStoreList() {
   const list = $('store-list'); if (!list) return;
   const ids = visibleStoreIds();
   animateCount($('store-count'), ids.length, n => storesAvailText(Math.round(n), curLang));
   $('panel-count').textContent = storesAvailText(ids.length, curLang);
+  // r14 perf: tab returns re-rendered the whole list synchronously.
+  // Skip the DOM rebuild when nothing visible changed.
+  const prodVer = ids.reduce((a, id) => a + Object.values(S.productsCache[id] || {}).reduce((m, p) => Math.max(m, p.updated_at || 0), 0), 0);
+  const sig = [ids.join(','), S.filters.q, S.filters.cat, S.filters.sort, curLang,
+    S.loc.state, S.loc.lat?.toFixed(3), S.loc.lng?.toFixed(3),
+    ids.reduce((a, id) => a + (S.stores[id]?.updated_at || 0), 0), prodVer].join('|');
+  if (sig === lastListSig && list.children.length) return;
+  lastListSig = sig;
   if (!Object.keys(S.stores).length) { list.innerHTML = skeletonCards(4); return; }
   if (!ids.length) {
     // Search no-match: say so plainly and point at clearing the search
@@ -676,7 +685,7 @@ export async function openProdDetail(storeId, prodId) {
     ${p.specs && Object.keys(p.specs).length ? `<div class="spec-row">${Object.entries(p.specs).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<span class="spec-chip"><b>${esc(specLabel(k))}:</b> ${bdi(v)}</span>`).join('')}</div>` : ''}
     <div style="display:flex;align-items:center;gap:11px;margin-top:9px;flex-wrap:wrap">
       ${p.hide_price ? `<span style="font-size:16px;color:var(--muted);font-weight:800">${t.callPrice}</span>`
-        : `<span class="pd-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old" style="font-size:13px">${fmt(p.price)}</span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
+        : `<span class="pd-price"><bdi>${fmt(effPrice(p))}</bdi></span>${offer ? `<span class="prod-old" style="font-size:13px"><bdi>${fmt(p.price)}</bdi></span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
       <span id="pd-drop-chip">${dropChipHTML(dropCache.get(`${storeId}/${prodId}`) || 0)}</span>
       <span class="badge ${p.in_stock ? 'b-open' : 'b-closed'}">${p.in_stock ? t.inStock : t.outStock}</span>
     </div>

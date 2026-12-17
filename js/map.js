@@ -266,8 +266,20 @@ export function refreshMapAndRefit(animate = false) {
 let recoverT = null;
 export function recoverMap() {
   if (!map) { initMap(); return; }
+  // r14 perf: let the tab transition paint first, then recover.
+  requestAnimationFrame(() => recoverMapNow());
+}
+function recoverMapNow() {
+  if (!map) return;
+  // redraw() re-lays every tile and janks tab switches. Only redraw
+  // when the container size actually changed or tiles are missing;
+  // a plain tab return keeps its tiles.
+  const before = map.getSize();
   map.invalidateSize({ pan: false });
-  baseLayers[currentLayer]?.redraw();
+  const after = map.getSize();
+  if (before.x !== after.x || before.y !== after.y || tilesLoadedCount() === 0) {
+    baseLayers[currentLayer]?.redraw();
+  }
   if (lastFit && !userMoved) applyFit(lastFit.pts, false);
   scheduleSettle();
   clearTimeout(recoverT);
@@ -432,6 +444,7 @@ export function flyToStore(id, zoom = 16) {
 }
 
 /* ── Geolocation ── */
+let locatedToastShown = false;
 export function requestLocation({ silent = false } = {}) {
   if (!navigator.geolocation) {
     S.loc.state = 'unavailable'; fitStores(true); updateLocUI();
@@ -452,7 +465,9 @@ export function requestLocation({ silent = false } = {}) {
         if (nearest <= 75) { cancelSettle(); lastFit = null; map.flyTo([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 14), { animate: true, duration: 1 }); }
         else fitStores(true);
       }
-      if (!silent) toast(t.located);
+      // Success toast once per session — repeated fixes must not spam
+      // (or stack over) the UI (r14).
+      if (!silent && !locatedToastShown) { locatedToastShown = true; toast(t.located, 3500); }
       updateLocUI(); emit('loc:changed');
     },
     err => {

@@ -21,7 +21,7 @@
   --warning:#8A5F00; --warning-container:#FFF3D6; --on-warning-container:#5F4100;
   --ink:#272A2D; --cream:#E6E4DC;
   --bg:#FAF8F5; --surface:#FFFFFF; --surface-2:#F4F1EC; --surface-3:#EDE9E2;
-  --text:#1E2124; --muted:#646A70; --faint:#767E87;
+  --text:#1E2124; --muted:#646A70; --faint:#767E87; --nav-inactive:#454B51;
   --border:#E9E2D8; --border-2:#EFEAE2; --outline:#C9C2B6;
   --green:#157347; --green-bg:#E2F5E9; --red:#C92A2A; --red-bg:#FDECEC;
   --blue:#1B6AC9; --blue-bg:#E3F0FC; --amber:#8A5F00; --amber-bg:#FFF3D6;
@@ -37,7 +37,7 @@
   /* type scale 1.25 (Cairo) */
   --fs-xs:11px; --fs-sm:12.5px; --fs-base:15px; --fs-lg:17px; --fs-xl:21px; --fs-2xl:26px;
   --focus-ring:0 0 0 3px rgba(235,91,56,.35);
-  --nav-h:64px;
+  --nav-h:78px;
   --font:'Cairo',Tahoma,system-ui,sans-serif;
 }
 html[data-theme="dark"]{
@@ -50,7 +50,7 @@ html[data-theme="dark"]{
   --success:#7BD8A4; --on-success:#0B3520; --success-container:#173B27; --on-success-container:#C9F2DA;
   --warning:#FFD88A; --warning-container:#3D3212; --on-warning-container:#FFEFC4;
   --bg:#17191B; --surface:#222528; --surface-2:#2A2E31; --surface-3:#33383C;
-  --text:#F2EFE9; --muted:#A7ADB3; --faint:#8A9299;
+  --text:#F2EFE9; --muted:#A7ADB3; --faint:#8A9299; --nav-inactive:#C9CFD4;
   --border:#34393D; --border-2:#2C3034; --outline:#4A5056;
   --green:#7BD8A4; --green-bg:#173B27; --red:#FFA8A8; --red-bg:#3D1D1D;
   --blue:#8FC1F5; --blue-bg:#17324D; --amber:#FFD88A; --amber-bg:#3D3212;
@@ -138,7 +138,7 @@ html[data-theme="dark"] .active-chip{color:#FF9B7E}
 .offer-pct{background:var(--red);color:#fff;font-size:9.5px;font-weight:800;border-radius:6px;padding:1px 5px}
 .store-list{flex:1;overflow-y:auto;padding:4px 14px calc(var(--nav-h) + 30px);display:flex;flex-direction:column;gap:9px}
 @media (min-width:1024px){.store-list{padding-bottom:16px}}
-.store-card{display:grid;grid-template-columns:56px minmax(0,1fr) auto;column-gap:11px;background:var(--surface);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:11px;text-align:start;width:100%;transition:.15s;align-items:start;flex:none}
+.store-card{display:grid;grid-template-columns:56px minmax(0,1fr) auto;column-gap:11px;background:var(--surface);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:11px;text-align:start;width:100%;transition:.15s;align-items:start;flex:none;content-visibility:auto;contain-intrinsic-size:auto 96px}
 .store-card:hover{border-color:var(--primary);box-shadow:var(--shadow-1)}
 .store-card.selected{border-color:var(--primary);background:var(--primary-soft)}
 .store-thumb{width:56px;height:56px;border-radius:12px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;font-size:24px;flex-shrink:0;overflow:hidden}
@@ -165,7 +165,7 @@ html[data-theme="dark"] .active-chip{color:#FF9B7E}
 /* Floating header */
 .float-header{position:absolute;top:0;left:0;right:0;z-index:430;padding:10px 10px 0;pointer-events:none}
 .float-header>*{pointer-events:auto}
-.header-card{background:color-mix(in srgb,var(--surface) 96%,transparent);backdrop-filter:blur(14px);border-radius:var(--r-lg);padding:11px 12px;box-shadow:var(--shadow-1);border:1px solid var(--border);max-width:760px;margin:0 auto}
+.header-card{background:var(--surface);border-radius:var(--r-lg);padding:11px 12px;box-shadow:var(--shadow-1);border:1px solid var(--border);max-width:760px;margin:0 auto}
 .header-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .btn-seller{background:var(--primary-soft);border:1.5px solid rgba(235,91,56,.35);color:var(--primary-d);border-radius:10px;padding:7px 12px;font-size:12px;font-weight:800;white-space:nowrap}
 html[data-theme="dark"] .btn-seller{color:#FF9B7E}
@@ -221,10 +221,13 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 .user-dot{width:20px;height:20px;border-radius:50%;background:#2B7CD3;border:3px solid #fff;box-shadow:0 0 0 7px rgba(43,124,211,.22)}
 
 /* Pill nav */
-.pill-nav{position:fixed;bottom:calc(10px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:460;background:color-mix(in srgb,var(--surface) 97%,transparent);backdrop-filter:blur(16px);border:1px solid var(--border);border-radius:99px;box-shadow:var(--shadow-2);display:flex;padding:5px;gap:2px}
-.pill-btn{position:relative;display:flex;align-items:center;gap:6px;background:none;border:none;border-radius:99px;padding:9px 16px;font-size:12.5px;font-weight:800;color:var(--muted);transition:.2s}
-.pill-btn .pill-ico{font-size:17px}
-.pill-btn.active{background:var(--primary);color:#fff;box-shadow:0 4px 14px rgba(235,91,56,.4)}
+.pill-nav{position:fixed;bottom:calc(10px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:460;background:var(--surface);border:1px solid var(--outline);border-radius:99px;box-shadow:var(--shadow-2);display:flex;padding:5px;gap:2px}
+/* Round 14 (Lotfi's Play-Store suggestion): icon ABOVE label, M3
+   navigation-bar pattern — active icon sits in an accent pill. */
+.pill-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:none;border:none;border-radius:18px;padding:5px 13px;min-height:56px;min-width:62px;font-size:11.5px;font-weight:700;color:var(--nav-inactive,#4A5056);transition:.2s;line-height:1.15}
+.pill-btn .pill-ico{display:flex;align-items:center;justify-content:center;font-size:17px;padding:3px 13px;border-radius:99px;transition:background-color .22s ease,color .22s ease}
+.pill-btn.active{background:none;color:var(--primary-d);font-weight:900}
+.pill-btn.active .pill-ico{background:var(--primary);color:#fff;box-shadow:0 4px 14px rgba(235,91,56,.4)}
 .badge-num.nav{position:absolute;top:-3px;inset-inline-end:2px}
 
 /* Nav HUD */
@@ -276,16 +279,17 @@ html[dir="rtl"] .back-btn svg:not(.ic-flip){transform:scaleX(-1)}
 
 /* ── Auth ── */
 #auth{background:linear-gradient(165deg,#F06A45,#EB5B38 60%,#C94727);overflow-y:auto}
-.auth-wrap{flex:1;display:flex;align-items:center;justify-content:center;padding:20px 16px}
-.auth-card{background:var(--surface);border-radius:var(--r-xl);padding:26px 24px;width:100%;max-width:400px;box-shadow:var(--shadow-2)}
+.auth-wrap{flex:1;display:flex;flex-direction:column;align-items:center;padding:20px 16px calc(var(--nav-h) + 30px)}
+.auth-card{background:var(--surface);border-radius:var(--r-xl);padding:26px 24px;width:100%;max-width:400px;box-shadow:var(--shadow-2);margin:auto 0}
 .auth-brand{text-align:center;margin-bottom:18px}
 .auth-brand .brand-mark{margin:0 auto 8px}
 .auth-title{font-size:27px;font-weight:900;color:var(--primary)}
 .auth-sub{font-size:13px;color:var(--muted)}
 .alert{border-radius:11px;padding:9px 12px;font-size:12.5px;text-align:center;margin-bottom:12px;font-weight:700}
 .alert.err{background:var(--red-bg);color:var(--red)} .alert.ok{background:var(--green-bg);color:var(--green)}
-.pass-wrap{position:relative}
-.pass-eye{position:absolute;inset-inline-end:8px;top:50%;transform:translateY(-50%);background:none;border:none;font-size:17px;padding:5px}
+.pass-wrap{position:relative;margin-bottom:13px}
+.pass-wrap .f-input{margin-bottom:0;padding-inline-end:50px}
+.pass-eye{position:absolute;inset-inline-end:3px;top:50%;transform:translateY(-50%);background:none;border:none;font-size:17px;padding:5px;color:var(--muted);cursor:pointer}
 .pass-meter{display:flex;align-items:center;gap:8px;margin:-6px 0 12px}
 .pass-meter span{flex:1;height:5px;border-radius:99px;background:var(--surface-3);position:relative;overflow:hidden}
 .pass-meter span::after{content:'';position:absolute;inset:0;width:var(--w,0%);background:var(--c,var(--red));border-radius:99px;transition:.3s}
@@ -422,7 +426,7 @@ html[dir="rtl"] .menu-arrow{transform:scaleX(-1)}
 .drawer-tools .search-box.grow{flex:1 1 150px;min-width:0}
 .mini-input{width:64px;flex-shrink:0}
 .prods-list{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
-.prod-card{display:flex;gap:11px;background:var(--surface);border-radius:var(--r-md);border:1.5px solid var(--border-2);padding:10px;cursor:pointer;width:100%;text-align:start;align-items:center;transition:.15s}
+.prod-card{display:flex;gap:11px;background:var(--surface);border-radius:var(--r-md);border:1.5px solid var(--border-2);padding:10px;cursor:pointer;width:100%;text-align:start;align-items:center;transition:.15s;content-visibility:auto;contain-intrinsic-size:auto 76px}
 .prod-card:hover{border-color:var(--primary)}
 .prod-thumb{width:66px;height:66px;border-radius:11px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;font-size:25px;flex-shrink:0;position:relative;overflow:hidden}
 .prod-thumb img{width:100%;height:100%;object-fit:contain;background:var(--surface-2)}
@@ -442,7 +446,10 @@ html[data-theme="dark"] .badge-out{background:rgba(20,20,20,.65);color:#ccc}
 .sec-out .sec-title::before{background:var(--faint)}
 
 /* Product detail */
-.pd-img{width:100%;aspect-ratio:16/10;object-fit:contain;border-radius:var(--r-md);margin-bottom:14px;background:var(--surface-2)}
+.pd-img{width:100%;aspect-ratio:16/10;max-height:min(340px,46dvh);object-fit:contain;border-radius:var(--r-md);margin-bottom:14px;background:var(--surface-2)}
+/* Price bidi (round 14): amount+unit isolated so RTL always reads
+   «40,5 د.ج» (number first), never flipped. */
+.pd-price,.prod-price,.offer-price,.offer-old,.prod-old,.inv-amt,.cmp-price,.bk-price,.price-bdi{unicode-bidi:isolate}
 .pd-img-ph{width:100%;aspect-ratio:16/10;display:flex;align-items:center;justify-content:center;font-size:66px;background:var(--surface-2);border-radius:var(--r-md);margin-bottom:14px}
 .pd-name{font-size:18px;font-weight:900;line-height:1.35}
 .pd-price{font-size:23px;font-weight:900;color:var(--primary)}
@@ -678,7 +685,10 @@ body.tab-swiping,body.tab-swiping *{user-select:none!important;-webkit-user-sele
 .official-reply{background:var(--primary-soft);border-radius:10px;padding:8px 11px;font-size:12px;margin-top:7px}
 .official-reply b{color:var(--primary)}
 /* glassmorphism on floating chrome (spec design system) */
-.topbar,.pill-nav,.map-ctl,.loc-banner,.nav-hud{backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3)}
+/* r14 perf: backdrop blur only on small chips — large glass surfaces
+   repaint every frame over the map and jank mid-range phones. */
+.map-ctl,.loc-banner{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.nav-hud{background:var(--surface)}
 /* ── Bidi / text-integrity fixes (Lotfi screenshot review, 16 Dec 2026) ── */
 /* Pure-numeric runs (percent badges, times, phones, ratings): force LTR order */
 .num{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
@@ -708,7 +718,8 @@ html[dir="rtl"] .flip-rtl{transform:scaleX(-1)}
 }
 
 /* ── Smoothness + world-class polish (16 Dec 2026) ── */
-.sheet,.pill-nav,.sheet-backdrop,.toast{will-change:transform}
+/* r14 perf: no permanent will-change layers — motion.js promotes
+   elements only while their WAAPI animation runs. */
 .sheet{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .22s ease,visibility .32s}
 .sheet.dragging{transition:none}
 .pill-btn{transition:background-color .22s ease,color .22s ease,transform .15s ease}
@@ -835,8 +846,8 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 @media (min-width:560px){.cat-grid{grid-template-columns:repeat(6,1fr)}}
 @media (max-width:430px){
   .pill-nav{max-width:97vw;padding:4px}
-  .pill-btn{padding:8px 11px;font-size:11.5px;gap:4px}
-  .pill-btn .pill-ico{font-size:15px}
+  .pill-btn{padding:5px 9px;font-size:11px;min-width:56px}
+  .pill-btn .pill-ico{font-size:15px;padding:3px 10px}
 }
 #ai-table{min-width:400px}
 #ai-table td:first-child input{min-width:118px}
@@ -871,8 +882,12 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 @media (min-width:768px){
   .sheet.full{width:min(920px,96vw);height:94dvh;max-height:94dvh}
 }
-.sheet-expand{position:absolute;top:10px;inset-inline-end:52px;width:32px;height:32px;border-radius:50%;border:none;background:var(--surface-2);color:var(--muted);font-size:15px;display:flex;align-items:center;justify-content:center;z-index:5;cursor:pointer}
-.sheet.full .sheet-expand{top:calc(10px + env(safe-area-inset-top))}
+/* Round 14: subtle desktop chevron in the header corner replaces the
+   floating ⤢/⤡ arrows; phones use grabber drag + double-tap. */
+.sheet-chevron{display:none;width:32px;height:32px;border-radius:50%;border:none;background:var(--surface-2);color:var(--muted);align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto;margin-inline-start:auto}
+.sheet-chevron svg{transition:transform .25s ease}
+.sheet.full .sheet-chevron svg{transform:rotate(180deg)}
+@media (min-width:768px){.sheet-chevron{display:flex}}
 
 /* ── Tab swipe slide ── */
 @keyframes tabInNext{from{opacity:.4;transform:translateX(26px)}to{opacity:1;transform:none}}
@@ -970,9 +985,13 @@ html[data-theme="dark"] .attr-pill{background:rgba(30,32,36,.82);color:#ccc;bord
 .sheet-head{position:sticky;top:0;z-index:4;background:var(--surface);margin:0 -18px 8px;padding:14px 18px 10px;min-height:44px;line-height:1.4;gap:10px}
 .sheet-head>span:first-child{min-width:0;overflow-wrap:break-word}
 .sheet-x{flex:0 0 auto}
-/* Expand (⤢) sits in the grabber row, clear of the sticky head's close ✕ */
-.sheet-expand{top:5px;inset-inline-end:60px;width:32px;height:32px}
-.sheet.full .sheet-expand{top:calc(5px + env(safe-area-inset-top,0px))}
+/* Sticky action footer: primary actions (AI «حفظ الكل», import, forms)
+   stay visible without scrolling to the sheet's end (round 14). */
+.sheet-actions{position:sticky;bottom:0;z-index:3;background:var(--surface);margin:16px -18px 0;padding:12px 18px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--border-2)}
+@media (min-width:1024px){
+  .sheet{width:min(620px,94vw)}
+  .sheet.full{width:min(960px,96vw)}
+}
 @media (max-width:767.5px){
   .sheet{max-height:min(88dvh,calc(100dvh - env(safe-area-inset-top,0px) - 8px))}
   .sheet.tall{max-height:min(94dvh,calc(100dvh - env(safe-area-inset-top,0px) - 4px))}
@@ -1090,7 +1109,7 @@ html.motion-off #attention-box,html.motion-off .install-banner{transition:none}
 .pill-btn.active .ic-filled{display:block}
 .pill-btn.active .ic-outline{display:none}
 .sheet-x{width:44px;height:44px}
-.pass-eye{display:flex;align-items:center;justify-content:center;width:40px;height:40px}
+.pass-eye{display:flex;align-items:center;justify-content:center;width:44px;height:44px}
 .btn-icon-sm{display:inline-flex;align-items:center;justify-content:center;min-width:40px;min-height:40px}
 .fav-remove{min-width:40px;min-height:40px}
 .qty-btn{width:44px;height:44px}

@@ -25,17 +25,35 @@ const EASE_SPRING = 'cubic-bezier(.32,1.4,.36,1)';
 export function anim(el, keyframes, opts = {}) {
   if (!el || !motionEnabled() || typeof el.animate !== 'function') return null;
   try {
-    return el.animate(keyframes, { duration: 260, easing: EASE_OUT, fill: 'both', ...opts });
+    // fill:'backwards' (NOT 'both'): a forwards fill pins the last
+    // keyframe forever and overrides later CSS state — that is what
+    // made the toast stick visible after .show was removed (r14).
+    const a = el.animate(keyframes, { duration: 260, easing: EASE_OUT, fill: 'backwards', ...opts });
+    // Promote only for the animation's lifetime (r14 perf pass).
+    el.style.willChange = 'transform';
+    a.finished.then(() => { el.style.willChange = ''; }, () => { el.style.willChange = ''; });
+    return a;
   } catch { return null; }
 }
-/** Sheet spring-in (transform only). */
+const isDesktopSheet = () => matchMedia('(min-width:768px)').matches;
+/** Sheet spring-in (transform only). Desktop sheets are centered with
+ * translate(-50%,-50%): WAAPI keyframes must keep that offset or the
+ * sheet lands half off-screen (Lotfi's PC report, round 14). */
 export function sheetIn(el) {
+  if (isDesktopSheet()) return anim(el, [
+    { transform: 'translate(-50%,-46%) scale(.98)', opacity: 0 },
+    { transform: 'translate(-50%,-50%) scale(1)', opacity: 1 }
+  ], { duration: 280, easing: EASE_SPRING });
   return anim(el, [
     { transform: 'translateY(46px)', opacity: 0.4 },
     { transform: 'translateY(0)', opacity: 1 }
-  ], { duration: 340, easing: EASE_SPRING });
+  ], { duration: 280, easing: EASE_SPRING });
 }
 export function sheetOut(el) {
+  if (isDesktopSheet()) return anim(el, [
+    { transform: 'translate(-50%,-50%) scale(1)', opacity: 1 },
+    { transform: 'translate(-50%,-47%) scale(.98)', opacity: 0 }
+  ], { duration: 200, easing: EASE_OUT });
   return anim(el, [
     { transform: 'translateY(0)', opacity: 1 },
     { transform: 'translateY(38px)', opacity: 0.3 }
@@ -51,11 +69,11 @@ export function tabIn(el, dir = 1) {
 /** Card entrance with stagger (30ms steps, capped). */
 export function staggerIn(els) {
   if (!motionEnabled()) return;
-  [...els].slice(0, 14).forEach((el, i) => {
+  [...els].slice(0, 8).forEach((el, i) => {
     anim(el, [
       { transform: 'translateY(14px)', opacity: 0 },
       { transform: 'translateY(0)', opacity: 1 }
-    ], { duration: 300, delay: i * 30 });
+    ], { duration: 260, delay: i * 24 });
   });
 }
 /** Instagram-style heart pop. */

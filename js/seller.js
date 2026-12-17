@@ -1139,13 +1139,19 @@ export function initSellerEvents() {
   $('tab-register').addEventListener('click', () => setAuthMode('register'));
   $('auth-form').addEventListener('submit', doAuth);
   $('btn-forgot').addEventListener('click', forgotPassword);
-  $('btn-pass-eye').addEventListener('click', e => {
-    const p = $('auth-pass');
-    p.type = p.type === 'password' ? 'text' : 'password';
-    const show = p.type === 'text';
-    e.currentTarget.innerHTML = icon(show ? 'eye-off' : 'eye');
-    e.currentTarget.setAttribute('aria-label', show ? t.hidePassword : t.showPassword);
-    e.currentTarget.title = show ? t.hidePassword : t.showPassword;
+  // Password eye toggles (login + register confirm): each button toggles
+  // its own field; label follows current visibility + UI language.
+  [['btn-pass-eye', 'auth-pass'], ['btn-confirm-eye', 'auth-confirm']].forEach(([btnId, inputId]) => {
+    $(btnId)?.addEventListener('click', e => {
+      const p = $(inputId); if (!p) return;
+      p.type = p.type === 'password' ? 'text' : 'password';
+      const show = p.type === 'text';
+      e.currentTarget.innerHTML = icon(show ? 'eye-off' : 'eye');
+      e.currentTarget.setAttribute('aria-label', show ? t.hidePassword : t.showPassword);
+      e.currentTarget.title = show ? t.hidePassword : t.showPassword;
+      e.currentTarget.dataset.i18nAria = show ? 'hidePassword' : 'showPassword';
+      e.currentTarget.dataset.i18nTitle = show ? 'hidePassword' : 'showPassword';
+    });
   });
   $('auth-pass').addEventListener('input', e => {
     if (authMode !== 'register') return;

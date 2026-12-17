@@ -12,6 +12,8 @@ export const FIREBASE_CONFIG = {
 // Console) — never an email in this public repo. Client checks admins/<uid> after
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
+// App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
+export const APP_VERSION = '2.2.3';
 
 // Default map framing: Tiaret (Lotfi's city) — used only as a labeled fallback
 export const FALLBACK_POS = { lat: 35.3710, lng: 1.3146, label: 'تيارت' };

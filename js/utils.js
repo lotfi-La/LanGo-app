@@ -62,10 +62,31 @@ export function postsText(n, lang = 'ar') {
 }
 
 let toastTimer;
+/* Round 14 toast lifecycle: exactly one toast element (a new toast
+   replaces the old), auto-dismiss is timer-guaranteed (never keyed to
+   animationend/WAAPI finish, which may never resolve at ×0), hiding
+   cancels any WAAPI animation so no fill can pin it visible, and a
+   tap on the toast dismisses it. */
+function hideToast() {
+  const el = $('toast'); if (!el) return;
+  clearTimeout(toastTimer);
+  el.classList.remove('show');
+  el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
+}
+function armToast(el, dur) {
+  clearTimeout(toastTimer);
+  el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
+  el.classList.add('show'); toastIn(el);
+  toastTimer = setTimeout(hideToast, dur);
+  if (!el.dataset.tapBound) {
+    el.dataset.tapBound = '1';
+    el.addEventListener('click', e => { if (!e.target.closest('.toast-action')) hideToast(); });
+  }
+}
 export function toast(msg, dur = 2800) {
   const el = $('toast'); if (!el) return;
-  el.textContent = msg; el.classList.add('show'); toastIn(el);
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), dur);
+  el.textContent = msg;
+  armToast(el, dur);
 }
 // Toast with a single action button (e.g. «تراجع» undo). Icon + message + action.
 export function toastAction(msg, actionLabel, onAction, dur = 4500) {
@@ -73,16 +94,26 @@ export function toastAction(msg, actionLabel, onAction, dur = 4500) {
   el.innerHTML = '';
   const span = document.createElement('span'); span.textContent = msg;
   const btn = document.createElement('button'); btn.className = 'toast-action'; btn.textContent = actionLabel;
-  btn.addEventListener('click', () => { el.classList.remove('show'); clearTimeout(toastTimer); onAction && onAction(); });
+  btn.addEventListener('click', () => { hideToast(); onAction && onAction(); });
   el.append(span, btn);
-  el.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), dur);
+  armToast(el, dur);
+}
+/* Round 14: a toast shown in the previous language must not survive a
+   language switch (live defect: Arabic location toast persisted in EN).
+   Dismiss every visible toast; new toasts always use the current t(). */
+export function dismissToasts() {
+  hideToast(); clearTimeout(netTimer);
+  $('net-toast')?.classList.remove('show');
 }
 let netTimer;
-export function netToast(msg, type, dur = 0) {
+export function netToast(msg, online, dur = 0) {
   const el = $('net-toast'); if (!el) return;
-  el.textContent = msg; el.className = `net-toast show ${type}`;
-  if (dur) { clearTimeout(netTimer); netTimer = setTimeout(() => el.classList.remove('show'), dur); }
+  el.textContent = msg; el.className = `net-toast show ${online ? 'online' : 'offline'}`;
+  clearTimeout(netTimer);
+  // «back online» is transient (auto-hide); «offline» persists until the
+  // online event replaces it — never a stuck green bar (r14 audit).
+  const hideAfter = dur || (online ? 3000 : 0);
+  if (hideAfter) netTimer = setTimeout(() => el.classList.remove('show'), hideAfter);
 }
 
 export function getUserId() {

@@ -8,8 +8,23 @@ import { icon as iconSvg, ICON_NAMES } from './icons.js';
 import { sheetIn, sheetOut, tabIn, motionEnabled } from './motion.js';
 
 const openStack = [];
+// Sheets whose header is rendered dynamically (store drawer, product)
+// get their desktop chevron injected on open (round 14).
+function ensureChevron(sheet) {
+  const head = sheet.querySelector('.sheet-head');
+  if (!head || head.querySelector('.sheet-chevron')) return;
+  const chevron = document.createElement('button');
+  chevron.className = 'sheet-chevron'; chevron.type = 'button';
+  chevron.innerHTML = iconSvg('chevron-down', 18);
+  chevron.dataset.i18nAria = 'expandSheet'; chevron.dataset.i18nTitle = 'expandSheet';
+  chevron.setAttribute('aria-label', t.expandSheet); chevron.title = t.expandSheet;
+  chevron.addEventListener('click', e => { e.stopPropagation(); sheet.classList.toggle('full'); sheet.style.height = ''; });
+  const x = head.querySelector('.sheet-x');
+  if (x) head.insertBefore(chevron, x); else head.appendChild(chevron);
+}
 export function openSheet(id) {
   const el = $(id); if (!el) return;
+  ensureChevron(el);
   el.classList.remove('full'); el.style.height = ''; // always start at half height
   el.hidden = false;
   requestAnimationFrame(() => { el.classList.add('open'); sheetIn(el); });
@@ -52,21 +67,33 @@ export function initSheets() {
     // Double-tap on the grabber or the ⤢ button toggles full/half too.
     const handles = [sheet.querySelector('[data-grab]'), sheet.querySelector('.sheet-head')].filter(Boolean);
     if (!handles.length) return;
-    const expandBtn = document.createElement('button');
-    expandBtn.className = 'sheet-expand'; expandBtn.type = 'button';
-    expandBtn.textContent = '⤢';
-    expandBtn.dataset.i18nAria = 'expandSheet'; expandBtn.dataset.i18nTitle = 'expandSheet';
-    expandBtn.setAttribute('aria-label', t.expandSheet); expandBtn.title = t.expandSheet;
-    sheet.appendChild(expandBtn);
+    // Round 14: floating ⤢/⤡ arrows removed (Lotfi: «مزعج جدا»).
+    // Expand/collapse = grabber drag + double-tap/double-click header;
+    // desktop gets one subtle chevron in the header corner.
     const setFull = full => {
       sheet.classList.toggle('full', full);
       sheet.style.height = '';
-      expandBtn.textContent = full ? '⤡' : '⤢';
       const lbl = full ? 'collapseSheet' : 'expandSheet';
-      expandBtn.dataset.i18nAria = lbl; expandBtn.dataset.i18nTitle = lbl;
-      expandBtn.setAttribute('aria-label', t[lbl]); expandBtn.title = t[lbl];
+      chevron.dataset.i18nAria = lbl; chevron.dataset.i18nTitle = lbl;
+      chevron.setAttribute('aria-label', t[lbl]); chevron.title = t[lbl];
     };
-    expandBtn.addEventListener('click', e => { e.stopPropagation(); setFull(!sheet.classList.contains('full')); });
+    const chevron = document.createElement('button');
+    chevron.className = 'sheet-chevron'; chevron.type = 'button';
+    chevron.innerHTML = iconSvg('chevron-down', 18);
+    chevron.dataset.i18nAria = 'expandSheet'; chevron.dataset.i18nTitle = 'expandSheet';
+    chevron.setAttribute('aria-label', t.expandSheet); chevron.title = t.expandSheet;
+    chevron.addEventListener('click', e => { e.stopPropagation(); setFull(!sheet.classList.contains('full')); });
+    const head = sheet.querySelector('.sheet-head');
+    if (head) {
+      const x = head.querySelector('.sheet-x');
+      if (x) head.insertBefore(chevron, x); else head.appendChild(chevron);
+      head.addEventListener('dblclick', e => { if (!e.target.closest('button')) setFull(!sheet.classList.contains('full')); });
+    }
+    sheet.querySelector('[data-grab]')?.addEventListener('dblclick', () => setFull(!sheet.classList.contains('full')));
+    // Delegated dblclick covers dynamically rendered headers too.
+    sheet.addEventListener('dblclick', e => {
+      if (e.target.closest('.sheet-head') && !e.target.closest('button')) setFull(!sheet.classList.contains('full'));
+    });
     let startY = null, dy = 0, startH = 0, wasFull = false, lastTap = 0;
     const onStart = e => {
       if (matchMedia('(min-width:768px)').matches) return; // desktop: ⤢ button only

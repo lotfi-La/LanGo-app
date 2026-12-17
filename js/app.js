@@ -1,9 +1,9 @@
 // LanGo v2 — app boot: splash, theme, tabs, onboarding+legal disclaimer,
 // ratings modal, settings, location help, product requests, PWA, offline handling.
 import { S, emit, on } from './state.js';
-import { $, $$, esc, toast, netToast, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
+import { $, $$, esc, toast, toastAction, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
 import { t, setLang, curLang, saveErrText } from './i18n.js';
-import { CITIES, DEMO } from './config.js';
+import { CITIES, DEMO, APP_VERSION } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
@@ -15,7 +15,7 @@ import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
-if (DEMO) window.__lango = { Data, editImage }; // test hook (demo only)
+if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; } }; // test hook (demo only)
 
 /* ── theme ── */
 function applyTheme(mode) {
@@ -110,6 +110,7 @@ function renderSettings() {
   el.innerHTML = `${icon('map-pin')} <span>${esc(locText)}</span>`;
   const sw = $('set-offer-alerts');
   if (sw) { const onv = localStorage.getItem('lango_offer_alerts') !== '0'; sw.classList.toggle('on', onv); sw.setAttribute('aria-checked', String(onv)); }
+  const ver = $('app-version'); if (ver) ver.textContent = APP_VERSION;
 }
 
 /* ── account sheet ── */
@@ -146,22 +147,43 @@ async function submitRequest() {
 
 /* ── PWA ── */
 let installPrompt = null;
+let swReg = null;
+let updateDismissed = false;
+function offerUpdate(worker) {
+  if (!worker || updateDismissed) return;
+  toastAction(t.updateAvailable, t.updateNow, () => {
+    sessionStorage.setItem('lango_updating', '1');
+    worker.postMessage({ type: 'SKIP_WAITING' });
+  }, 12000);
+}
 function initPWA() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    // Update flow: a new SW version activates immediately (skipWaiting +
-    // clients.claim in sw.js) and the page reloads once so phones never
-    // stay stuck on cached JS after a fix ships. The first-install claim
-    // must NOT reload (the page already runs fresh code, and reloading on
-    // first claim can loop on browsers that start uncontrolled).
+    // Round-14 update flow: the new SW waits; we offer «تحديث الآن»;
+    // on controllerchange reload exactly once (sessionStorage guard
+    // stops loops; first-install claim never reloads).
     let reloaded = false;
     let hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) { hadController = true; return; }
-      if (reloaded) return; reloaded = true; location.reload();
+      if (reloaded) return; reloaded = true;
+      if (sessionStorage.getItem('lango_updating')) { sessionStorage.removeItem('lango_updating'); location.reload(); }
     });
     navigator.serviceWorker.register('sw.js').then(reg => {
-      reg.update().catch(() => {});
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+      swReg = reg;
+      const check = () => reg.update().catch(() => {});
+      check();
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) { updateDismissed = false; check(); if (reg.waiting) offerUpdate(reg.waiting); }
+      });
+      addEventListener('focus', () => { check(); if (reg.waiting) offerUpdate(reg.waiting); });
+      setInterval(check, 30 * 60 * 1000);
+      if (reg.waiting && navigator.serviceWorker.controller) offerUpdate(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing; if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) offerUpdate(nw);
+        });
+      });
     }).catch(e => console.warn('[SW]', e));
   }
   addEventListener('beforeinstallprompt', e => {
@@ -209,7 +231,9 @@ function initVoiceSearch() {
   const btn = $('btn-voice-search');
   if (!SR || !btn) return;
   btn.hidden = false;
-  btn.setAttribute('aria-label', t.voiceSearch); btn.title = t.voiceSearch;
+  const syncVoiceLabel = () => { btn.setAttribute('aria-label', t.voiceSearch); btn.title = t.voiceSearch; };
+  syncVoiceLabel();
+  on('lang:changed', syncVoiceLabel); // r14: label must follow language switches
   let rec = null, triedFallback = false;
   const start = lang => {
     rec = new SR();
@@ -425,7 +449,10 @@ async function boot() {
     const b = e.target.closest('[data-lang]'); if (!b) return;
     setLang(b.dataset.lang);
     $$('#lang-seg .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+    dismissToasts(); // r14: no previous-language toast survives the switch
     updateLocUI();
+    renderSettings(); // r14: settings location status re-renders immediately
+    if (!$('offline-banner').hidden) showOfflineBanner();
     emit('lang:changed');
   });
   $('travel-cost').value = S.travelCost;
@@ -437,6 +464,15 @@ async function boot() {
   $('travel-cost').addEventListener('input', saveTravel);
   $('travel-cost').addEventListener('change', saveTravel);
   $('btn-clear-cache').addEventListener('click', () => { clearCache(); toast(t.cleared); });
+  $('btn-check-updates')?.addEventListener('click', async () => {
+    if (!swReg) { toast(t.upToDate); return; }
+    toast(t.updateChecking);
+    try {
+      await swReg.update();
+      if (swReg.waiting) { updateDismissed = false; offerUpdate(swReg.waiting); }
+      else if (!swReg.installing) toast(t.upToDate);
+    } catch { toast(t.upToDate); }
+  });
   bindSwitch($('set-offer-alerts'), localStorage.getItem('lango_offer_alerts') !== '0', v => {
     localStorage.setItem('lango_offer_alerts', v ? '1' : '0');
   });

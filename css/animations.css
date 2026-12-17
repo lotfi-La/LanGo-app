@@ -96,8 +96,8 @@
 .sheet{transition:transform 260ms var(--ease-emph-accel),
   opacity var(--dur-short) var(--ease-standard),visibility 260ms,
   height var(--dur-med) var(--ease-sheet),border-radius var(--dur-med) var(--ease-standard)}
-.sheet.open{transition:transform 340ms var(--ease-sheet),
-  opacity var(--dur-short) var(--ease-standard),visibility 340ms,
+.sheet.open{transition:transform 280ms var(--ease-sheet),
+  opacity var(--dur-short) var(--ease-standard),visibility 280ms,
   height var(--dur-med) var(--ease-sheet),border-radius var(--dur-med) var(--ease-standard);
   will-change:transform}
 .sheet.dragging{transition:none}
