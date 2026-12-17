@@ -270,11 +270,12 @@ export function buildPrompt(lang, rootKind, secondChance = false) {
       'Extract EVERY identifiable product, even when no price is visible anywhere in the photo. A missing price is never a reason to skip a product: set price to null and let the merchant fill it in. NEVER return an empty list when any product packaging or product name is visible.',
       'For each distinct product return:',
       '- name: brand + product + variant exactly as printed (Arabic or French), e.g. "Ambassador chocolate", "Maxon Caramel", including size/weight when visible. Stacked identical units count as ONE row;',
-      '- price: the shelf price in Algerian dinars (DZD) as a plain number ONLY if a price tag for that product is clearly visible, otherwise null;',
+      '- price: ONLY a number you can literally read on a price tag, shelf label or price sticker visible in the photo for that product. If no price tag for that product is clearly visible, price MUST be null. NEVER estimate, guess, round, or recall a typical/market price from your knowledge of the product, its brand, its size, or from other products in the photo. A price whose digits you cannot see printed in the photo does not exist — output null;',
       '- category: one of food, clothing, beauty, pharmacy, electronics, appliances, furniture, home, cars, building, sports, kids, books, pets, services, general, other;',
       '- barcode: the barcode digits only if every digit is clearly readable, otherwise null;',
       '- confidence: your confidence in this row, 0 to 1.',
-      'Read text on packaging spines and sides too, not only front labels. Ignore people, shelving and background. Do not invent products or prices.',
+      'Read text on packaging spines and sides too, not only front labels. Ignore people, shelving and background. Do not invent products or prices — an invented price is a serious error, and null is always the correct answer when no price tag is visible.',
+      'Before answering, check every price: can you see its digits printed in the photo? If not, set it to null.',
       ...(secondChance ? ['Look again carefully: list every product whose brand or name you can read anywhere in the photo, even partially.'] : []),
       tail
     ].join('\n');
@@ -284,24 +285,30 @@ export function buildPrompt(lang, rootKind, secondChance = false) {
     'استخرج كل منتج يمكن التعرف عليه، حتى إن لم يظهر أي سعر في الصورة. غياب السعر ليس سببًا أبدًا لتخطي منتج: ضع price بقيمة null وسيملؤه التاجر بنفسه. لا تُعد قائمة فارغة أبدًا ما دام أي غلاف منتج أو اسم منتج ظاهرًا.',
     'لكل منتج مميّز أعد:',
     '- name: العلامة + اسم المنتج + النوع كما هو مطبوع تمامًا (بالعربية أو الفرنسية)، مثل «شوكولاتة أمباسادور» و«ماكسون كاراميل» و«أمباسادور أسود»، مع الحجم/الوزن إن ظهرا. الوحدات المكدّسة المتماثلة تُحسب صفًا واحدًا؛',
-    '- price: سعر الرف بالدينار الجزائري (DZD) كرقم فقط إن ظهرت بطاقة سعر ذلك المنتج بوضوح، وإلا null؛',
+    '- price: رقم تقرؤه حرفيًا فقط على بطاقة سعر أو ملصق سعر ظاهر في الصورة لذلك المنتج. إن لم تظهر بطاقة سعر ذلك المنتج بوضوح، يجب أن يكون price بقيمة null. لا تقدّر ولا تخمّن ولا تقرّب ولا تستحضر سعرًا معتادًا أو سعريًا من معرفتك بالمنتج أو علامته أو حجمه أو من منتجات أخرى في الصورة أبدًا. السعر الذي لا ترى أرقامه مطبوعة في الصورة غير موجود — أخرج null؛',
     '- category: واحدة من food (مواد غذائية)، clothing (ملابس)، beauty (تجميل)، pharmacy (صيدلية)، electronics (إلكترونيات)، appliances (أجهزة كهرومنزلية)، furniture (أثاث)، home (منزل)، cars (سيارات)، building (مواد بناء)، sports (رياضة)، kids (أطفال)، books (كتب)، pets (حيوانات)، services (خدمات)، general (عام)، other (أخرى)؛',
     '- barcode: أرقام الباركود فقط إن كانت كل الأرقام واضحة تمامًا، وإلا null؛',
     '- confidence: درجة ثقتك في هذا الصف، من 0 إلى 1.',
-    'اقرأ النصوص على جوانب الأغلفة وحوافها أيضًا، لا الواجهات فقط. تجاهل الأشخاص والرفوف والخلفية. لا تخترع منتجات أو أسعارًا.',
+    'اقرأ النصوص على جوانب الأغلفة وحوافها أيضًا، لا الواجهات فقط. تجاهل الأشخاص والرفوف والخلفية. لا تخترع منتجات أو أسعارًا — اختراع سعر خطأ جسيم، وnull هي الإجابة الصحيحة دائمًا عند غياب بطاقة سعر ظاهرة.',
+    'قبل الإجابة، راجع كل سعر: هل ترى أرقامه مطبوعة في الصورة؟ إن لم ترها فاجعله null.',
     ...(secondChance ? ['انظر مجددًا بعناية: اذكر كل منتج تستطيع قراءة علامته أو اسمه في أي موضع من الصورة، ولو جزئيًا.'] : []),
     tail
   ].join('\n');
 }
 
-function buildResponseSchema(aiMod, rootKind) {
+export function buildResponseSchema(aiMod, rootKind) {
+  // The price description is a hard instruction, not documentation: the
+  // model must emit null unless the price digits are literally visible
+  // on a tag/label in the photo (live failure 17 Dec 2026: invented
+  // 300/300/100/1000 prices on a photo with no price tags).
+  const PRICE_DESC = 'Shelf price in DZD ONLY if its digits are literally readable on a price tag, shelf label or sticker visible in the photo for this product. If no price tag is clearly visible, this MUST be null. Never estimate, guess, or recall a typical price from product knowledge.';
   const Schema = aiMod?.Schema;
   const ST = aiMod?.SchemaType;
   if (Schema && typeof Schema.object === 'function') {
     const item = Schema.object({
       properties: {
         name: Schema.string(),
-        price: Schema.number(),
+        price: Schema.number({ description: PRICE_DESC, nullable: true }),
         category: typeof Schema.enumString === 'function'
           ? Schema.enumString({ enum: AI_CATEGORIES })
           : Schema.string(),
@@ -319,7 +326,7 @@ function buildResponseSchema(aiMod, rootKind) {
       type: ST.OBJECT,
       properties: {
         name: { type: ST.STRING },
-        price: { type: ST.NUMBER },
+        price: { type: ST.NUMBER, description: PRICE_DESC, nullable: true },
         category: { type: ST.STRING, enum: AI_CATEGORIES },
         barcode: { type: ST.STRING },
         confidence: { type: ST.NUMBER }
