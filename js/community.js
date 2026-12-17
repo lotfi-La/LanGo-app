@@ -5,17 +5,21 @@ import { GROUPS, GROUP_ICONS, POSTS_PAGE, CATEGORY_IDS, CAT_EMOJI } from './conf
 import { mountCityPicker, cityLabel } from './cities.js';
 import { S, emit, on } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, processImageFile, shareText } from './utils.js';
-import { t, curLang, catLabel } from './i18n.js';
+import { t, curLang, catLabel, saveErrText } from './i18n.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
+import { pickAndProcessImage } from './image-editor.js';
 import { openDrawer } from './stores.js';
 
 let postStars = null, linkedStoreId = null, pendingPostImgData = null, groupCity = null;
 let allPostsCache = [];
 let currentCommentsPost = null;
 let pickedIcon = '🏷️';
-const uid = () => S.user?.uid || getUserId();
+/* Community identity = Firebase Auth uid (anonymous session for guests),
+   so RTDB rules (auth.uid checks) pass. Guest local id is only a
+   pre-auth display fallback. */
+const uid = () => Data.authUid() || S.user?.uid || getUserId();
 const isAdmin = () => !!S.isAdmin; // cached from RTDB admins/<uid> at sign-in (Data.isAdmin)
 
 /* ── groups merging: official seeds + user-created ── */
@@ -163,11 +167,13 @@ function renderJoinRequests(g) {
       <button class="btn-soft small" data-reject="${ruid}">${t.reject}</button>
     </div>`).join('');
   box.querySelectorAll('[data-approve]').forEach(b => b.addEventListener('click', async () => {
-    await Data.approveJoin(g.id, b.dataset.approve); toast(t.approved);
+    try { await Data.approveJoin(g.id, b.dataset.approve); toast(t.approved); }
+    catch (e) { toast(saveErrText(e)); return; }
     await loadGroups(); openGroup(g.id);
   }));
   box.querySelectorAll('[data-reject]').forEach(b => b.addEventListener('click', async () => {
-    await Data.rejectJoin(g.id, b.dataset.reject); toast(t.rejected);
+    try { await Data.rejectJoin(g.id, b.dataset.reject); toast(t.rejected); }
+    catch (e) { toast(saveErrText(e)); return; }
     await loadGroups(); openGroup(g.id);
   }));
 }
@@ -262,7 +268,7 @@ async function submitComment() {
     });
     $('comment-input').value = '';
     await renderComments();
-  } catch (e) { toast(t.saveErr + (e.message || '')); }
+  } catch (e) { toast(saveErrText(e)); }
 }
 
 /* ── create / edit group (Facebook-style free form) ── */
@@ -335,7 +341,7 @@ async function submitGroup() {
       await renderGroups();
       openGroup(gid);
     }
-  } catch (e) { toast(t.saveErr + (e.message || '')); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 function joinLabel(g) {
@@ -355,7 +361,7 @@ async function toggleJoin(gid) {
     else { await Data.joinGroup(gid, uid()); toast(t.groupJoined); }
     await renderGroups();
     if (S.currentGroupId === gid && $('group-posts').classList.contains('active')) openGroup(gid);
-  } catch (e) { toast(t.saveErr + (e.message || '')); }
+  } catch (e) { toast(saveErrText(e)); }
 }
 function syncCommTabs() {
   $('tab-explore').classList.toggle('active', S.commTab === 'explore');
@@ -410,7 +416,7 @@ async function submitPost() {
     openGroup(S.currentGroupId);
     renderGroups();
   } catch (e) {
-    toast(t.saveErr + (e.message || ''));
+    toast(saveErrText(e));
   } finally { setBusy(btn, false); }
 }
 
@@ -426,10 +432,11 @@ export function initCommunityEvents() {
     const f = e.target.files?.[0]; e.target.value = '';
     if (!f) return;
     try {
-      const r = await processImageFile(f, { maxDim: 1200, quality: 0.82 });
+      const r = await pickAndProcessImage(f, { aspect: '16:9' });
+      if (!r) return; // cancelled in the editor
       pendingCoverData = r.dataUrl;
       const cp = $('g-cover-preview'); cp.src = r.dataUrl; cp.hidden = false; $('g-cover-ph').hidden = true;
-    } catch { toast(t.saveErr); }
+    } catch { toast(t.uploadFail); }
   });
   $('btn-create-group-submit').addEventListener('click', submitGroup);
   $('g-icons').addEventListener('click', e => {
@@ -509,13 +516,14 @@ export function initCommunityEvents() {
     linkedStoreId = null; $('post-store-preview').hidden = true; $('btn-link-store').style.display = '';
   });
   $('post-img-file').addEventListener('change', async e => {
-    const file = e.target.files[0]; if (!file) return;
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
     try {
-      const out = await processImageFile(file);
+      const out = await pickAndProcessImage(file, { aspect: '4:5' });
+      if (!out) return; // cancelled in the editor
       pendingPostImgData = out.dataUrl;
       const img = $('post-img-preview'); img.src = out.dataUrl; img.hidden = false;
       $('post-img-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
-    } catch { /* keep without image */ }
+    } catch { toast(t.uploadFail); }
   });
   $('btn-submit-post').addEventListener('click', submitPost);
   on('lang:changed', () => {
@@ -523,7 +531,9 @@ export function initCommunityEvents() {
     if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
   });
   // Admin status resolves async after sign-in — refresh moderation gates once known.
+  // Auth identity (incl. anonymous restore) also changes "my groups" membership.
   on('auth:changed', () => {
+    if ($('community')?.classList.contains('active')) renderGroups();
     if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
   });
 }

@@ -538,6 +538,7 @@
     <div id="ai-error" class="ai-error" hidden>
       <div class="ai-error-title" data-i18n="aiErrTitle">تعذّر الاستخراج</div>
       <div class="ai-error-msg" id="ai-error-msg"></div>
+      <div class="ai-error-detail" id="ai-error-detail" dir="ltr" hidden></div>
       <button class="btn-soft" id="btn-ai-retry" data-i18n="aiRetry">إعادة المحاولة</button>
     </div>
     <div id="ai-step2" hidden>
@@ -877,6 +878,35 @@
 </div>
 
 <div class="toast" id="toast" role="status"></div>
+
+<!-- Instagram-style upload image editor: crop / zoom / rotate before save -->
+<div class="img-editor" id="img-editor" hidden role="dialog" aria-modal="true">
+  <div class="ie-head">
+    <button class="sheet-x" id="ie-cancel" aria-label="Close">✕</button>
+    <span class="ie-title" data-i18n="imgEditTitle">✂️ ضبط الصورة</span>
+    <span class="ie-dims" id="ie-dims"></span>
+  </div>
+  <div class="ie-stage" id="ie-stage">
+    <canvas id="ie-canvas"></canvas>
+    <div class="ie-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+  </div>
+  <div class="ie-hint" data-i18n="imgEditHint">اسحب الصورة لتحريكها، وقرّب بإصبعين أو بالمنزلق</div>
+  <div class="ie-aspects" id="ie-aspects">
+    <button class="ie-chip" data-aspect="free" data-i18n="imgAspectFree">حر</button>
+    <button class="ie-chip" data-aspect="1:1">1:1</button>
+    <button class="ie-chip" data-aspect="4:5">4:5</button>
+    <button class="ie-chip" data-aspect="16:9">16:9</button>
+    <button class="ie-chip" id="ie-rotate">⟳ <span data-i18n="imgRotate">تدوير</span></button>
+  </div>
+  <div class="ie-zoom">
+    <span data-i18n="imgZoom">التكبير</span>
+    <input type="range" id="ie-zoom" min="1" max="4" step="0.01" value="1">
+  </div>
+  <div class="ie-actions">
+    <button class="btn-soft grow" id="ie-skip" data-i18n="imgEditSkip">بدون قص</button>
+    <button class="btn-primary grow2" id="ie-confirm" data-i18n="imgEditConfirm">تأكيد القص</button>
+  </div>
+</div>
 <div class="net-toast" id="net-toast"></div>
 <div class="install-banner" id="install-banner" hidden>
   <span data-i18n="installHint">ثبّت LanGo على هاتفك للوصول السريع</span>

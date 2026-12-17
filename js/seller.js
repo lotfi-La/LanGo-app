@@ -1,7 +1,8 @@
 // LanGo v2 — seller area: auth, dashboard, store/product management, barcode, admin
 import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
 import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML } from './utils.js';
-import { t, fmt, catLabel, subcatLabel, specLabel, curLang } from './i18n.js';
+import { pickAndProcessImage } from './image-editor.js';
+import { t, fmt, catLabel, subcatLabel, specLabel, curLang, saveErrText } from './i18n.js';
 import { CAT_EMOJI, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
 import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, loadRecentScans, pushRecentScan } from './barcode.js';
 import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
@@ -315,7 +316,7 @@ async function saveStore() {
     toast(editingStoreId ? t.storeUpdated : t.storeAdded);
     pendingCoverData = null;
     if (!editingStoreId) setTimeout(() => selectSellerStore(sid), 350);
-  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 async function deleteStore(id) {
@@ -326,7 +327,7 @@ async function deleteStore(id) {
     await Data.deleteStore(id, s?.owner);
     toast(t.storeDeleted);
     if (S.selectedSellerStoreId === id) { S.selectedSellerStoreId = null; $('inv-section').hidden = true; $('attention-box').hidden = true; $('seller-ratings').hidden = true; }
-  } catch (e) { toast(t.saveErr + e.message); }
+  } catch (e) { toast(saveErrText(e)); }
 }
 
 /* ═══════════ PRODUCT FORM ═══════════ */
@@ -403,7 +404,7 @@ async function saveProduct() {
     renderInventory(); renderAttention();
     pendingImgData = null;
     emit('products:changed');
-  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 async function deleteProduct(storeId, prodId) {
@@ -414,7 +415,7 @@ async function deleteProduct(storeId, prodId) {
     toast(t.deleted);
     renderInventory(); renderAttention();
     emit('products:changed');
-  } catch (e) { toast(t.saveErr + e.message); }
+  } catch (e) { toast(saveErrText(e)); }
 }
 async function quickPrice(prodId, input) {
   const p = sellerProducts[prodId]; if (!p) return;
@@ -426,7 +427,7 @@ async function quickPrice(prodId, input) {
     sellerProducts = all; renderInventory(); renderAttention();
     toast(t.prodUpdated, 1500);
     emit('products:changed');
-  } catch (e) { toast(t.saveErr + e.message); }
+  } catch (e) { toast(saveErrText(e)); }
 }
 async function applyBulk(pctMode) {
   if (!bulkSelected.size) { toast(t.bulkSelect); return; }
@@ -622,7 +623,7 @@ async function doImport() {
     renderInventory(); renderAttention();
     emit('products:changed');
     maybeWizardDone();
-  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 function downloadImportSample() {
@@ -739,10 +740,16 @@ async function onAiFile(file) {
     console.error('[LanGo AI]', e?.code || 'AI_UNKNOWN', e);
     const byCode = {
       AI_NOT_CONFIGURED: t.aiErrNotConfigured, AI_APPCHECK: t.aiErrAppCheck,
+      AI_PERMISSION: t.aiErrPermission, AI_REGION: t.aiErrRegion,
       AI_QUOTA: t.aiErrQuota, AI_MODEL: t.aiErrModel, AI_NETWORK: t.aiErrNetwork,
       AI_PARSE: t.aiErrParse, AI_UNAVAILABLE: t.aiErrGeneric
     };
     $('ai-error-msg').textContent = byCode[e?.code] || e?.userMessage || t.aiErrGeneric;
+    const det = $('ai-error-detail');
+    if (det) {
+      det.textContent = e?.detail ? `${t.aiErrDetails}: ${e.detail}` : '';
+      det.hidden = !e?.detail;
+    }
     $('ai-error').hidden = false;
   } finally { $('ai-working').hidden = true; }
 }
@@ -800,7 +807,7 @@ async function saveAiRows() {
     renderInventory(); renderAttention();
     emit('products:changed');
     maybeWizardDone();
-  } catch (e) { toast(t.saveErr + (e.code || e.message)); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 
@@ -1039,18 +1046,20 @@ export function initSellerEvents() {
   $('btn-admin').addEventListener('click', openAdmin);
   $('btn-catalog').addEventListener('click', printCatalog);
   $('s-cover-file').addEventListener('change', async e => {
-    const f = e.target.files[0]; if (!f) return;
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const out = await processImageFile(f);
+      const out = await pickAndProcessImage(f, { aspect: '16:9' });
+      if (!out) return; // cancelled in the editor
       pendingCoverData = out.dataUrl;
       const img = $('cover-preview'); img.src = out.dataUrl; img.hidden = false;
       $('cover-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
     } catch { toast(t.uploadFail); }
   });
   $('p-img-file').addEventListener('change', async e => {
-    const f = e.target.files[0]; if (!f) return;
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const out = await processImageFile(f);
+      const out = await pickAndProcessImage(f, { aspect: '1:1' });
+      if (!out) return; // cancelled in the editor
       pendingImgData = out.dataUrl;
       const img = $('img-preview'); img.src = out.dataUrl; img.hidden = false;
       $('img-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
@@ -1108,6 +1117,9 @@ export function initSellerEvents() {
     if (qp) quickPrice(qp.dataset.quick, qp);
   });
   Data.onAuth(async user => {
+    // Anonymous community sessions are not seller accounts — keep S.user null
+    // so seller UI never dereferences a null email.
+    if (user?.isAnonymous) { S.user = null; S.isAdmin = false; $('btn-admin').hidden = true; emit('auth:changed'); return; }
     S.user = user;
     S.isAdmin = false;
     $('btn-admin').hidden = true;

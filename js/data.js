@@ -121,6 +121,21 @@ class FirebaseData {
     return Object.values(s.val()).sort((a, b) => a.ts - b.ts);
   }
   onAuth(cb) { this._whenReady(() => this.A.onAuthStateChanged(this.auth, cb)); }
+  authUid() { return this.auth?.currentUser?.uid || null; }
+  /* RTDB rules require auth != null for community writes (groups, posts,
+     likes, ratings…). Guests get an anonymous Firebase session so their
+     uid() matches auth.uid in the rules; a later seller sign-in LINKS the
+     anonymous account (same uid) so group ownership survives. */
+  async ensureAuth() {
+    if (!this.A) await new Promise(res => this._whenReady(res));
+    if (this.auth?.currentUser) return this.auth.currentUser.uid;
+    if (!this._anonPromise) {
+      this._anonPromise = this.A.signInAnonymously(this.auth)
+        .then(c => c.user.uid)
+        .finally(() => { this._anonPromise = null; });
+    }
+    return this._anonPromise;
+  }
   async isAdmin(uid) {
     if (!uid || !this.D) return false;
     try {
@@ -128,9 +143,26 @@ class FirebaseData {
       return s.exists() && s.val() === true;
     } catch { return false; }
   }
-  async signIn(email, pass) { return this.A.signInWithEmailAndPassword(this.auth, email, pass); }
+  async signIn(email, pass) {
+    const cur = this.auth?.currentUser;
+    if (cur?.isAnonymous) {
+      try {
+        return await this.A.linkWithCredential(cur, this.A.EmailAuthProvider.credential(email, pass));
+      } catch (e) {
+        if (e.code !== 'auth/credential-already-in-use' && e.code !== 'auth/email-already-in-use') throw e;
+        // account already exists under another uid — fall through to plain sign-in
+      }
+    }
+    return this.A.signInWithEmailAndPassword(this.auth, email, pass);
+  }
   async register(email, pass, profile) {
-    const cred = await this.A.createUserWithEmailAndPassword(this.auth, email, pass);
+    const cur = this.auth?.currentUser;
+    let cred;
+    if (cur?.isAnonymous) {
+      try { cred = await this.A.linkWithCredential(cur, this.A.EmailAuthProvider.credential(email, pass)); }
+      catch (e) { if (e.code !== 'auth/credential-already-in-use' && e.code !== 'auth/email-already-in-use') throw e; }
+    }
+    if (!cred) cred = await this.A.createUserWithEmailAndPassword(this.auth, email, pass);
     if (profile && Object.keys(profile).length) {
       await this.D.set(this.D.ref(this.db, `sellers/${cred.user.uid}/profile`), profile);
     }
@@ -150,7 +182,8 @@ class FirebaseData {
     return s.exists() ? s.val() : {};
   }
   async setRating(storeId, uid, data) {
-    await this.D.set(this.D.ref(this.db, `ratings/${storeId}/${uid}`), data);
+    const me = await this.ensureAuth(); // rules: ratings/$sid/$uid requires auth.uid === $uid
+    await this.D.set(this.D.ref(this.db, `ratings/${storeId}/${me}`), data);
   }
   async replyRating(storeId, uid, reply) {
     await this.D.update(this.D.ref(this.db, `ratings/${storeId}/${uid}`),
@@ -165,9 +198,13 @@ class FirebaseData {
     const posts = s.val() || {};
     return Object.entries(posts).map(([id, p]) => ({ id, ...p })).sort((a, b) => b.ts - a.ts);
   }
-  async addPost(gid, data) { return this.D.push(this.D.ref(this.db, `community/${gid}`), data).key; }
+  async addPost(gid, data) {
+    const me = await this.ensureAuth(); // rules: post write requires userId === auth.uid
+    return this.D.push(this.D.ref(this.db, `community/${gid}`), { ...data, userId: me }).key;
+  }
   async toggleLike(gid, postId, uid) {
     const { ref, get, set, remove } = this.D;
+    uid = await this.ensureAuth(); // rules: likes/$uid requires auth.uid === $uid
     const path = `community/${gid}/${postId}`;
     const likeSnap = await get(ref(this.db, `${path}/likes/${uid}`));
     const liked = likeSnap.exists();
@@ -210,36 +247,41 @@ class FirebaseData {
   }
   async createGroup(data) {
     const { ref, push, set } = this.D;
-    const gid = push(ref(this.db, 'groups'), data).key;
-    await set(ref(this.db, `groups/${gid}/members/${data.owner}`), true);
+    const me = await this.ensureAuth(); // rules: groups/$gid requires owner === auth.uid
+    const gid = push(ref(this.db, 'groups'), { ...data, owner: me }).key;
+    await set(ref(this.db, `groups/${gid}/members/${me}`), true);
     return gid;
   }
-  async joinGroup(gid, uid) { await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid}`), true); }
-  async leaveGroup(gid, uid) { await this.D.remove(this.D.ref(this.db, `groups/${gid}/members/${uid}`)); }
+  async joinGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`), true); }
+  async leaveGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`)); }
   async deleteGroup(gid) {
+    await this.ensureAuth();
     await Promise.all([
       this.D.remove(this.D.ref(this.db, `groups/${gid}`)),
       this.D.remove(this.D.ref(this.db, `community/${gid}`))
     ]);
   }
-  async updateGroup(gid, patch) { await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }
-  async requestJoin(gid, uid, alias) { await this.D.set(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`), { alias: alias || '', ts: Date.now() }); }
-  async cancelJoinRequest(gid, uid) { await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
+  async updateGroup(gid, patch) { await this.ensureAuth(); await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }
+  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`), { alias: alias || '', ts: Date.now() }); }
+  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`)); }
   async approveJoin(gid, uid) {
+    await this.ensureAuth();
     await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid}`), true);
     await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`));
   }
-  async rejectJoin(gid, uid) { await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
-  async deletePost(gid, postId) { await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}`)); }
+  async rejectJoin(gid, uid) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
+  async deletePost(gid, postId) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}`)); }
   async loadComments(gid, postId) {
     const s = await this.D.get(this.D.ref(this.db, `community/${gid}/${postId}/comments`));
     if (!s.exists()) return [];
     return Object.entries(s.val()).map(([id, c]) => ({ id, ...c })).sort((a, b) => a.ts - b.ts);
   }
   async addComment(gid, postId, data) {
-    return this.D.push(this.D.ref(this.db, `community/${gid}/${postId}/comments`), data).key;
+    const me = await this.ensureAuth(); // rules: comment write requires userId === auth.uid
+    return this.D.push(this.D.ref(this.db, `community/${gid}/${postId}/comments`), { ...data, userId: me }).key;
   }
   async deleteComment(gid, postId, cid) {
+    await this.ensureAuth();
     await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}/comments/${cid}`));
   }
   async getAllPosts(gids) {
@@ -415,6 +457,15 @@ class DemoData {
   }
   async getPriceHistory(sid, pid) { return [...(this.db.history[sid]?.[pid] || [])].sort((a, b) => a.ts - b.ts); }
   onAuth(cb) { this.authCbs.push(cb); setTimeout(() => cb(this.user), 30); }
+  authUid() { return this.user?.uid || this._anonUid || null; }
+  /* Demo mirror of the live anonymous session: community writes get a
+     stable auth uid without firing seller auth callbacks. */
+  async ensureAuth() { if (!this._anonUid) this._anonUid = 'demo-anon'; return this.user?.uid || this._anonUid; }
+  /* Rules-faithful checks (mirror firebase-rules.json) so demo catches
+     the same PERMISSION_DENIED failures the live rules produce. */
+  _deny() { const e = new Error('PERMISSION_DENIED: Permission denied'); e.code = 'PERMISSION_DENIED'; throw e; }
+  _isAdminUid(uid) { return !!uid && this.db.admins?.[uid] === true; }
+  _canModerate(g, uid) { return !!g && (g.owner === uid || this._isAdminUid(uid)); }
   async isAdmin(uid) { return !!uid && this.db.admins?.[uid] === true; }
   _setUser(u) { this.user = u; this.authCbs.forEach(cb => cb(u)); }
   async signIn(email, pass) {
@@ -437,7 +488,7 @@ class DemoData {
     this.storesCbs.push(emit); emit();
   }
   async getRatings(sid) { return structuredClone(this.db.ratings[sid] || {}); }
-  async setRating(sid, uid, data) { this.db.ratings[sid] = this.db.ratings[sid] || {}; this.db.ratings[sid][uid] = data; this._save(); }
+  async setRating(sid, uid, data) { const me = await this.ensureAuth(); this.db.ratings[sid] = this.db.ratings[sid] || {}; this.db.ratings[sid][me] = data; this._save(); }
   async replyRating(sid, uid, reply) {
     if (this.db.ratings[sid]?.[uid]) { this.db.ratings[sid][uid].seller_reply = reply; this.db.ratings[sid][uid].seller_reply_ts = Date.now(); this._save(); }
   }
@@ -446,12 +497,16 @@ class DemoData {
     return Object.entries(this.db.community[gid] || {}).map(([id, p]) => ({ id, ...structuredClone(p) })).sort((a, b) => b.ts - a.ts);
   }
   async addPost(gid, data) {
+    const me = await this.ensureAuth();
+    const g = this.db.groups?.[gid];
+    if (g && g.privacy === 'private' && !g.members?.[me] && !this._canModerate(g, me)) this._deny();
     const id = 'c' + Date.now().toString(36);
     this.db.community[gid] = this.db.community[gid] || {};
-    this.db.community[gid][id] = { ...data, likes: {} };
+    this.db.community[gid][id] = { ...data, userId: me, likes: {} };
     this._save(); return id;
   }
   async toggleLike(gid, postId, uid) {
+    uid = await this.ensureAuth();
     const p = this.db.community[gid]?.[postId]; if (!p) return { liked: false, count: 0 };
     p.likes = p.likes || {};
     if (p.likes[uid]) { delete p.likes[uid]; p.likeCount = Math.max(0, (p.likeCount || 1) - 1); }
@@ -473,29 +528,37 @@ class DemoData {
   /* ── user-created groups (flagship design) ── */
   async getGroups() { return structuredClone(this.db.groups || {}); }
   async createGroup(data) {
+    const me = await this.ensureAuth(); // rules: owner must equal auth.uid
     const gid = 'g' + Date.now().toString(36);
     this.db.groups = this.db.groups || {};
-    this.db.groups[gid] = { ...data, members: { [data.owner]: true } };
+    this.db.groups[gid] = { ...data, owner: me, members: { [me]: true } };
     this._save(); return gid;
   }
-  async joinGroup(gid, uid) { if (this.db.groups?.[gid]) { this.db.groups[gid].members = this.db.groups[gid].members || {}; this.db.groups[gid].members[uid] = true; this._save(); } }
-  async leaveGroup(gid, uid) { if (this.db.groups?.[gid]?.members) { delete this.db.groups[gid].members[uid]; this._save(); } }
-  async deleteGroup(gid) { delete this.db.groups?.[gid]; delete this.db.community[gid]; this._save(); }
-  async updateGroup(gid, patch) { if (this.db.groups?.[gid]) { Object.assign(this.db.groups[gid], patch); this._save(); } }
-  async requestJoin(gid, uid, alias) { const g = this.db.groups?.[gid]; if (g) { g.joinRequests = g.joinRequests || {}; g.joinRequests[uid] = { alias: alias || '', ts: Date.now() }; this._save(); } }
-  async cancelJoinRequest(gid, uid) { if (this.db.groups?.[gid]?.joinRequests) { delete this.db.groups[gid].joinRequests[uid]; this._save(); } }
-  async approveJoin(gid, uid) { const g = this.db.groups?.[gid]; if (g) { g.members = g.members || {}; g.members[uid] = true; if (g.joinRequests) delete g.joinRequests[uid]; this._save(); } }
-  async rejectJoin(gid, uid) { if (this.db.groups?.[gid]?.joinRequests) { delete this.db.groups[gid].joinRequests[uid]; this._save(); } }
-  async deletePost(gid, postId) { delete this.db.community[gid]?.[postId]; this._save(); }
+  async joinGroup(gid, uid) {
+    const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return;
+    // rules: self-join only for public groups; owner/admin may add anyone
+    const allowed = this._canModerate(g, me) || (target === me && (g.privacy !== 'private' || g.members?.[me]));
+    if (!allowed) this._deny();
+    g.members = g.members || {}; g.members[target] = true; this._save();
+  }
+  async leaveGroup(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.members) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.members[uid || me]; this._save(); } }
+  async deleteGroup(gid) { const me = await this.ensureAuth(); if (!this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.groups?.[gid]; delete this.db.community[gid]; this._save(); }
+  async updateGroup(gid, patch) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); Object.assign(g, patch); this._save(); }
+  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return; if (target !== me && !this._canModerate(g, me)) this._deny(); g.joinRequests = g.joinRequests || {}; g.joinRequests[target] = { alias: alias || '', ts: Date.now() }; this._save(); }
+  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.joinRequests) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.joinRequests[uid || me]; this._save(); } }
+  async approveJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); g.members = g.members || {}; g.members[uid] = true; if (g.joinRequests) delete g.joinRequests[uid]; this._save(); }
+  async rejectJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); if (g.joinRequests) delete g.joinRequests[uid]; this._save(); }
+  async deletePost(gid, postId) { const me = await this.ensureAuth(); const p = this.db.community[gid]?.[postId]; if (p && p.userId !== me && !this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.community[gid]?.[postId]; this._save(); }
   async loadComments(gid, postId) {
     const c = this.db.community[gid]?.[postId]?.comments || {};
     return Object.entries(c).map(([id, x]) => ({ id, ...structuredClone(x) })).sort((a, b) => a.ts - b.ts);
   }
   async addComment(gid, postId, data) {
+    const me = await this.ensureAuth();
     const p = this.db.community[gid]?.[postId]; if (!p) return null;
     p.comments = p.comments || {};
     const id = 'm' + Date.now().toString(36);
-    p.comments[id] = data; this._save(); return id;
+    p.comments[id] = { ...data, userId: me }; this._save(); return id;
   }
   async deleteComment(gid, postId, cid) { delete this.db.community[gid]?.[postId]?.comments?.[cid]; this._save(); }
   async getAllPosts(gids) {

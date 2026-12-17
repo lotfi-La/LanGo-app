@@ -26,7 +26,13 @@
 // `.userMessage` safe to show to the seller.
 
 export const AI_CATEGORIES = ['food', 'clothing', 'beauty', 'pharmacy', 'electronics', 'appliances', 'furniture', 'home', 'cars', 'building', 'sports', 'kids', 'books', 'pets', 'services', 'general', 'other'];
-export const DEFAULT_AI_MODEL = 'gemini-2.5-flash';
+// Model chain (Lotfi, 17 Dec 2026: use the better model that does the job).
+// gemini-2.5-pro reads Arabic packaging best; per-photo cost is a fraction
+// of a cent at LanGo's scale. Fallbacks engage only on model-availability
+// errors. All IDs verified supported by Firebase AI Logic / Gemini
+// Developer API docs (17 Dec 2026).
+export const DEFAULT_AI_MODEL = 'gemini-2.5-pro';
+export const AI_MODEL_CHAIN = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
 
 // firebase-ai.js does not exist in SDK 10.12.2 (only the old
 // firebase-vertexai-preview.js). These gstatic versions ship firebase-ai.js
@@ -39,6 +45,8 @@ const AI_TIMEOUT_MS = 45000;
 const USER_MESSAGES = {
   AI_NOT_CONFIGURED: 'الذكاء الاصطناعي غير مفعّل بعد. فعّله من إعدادات Firebase ثم حاول مجددًا.',
   AI_APPCHECK: 'تعذّر التحقق من أمان التطبيق (App Check). أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase.',
+  AI_PERMISSION: 'رفضت خدمة الذكاء الاصطناعي الطلب (صلاحيات). المشكلة في إعدادات Firebase.',
+  AI_REGION: 'خدمة الذكاء الاصطناعي غير متاحة في هذه المنطقة حاليًا.',
   AI_QUOTA: 'بلغ الذكاء الاصطناعي حدّه المؤقت. حاول بعد دقائق.',
   AI_MODEL: 'نموذج الذكاء الاصطناعي غير متاح حاليًا. حاول مجددًا.',
   AI_NETWORK: 'انقطع الاتصال أثناء الاستخراج. تحقق من الإنترنت وحاول مجددًا.',
@@ -48,10 +56,18 @@ const USER_MESSAGES = {
 
 export function userMessageFor(code) { return USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE; }
 
+/** Raw, diagnosable one-liner for a failure: SDK code + HTTP status + message head. */
+export function errorDetail(err) {
+  if (!err) return '';
+  const raw = `${err.code ? `[${err.code}] ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
+  return raw.length > 240 ? raw.slice(0, 240) + '…' : raw;
+}
+
 function aiError(code, detail, cause) {
   const e = new Error(detail || code);
   e.code = code;
   e.userMessage = USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE;
+  e.detail = cause !== undefined ? errorDetail(cause) : errorDetail(e);
   if (cause !== undefined) e.cause = cause;
   return e;
 }
@@ -320,31 +336,29 @@ function initAppCheckOnce(acMod, app, siteKey) {
   appCheckDone.add(app);
 }
 
-function makeModel(aiMod, app, modelName, schema) {
+function makeModel(aiMod, app, modelName, schema, useLimitedUseTokens) {
   const ai = aiMod.getAI(app, {
     backend: new aiMod.GoogleAIBackend(),
-    useLimitedUseAppCheckTokens: true
+    useLimitedUseAppCheckTokens: !!useLimitedUseTokens
   });
-  return aiMod.getGenerativeModel(ai, {
-    model: modelName,
-    generationConfig: {
-      responseMimeType: 'application/json',
-      responseSchema: schema,
-      temperature: 0.1
-    }
-  });
+  const generationConfig = { temperature: 0.1 };
+  if (schema !== undefined) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = schema;
+  }
+  return aiMod.getGenerativeModel(ai, { model: modelName, generationConfig });
 }
 
-async function buildModel(opts, modelName, rootKind) {
+async function buildModel(opts, modelName, rootKind, useLimitedUseTokens) {
   const versions = opts.sdkVersion ? [opts.sdkVersion] : SDK_VERSIONS;
   let lastErr = null;
   for (const version of versions) {
     try {
       const { aiMod, acMod } = await loadSdk(version);
-      const schema = buildResponseSchema(aiMod, rootKind);
+      const schema = rootKind === 'none' ? undefined : buildResponseSchema(aiMod, rootKind);
       try {
         initAppCheckOnce(acMod, opts.firebaseApp, opts.appCheckSiteKey);
-        return makeModel(aiMod, opts.firebaseApp, modelName, schema);
+        return makeModel(aiMod, opts.firebaseApp, modelName, schema, useLimitedUseTokens);
       } catch (directErr) {
         // The gstatic bundles import their own same-version firebase-app.js,
         // so their components cannot register on an app created by a
@@ -356,7 +370,7 @@ async function buildModel(opts, modelName, rootKind) {
         try { secondary = appMod.getApp('lango-ai'); }
         catch { secondary = appMod.initializeApp(opts.firebaseApp.options, 'lango-ai'); }
         initAppCheckOnce(acMod, secondary, opts.appCheckSiteKey);
-        return makeModel(aiMod, secondary, modelName, schema);
+        return makeModel(aiMod, secondary, modelName, schema, useLimitedUseTokens);
       }
     } catch (e) {
       lastErr = e;
@@ -366,32 +380,51 @@ async function buildModel(opts, modelName, rootKind) {
   throw lastErr || new Error('Firebase AI SDK failed to load.');
 }
 
-function getModel(opts, modelName, rootKind) {
-  const key = [opts.sdkVersion || SDK_VERSIONS[0], modelName, rootKind, opts.appCheckSiteKey ? 'ac' : 'noac'].join('|');
+function getModel(opts, modelName, rootKind, useLimitedUseTokens) {
+  const key = [opts.sdkVersion || SDK_VERSIONS[0], modelName, rootKind, opts.appCheckSiteKey ? 'ac' : 'noac', useLimitedUseTokens ? 'lut' : 'std'].join('|');
   if (!modelCache || modelCache.key !== key) {
-    modelCache = { key, promise: buildModel(opts, modelName, rootKind) };
+    modelCache = { key, promise: buildModel(opts, modelName, rootKind, useLimitedUseTokens) };
     modelCache.promise.catch(() => { if (modelCache?.key === key) modelCache = null; });
   }
   return modelCache.promise;
 }
 
+function httpStatus(err) {
+  const m = `${err?.message || ''}`.match(/\[(\d{3})\]|status[:\s]+(\d{3})|HTTP\s?(\d{3})/i);
+  return m ? Number(m[1] || m[2] || m[3]) : null;
+}
+
 export function classifyError(err) {
   const msg = `${err?.code || ''} ${err?.message || err || ''}`.toLowerCase();
-  if (msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check') || msg.includes('recaptcha')) return 'AI_APPCHECK';
+  const status = httpStatus(err);
+  // App Check first: token failures can carry 401/403/404 noise.
+  if (msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check') || msg.includes('recaptcha')
+    || msg.includes('token exchange') || msg.includes('invalid site key')) return 'AI_APPCHECK';
+  if (msg.includes('user location is not supported') || msg.includes('location is not supported') || msg.includes('not available in your country')) return 'AI_REGION';
   if (msg.includes('service_disabled') || msg.includes('has not been used') || msg.includes('api has not been enabled')
-    || msg.includes('permission_denied') || msg.includes('permission denied') || msg.includes('not configured')
-    || msg.includes('api key not valid') || msg.includes('api_key_invalid')) return 'AI_NOT_CONFIGURED';
+    || msg.includes('api key not valid') || msg.includes('api_key_invalid') || msg.includes('api key not found')
+    || msg.includes('not configured') || msg.includes('no api key')) return 'AI_NOT_CONFIGURED';
   if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate limit')) return 'AI_QUOTA';
   if (isModelError(err)) return 'AI_MODEL';
+  if (status === 403 || msg.includes('permission_denied') || msg.includes('permission denied') || msg.includes('unauthenticated') || status === 401) return 'AI_PERMISSION';
   if (msg.includes('timed out') || msg.includes('timeout') || msg.includes('failed to fetch') || msg.includes('network')
     || msg.includes('load failed') || msg.includes('err_internet') || msg.includes('offline')) return 'AI_NETWORK';
+  if (status === 503 || status === 500 || msg.includes('overloaded') || msg.includes('unavailable')) return 'AI_UNAVAILABLE';
   return 'AI_UNAVAILABLE';
 }
 
 function isModelError(err) {
   const msg = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
-  return msg.includes('404') || msg.includes('not found') || msg.includes('not supported')
-    || msg.includes('unsupported model') || msg.includes('invalid model');
+  const status = httpStatus(err);
+  return status === 404 || msg.includes('models/') && (msg.includes('not found') || msg.includes('not supported'))
+    || msg.includes('model not found') || msg.includes('unsupported model') || msg.includes('invalid model')
+    || msg.includes('is not supported for generatecontent') || msg.includes('unknown model');
+}
+
+function isTransientServerError(err) {
+  const status = httpStatus(err);
+  const msg = `${err?.message || ''}`.toLowerCase();
+  return status === 503 || status === 500 || msg.includes('overloaded') || msg.includes('try again later');
 }
 
 function isSchemaError(err) {
@@ -410,9 +443,9 @@ export function parseAiText(text) {
   return sanitizeRows(list);
 }
 
-async function callModel(opts, modelName, rootKind, inline, secondChance = false) {
-  const model = await getModel(opts, modelName, rootKind);
-  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind, secondChance);
+async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens, secondChance = false) {
+  const model = await getModel(opts, modelName, rootKind, useLimitedUseTokens);
+  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind === 'object' ? 'object' : 'array', secondChance);
   const result = await Promise.race([
     model.generateContent([prompt, { inlineData: inline }]),
     new Promise((_, reject) => setTimeout(() => reject(new Error('AI request timed out.')), AI_TIMEOUT_MS))
@@ -421,36 +454,55 @@ async function callModel(opts, modelName, rootKind, inline, secondChance = false
   return parseAiText(text);
 }
 
+async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
+  let rows;
+  try {
+    rows = await callModel(opts, modelName, 'array', inline, useLimitedUseTokens);
+  } catch (e) {
+    if (e?.code === 'AI_PARSE' || !isSchemaError(e)) throw e;
+    try {
+      rows = await callModel(opts, modelName, 'object', inline, useLimitedUseTokens);
+    } catch (e2) {
+      if (e2?.code === 'AI_PARSE' || !isSchemaError(e2)) throw e2;
+      // Schema rejected twice: last resort is prompt-only JSON (no schema).
+      rows = await callModel(opts, modelName, 'none', inline, useLimitedUseTokens);
+    }
+  }
+  if (!rows.length) {
+    // Products may be visible without prices — never accept an empty
+    // list on the first pass; ask once more with a look-again prompt.
+    try { rows = await callModel(opts, modelName, 'array', inline, useLimitedUseTokens, true); } catch { /* keep empty */ }
+  }
+  return rows;
+}
+
 async function extractLive(file, opts) {
   if (!opts.firebaseApp) {
     throw aiError('AI_NOT_CONFIGURED', 'No Firebase app was provided for the live AI path.');
   }
   const inline = opts.inlineData || await fileToInlineData(file);
   const primary = opts.model || DEFAULT_AI_MODEL;
-  const modelChain = [primary, 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
-    .filter((m, i, a) => a.indexOf(m) === i);
+  const modelChain = [primary, ...AI_MODEL_CHAIN].filter((m, i, a) => a.indexOf(m) === i);
+  // Limited-use App Check tokens first (stronger); if the token path itself
+  // is rejected, retry the whole chain once with standard tokens.
+  const tokenModes = opts.appCheckSiteKey ? [true, false] : [false];
   let lastErr = null;
-  for (const modelName of modelChain) {
-    try {
-      let rows;
+  for (const useLimitedUseTokens of tokenModes) {
+    for (const modelName of modelChain) {
       try {
-        rows = await callModel(opts, modelName, 'array', inline);
+        const rows = await extractWithModel(opts, modelName, inline, useLimitedUseTokens);
+        return { rows, source: 'ai', model: modelName };
       } catch (e) {
-        if (e?.code === 'AI_PARSE' || !isSchemaError(e)) throw e;
-        rows = await callModel(opts, modelName, 'object', inline); // array-root schema rejected: retry object-root
+        if (e?.code === 'AI_PARSE') throw e;
+        lastErr = e;
+        console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
+        const cls = classifyError(e);
+        if (cls === 'AI_APPCHECK' && useLimitedUseTokens) break; // retry chain with standard tokens
+        if (cls === 'AI_MODEL' || isTransientServerError(e)) continue; // next model
+        throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
       }
-      if (!rows.length) {
-        // Products may be visible without prices — never accept an empty
-        // list on the first pass; ask once more with a look-again prompt.
-        try { rows = await callModel(opts, modelName, 'array', inline, true); } catch { /* keep empty */ }
-      }
-      return { rows, source: 'ai', model: modelName };
-    } catch (e) {
-      if (e?.code === 'AI_PARSE') throw e;
-      lastErr = e;
-      console.error('[LanGo AI] model', modelName, 'failed:', e?.code || '', e?.message || e);
-      if (!isModelError(e)) break; // only model-availability errors fall through to the next model
     }
+    if (lastErr && classifyError(lastErr) !== 'AI_APPCHECK') break;
   }
   throw aiError(classifyError(lastErr), lastErr?.message || 'Firebase AI Logic request failed.', lastErr);
 }

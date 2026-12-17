@@ -57,7 +57,7 @@ export const TILE_LAYERS = {
 // Firebase AI Logic App Check (reCAPTCHA Enterprise / Fraud Defense) site key.
 // Public key — safe in browser code. Empty = AI reports AI_NOT_CONFIGURED.
 // Never put API keys or the reCAPTCHA secret key here.
-export const AI_APPCHECK_SITE_KEY = '6LdvjkkuAAAAAGYHJjGJqlX8B4xa7eeT3SmQH6ew';
+export const AI_APPCHECK_SITE_KEY = '6Lcj00kuAAAAAOkcifU1lL0JIiiH3mGLqVmSJzl4';
 /* ── Category taxonomy: ALL commerce, no limits (Lotfi, 16 Dec 2026) ──
    Existing ids (food/clothing/beauty/pharmacy/electronics/home/general) are
    kept for data compatibility; new ids extend coverage to every trade. */

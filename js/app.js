@@ -2,7 +2,7 @@
 // ratings modal, settings, location help, product requests, PWA, offline handling.
 import { S, emit, on } from './state.js';
 import { $, $$, esc, toast, netToast, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
-import { t, setLang, curLang } from './i18n.js';
+import { t, setLang, curLang, saveErrText } from './i18n.js';
 import { CITIES, DEMO } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
@@ -12,6 +12,8 @@ import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllPr
 import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
+import { initImageEditor, editImage } from './image-editor.js';
+if (DEMO) window.__lango = { Data, editImage }; // test hook (demo only)
 
 /* ── theme ── */
 function applyTheme(mode) {
@@ -66,7 +68,7 @@ async function openRating(storeId) {
   const wrap = $('ratings-list-wrap');
   try {
     const ratings = await Data.getRatings(storeId);
-    const uid = getUserId();
+    const uid = Data.authUid() || getUserId(); // ratings are keyed by auth uid
     const mine = ratings[uid];
     if (mine) { ratingStars.set(mine.stars); $('rating-comment').value = mine.comment || ''; $('rating-label').textContent = t.ratingLabels[mine.stars] || ''; }
     const entries = Object.entries(ratings).sort((a, b) => b[1].ts - a[1].ts);
@@ -92,7 +94,7 @@ async function submitRating() {
     closeSheet('rating-sheet');
     toast(t.ratingThanks);
     loadRatingsSummaries().then(renderStoreList);
-  } catch (e) { toast(t.saveErr + (e.message || '')); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 
@@ -135,7 +137,7 @@ async function submitRequest() {
     await Data.addRequest({ product, city: reqCity ? (curLang === 'ar' && reqCity.ar ? reqCity.ar : reqCity.name) : '', note: $('req-note').value.trim(), alias: getAlias(), userId: getUserId(), ts: Date.now() });
     closeSheet('request-sheet');
     toast(t.reqSent);
-  } catch (e) { toast(t.saveErr + (e.message || '')); }
+  } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
 
@@ -205,6 +207,7 @@ async function boot() {
   initStoreEvents();
   initCompareEvents();
   initCommunityEvents();
+  initImageEditor();
   initSellerEvents();
   initPWA();
   initOffline();
@@ -246,31 +249,35 @@ async function boot() {
      sheet is open (sheets keep their vertical drag/expand gestures), only on
      the customer/community screens, and on the Map tab only from a 24px
      screen-edge start so map panning is never hijacked. RTL mirrors the
-     direction (Arabic: swipe right = next tab). */
+     direction (Arabic: swipe right = next tab). Navigation WRAPS: past the
+     last tab comes the first and vice versa, so both directions always
+     work — including from the account sheet (horizontal swipe closes it
+     and moves on) and from either map edge. */
   let swipeStart = null;
   document.addEventListener('touchstart', e => {
-    if (anySheetOpen()) { swipeStart = null; return; }
+    const accountOpen = document.getElementById('account-sheet')?.classList.contains('open');
+    if (anySheetOpen() && !accountOpen) { swipeStart = null; return; }
     const scr = document.querySelector('.screen.active')?.id;
     if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
     const t0 = e.touches[0];
-    swipeStart = { x: t0.clientX, y: t0.clientY, time: Date.now(), tab: currentTab() };
+    swipeStart = { x: t0.clientX, y: t0.clientY, time: Date.now(), tab: accountOpen ? 'account' : currentTab(), fromAccount: accountOpen };
   }, { passive: true });
   document.addEventListener('touchend', e => {
     if (!swipeStart) return;
     const t0 = e.changedTouches[0];
     const dx = t0.clientX - swipeStart.x, dy = t0.clientY - swipeStart.y;
     const dt = Date.now() - swipeStart.time;
-    const startX = swipeStart.x, fromTab = swipeStart.tab;
+    const startX = swipeStart.x, fromTab = swipeStart.tab, fromAccount = swipeStart.fromAccount;
     swipeStart = null;
     if (dt > 600 || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
     if (fromTab === 'map') {
       const edge = 24;
-      if (startX > edge && startX < innerWidth - edge) return; // map panning wins
+      if (startX > edge && startX < innerWidth - edge) return; // map panning wins; BOTH edges switch
     }
     const rtl = document.documentElement.dir === 'rtl' || getComputedStyle(document.body).direction === 'rtl';
     const dir = (dx < 0 ? 1 : -1) * (rtl ? -1 : 1); // +1 = next tab
-    const idx = TABS.indexOf(fromTab) + dir;
-    if (idx < 0 || idx >= TABS.length) return;
+    const idx = (TABS.indexOf(fromTab) + dir + TABS.length) % TABS.length; // wrap-around
+    if (fromAccount) closeSheet('account-sheet');
     goTab(TABS[idx], dir);
   }, { passive: true });
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });

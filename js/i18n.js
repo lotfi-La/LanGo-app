@@ -66,7 +66,7 @@ export const LANGS = {
     aiPick: 'اختيار صورة الرف', aiWorking: 'جارٍ قراءة الصورة…', aiReview: 'راجع المنتجات المستخرجة', aiSaveAll: n => `حفظ الكل (${n})`,
     aiSaved: n => `✅ حُفظ ${n} منتجًا`, aiNoRows: 'لم تُستخرج منتجات من هذه الصورة — جرّب صورة أوضح',
     aiErrNotConfigured: 'ميزة الاستخراج بالذكاء الاصطناعي غير مفعّلة بعد في لوحة التحكم — ستعمل قريبًا', aiErrGeneric: 'تعذّر الاستخراج الآن — حاول مجددًا',
-    aiErrAppCheck: 'تعذّر التحقق من أمان التطبيق (App Check) — أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase', aiErrQuota: 'بلغ الذكاء الاصطناعي حدّه المؤقت — حاول بعد دقائق', aiErrModel: 'نموذج الذكاء الاصطناعي غير متاح حاليًا — حاول مجددًا', aiErrNetwork: 'انقطع الاتصال أثناء الاستخراج — تحقق من الإنترنت وحاول مجددًا', aiErrParse: 'لم تُقرأ الصورة جيدًا — جرّب صورة أوضح بإضاءة أفضل', aiRetry: 'إعادة المحاولة', aiErrTitle: 'تعذّر الاستخراج',
+    aiErrAppCheck: 'تعذّر التحقق من أمان التطبيق (App Check) — أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase', aiErrQuota: 'بلغ الذكاء الاصطناعي حدّه المؤقت — حاول بعد دقائق', aiErrModel: 'نموذج الذكاء الاصطناعي غير متاح حاليًا — حاول مجددًا', aiErrNetwork: 'انقطع الاتصال أثناء الاستخراج — تحقق من الإنترنت وحاول مجددًا', aiErrParse: 'لم تُقرأ الصورة جيدًا — جرّب صورة أوضح بإضاءة أفضل', aiRetry: 'إعادة المحاولة', aiErrTitle: 'تعذّر الاستخراج', aiErrDetails: 'تفاصيل', aiErrPermission: 'رفضت خدمة الذكاء الاصطناعي الطلب (صلاحيات) — المشكلة في إعدادات Firebase', aiErrRegion: 'خدمة الذكاء الاصطناعي غير متاحة في هذه المنطقة حاليًا',
     layerEsri: 'خريطة Esri',
     groupCover: 'صورة الغلاف', groupPrivacy: 'الخصوصية', groupPublic: 'عامة', groupPrivate: 'خاصة',
     groupPublicHint: 'أي شخص يستطيع رؤية المجموعة ومنشوراتها والانضمام مباشرة.',
@@ -152,6 +152,12 @@ export const LANGS = {
     loggingIn: 'جاري الدخول...', logoutErr: '❌ خطأ في تسجيل الخروج',
     resetSent: '✅ أرسلنا رابط إعادة تعيين كلمة المرور إلى بريدك', resetNeedEmail: '⚠️ أدخل بريدك أولاً',
     saveErr: '❌ خطأ: ', netOffline: '📵 انقطع الاتصال بالإنترنت', netOnline: '✅ عاد الاتصال بالإنترنت',
+    errPerm: '❌ تعذّر الحفظ: ليس لديك صلاحية لهذا الإجراء — سجّل الدخول ثم أعد المحاولة',
+    errAuthOff: '❌ تعذّر الحفظ: يلزم تسجيل الدخول من بوابة التجار لإتمام هذا الإجراء',
+    errNet: '❌ تعذّر الحفظ: مشكلة في الاتصال — تحقق من الإنترنت وأعد المحاولة',
+    errTooLarge: '❌ تعذّر الحفظ: الصورة كبيرة جدًا — جرّب صورة أصغر',
+    imgEditTitle: '✂️ ضبط الصورة', imgEditConfirm: 'تأكيد القص', imgEditSkip: 'بدون قص', imgEditCancel: 'إلغاء',
+    imgAspectFree: 'حر', imgZoom: 'التكبير', imgRotate: 'تدوير', imgEditHint: 'اسحب الصورة لتحريكها، وقرّب بإصبعين أو بالمنزلق',
     offlineCached: t => `📵 وضع بدون إنترنت — آخر تحديث: ${t}`, staleData: '⚠️ البيانات قديمة (أكثر من 24 ساعة)',
     uploadingImg: '⏳ جاري معالجة الصورة...', uploadOk: '✅ تم تجهيز الصورة', uploadFail: '❌ فشل معالجة الصورة',
     favAdded: '🧡 أُضيف للمفضلة', favRemoved: '🤍 أُزيل من المفضلة',
@@ -292,7 +298,7 @@ export const LANGS = {
     aiPick: 'Choose shelf photo', aiWorking: 'Reading the photo…', aiReview: 'Review extracted products', aiSaveAll: n => `Save all (${n})`,
     aiSaved: n => `✅ Saved ${n} products`, aiNoRows: 'No products extracted from this photo — try a clearer one',
     aiErrNotConfigured: 'AI extraction is not enabled yet in the console — coming soon', aiErrGeneric: 'Extraction failed — please retry',
-    aiErrAppCheck: 'App security check (App Check) failed — retry; if it persists, the Firebase setup needs attention', aiErrQuota: 'AI hit its temporary limit — try again in a few minutes', aiErrModel: 'The AI model is unavailable right now — please retry', aiErrNetwork: 'Connection dropped during extraction — check your internet and retry', aiErrParse: 'The photo could not be read well — try a clearer, well-lit photo', aiRetry: 'Retry', aiErrTitle: 'Extraction failed',
+    aiErrAppCheck: 'App security check (App Check) failed — retry; if it persists, the Firebase setup needs attention', aiErrQuota: 'AI hit its temporary limit — try again in a few minutes', aiErrModel: 'The AI model is unavailable right now — please retry', aiErrNetwork: 'Connection dropped during extraction — check your internet and retry', aiErrParse: 'The photo could not be read well — try a clearer, well-lit photo', aiRetry: 'Retry', aiErrTitle: 'Extraction failed', aiErrDetails: 'Details', aiErrPermission: 'The AI service rejected the request (permissions) — the Firebase setup needs attention', aiErrRegion: 'The AI service is not available in this region right now',
     layerEsri: 'Esri map', citySearchPh: 'Search for a city…', cityOther: 'Other city', cityNearYou: 'Nearest to you', cityNoResults: 'No results — try another name or pick “Other city”', cityChosen: c => `City: ${c}`, storeCityLbl: 'City',
     wizTitle: 'Add your store products', wizSub: 'Pick the fastest way to fill your inventory — you can reopen this later from “Import products”.',
     wizImport: 'Import POS file', wizImportSub: 'CSV or Excel from your cashier system', wizRapid: 'Rapid laser scan', wizRapidSub: 'USB/Bluetooth barcode reader',
@@ -365,6 +371,12 @@ export const LANGS = {
     loggingIn: 'Signing in...', logoutErr: '❌ Logout error',
     resetSent: '✅ We sent a password-reset link to your email', resetNeedEmail: '⚠️ Enter your email first',
     saveErr: '❌ Error: ', netOffline: '📵 Internet connection lost', netOnline: '✅ Internet connection restored',
+    errPerm: '❌ Could not save: you do not have permission for this action — sign in and try again',
+    errAuthOff: '❌ Could not save: sign in via the seller portal to complete this action',
+    errNet: '❌ Could not save: connection problem — check your internet and try again',
+    errTooLarge: '❌ Could not save: the image is too large — try a smaller one',
+    imgEditTitle: '✂️ Adjust image', imgEditConfirm: 'Apply crop', imgEditSkip: 'No crop', imgEditCancel: 'Cancel',
+    imgAspectFree: 'Free', imgZoom: 'Zoom', imgRotate: 'Rotate', imgEditHint: 'Drag to move, pinch or use the slider to zoom',
     offlineCached: t => `📵 Offline — last updated: ${t}`, staleData: '⚠️ Data is stale (>24h)',
     uploadingImg: '⏳ Processing image...', uploadOk: '✅ Image ready', uploadFail: '❌ Image processing failed',
     favAdded: '🧡 Added to favorites', favRemoved: '🤍 Removed from favorites',
@@ -442,6 +454,15 @@ export const catLabel = c => t.cats[c] || c || t.cats.general;
 export const subcatLabel = s => (s && t.subcats?.[s]) || s || '';
 export const specLabel = k => t.specs?.[k] || k;
 export const storeCatLabel = s => !s ? t.cats.general : (s.category === 'other' && s.category_custom ? s.category_custom : catLabel(s.category));
+/* Specific, localized save-failure reason — never a silent or raw-English error. */
+export function saveErrText(e) {
+  const code = String(e?.code || ''), msg = String(e?.message || e || '');
+  if (/operation-not-allowed|admin-restricted-operation/i.test(code + msg)) return t.errAuthOff;
+  if (/PERMISSION_DENIED|permission-denied/i.test(code + msg)) return t.errPerm;
+  if (/too large|payload|exceeds/i.test(code + msg)) return t.errTooLarge;
+  if (/network|offline|unavailable|failed to fetch|disconnected/i.test(code + msg)) return t.errNet;
+  return t.saveErr + (code || msg);
+}
 
 export function setLang(l) {
   curLang = l; t = LANGS[l];

@@ -1,11 +1,11 @@
 // LanGo v2 service worker — precache app shell, runtime-cache map tiles & fonts.
 // Strategy per web.dev PWA guidance: cache-first shell, stale-while-revalidate for tiles.
-const VERSION = 'lango-v2.1.1';
+const VERSION = 'lango-v2.1.2';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js',
   './js/state.js', './js/ui.js', './js/map.js', './js/stores.js', './js/compare.js',
-  './js/community.js', './js/seller.js', './js/barcode.js', './js/pos-import.js', './js/ai-extract.js', './js/cities.js',
+  './js/community.js', './js/seller.js', './js/barcode.js', './js/pos-import.js', './js/ai-extract.js', './js/cities.js', './js/image-editor.js',
   './vendor/leaflet.css', './vendor/leaflet.js', './vendor/cairo.css', './vendor/zxing.min.js', './vendor/read-excel-file.min.js',
   './vendor/firebase/firebase-app.js', './vendor/firebase/firebase-auth.js', './vendor/firebase/firebase-database.js',
   './vendor/fonts/cairo-400.ttf', './vendor/fonts/cairo-600.ttf', './vendor/fonts/cairo-700.ttf',
