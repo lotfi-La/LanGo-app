@@ -26,12 +26,17 @@
 // `.userMessage` safe to show to the seller.
 
 export const AI_CATEGORIES = ['food', 'clothing', 'beauty', 'pharmacy', 'electronics', 'appliances', 'furniture', 'home', 'cars', 'building', 'sports', 'kids', 'books', 'pets', 'services', 'general', 'other'];
-// Model chain. gemini-2.5-flash is primary: live verification (17 Dec 2026)
-// showed gemini-2.5-pro returns "[404] This model models/gemini-2.5-pro is
-// no longer available to new users" on the Gemini Developer API, so pro is
-// only a last-resort tail entry for projects where it still works.
-export const DEFAULT_AI_MODEL = 'gemini-2.5-flash';
-export const AI_MODEL_CHAIN = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-2.5-pro'];
+// Model chain (verified against Firebase AI Logic docs, 17 Dec 2026):
+// Google deprecated the general-use 2.5 models for the Gemini Developer
+// API on 2 Nov 2026 — new projects get "[404] This model
+// models/gemini-2.5-pro is no longer available to new users. Please update
+// your code to use models/gemini-3.8-flash". Since 1 Dec 2026 requests to
+// gemini-2.5-pro route to gemini-3.8-flash and gemini-2.5-flash routes to
+// gemini-3.5-flash-lite; the 2.0 models shut down entirely on 1 Jun 2026.
+// So the chain leads with the canonical current IDs and keeps the routed
+// 2.5 IDs only as later fallbacks.
+export const DEFAULT_AI_MODEL = 'gemini-3.8-flash';
+export const AI_MODEL_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
 // firebase-ai.js does not exist in SDK 10.12.2 (only the old
 // firebase-vertexai-preview.js). These gstatic versions ship firebase-ai.js
@@ -55,12 +60,29 @@ const USER_MESSAGES = {
 
 export function userMessageFor(code) { return USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE; }
 
-/** Raw, diagnosable one-liner for a failure: stage + SDK code + HTTP status + message head. */
+/** Raw, diagnosable detail for a failure: stage + SDK code + HTTP status +
+ *  the FULL message (no mid-sentence truncation — the UI detail area
+ *  scrolls). When the error carries per-model attempts, they lead. */
 export function errorDetail(err) {
   if (!err) return '';
   const status = httpStatus(err);
-  const raw = `${err.stage ? `stage=${err.stage} ` : ''}${err.code ? `[${err.code}] ` : ''}${status ? `HTTP ${status} ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
-  return raw.length > 400 ? raw.slice(0, 400) + '…' : raw;
+  const head = `${err.stage ? `stage=${err.stage} ` : ''}${err.code ? `[${err.code}] ` : ''}${status ? `HTTP ${status} ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
+  const attempts = formatAttempts(err.attempts);
+  return attempts ? `${attempts}\n${head}` : head;
+}
+
+/** Compact per-model outcome line, e.g.
+ *  "gemini-3.8-flash:404 · gemini-3.5-flash-lite:403 · gemini-2.5-flash:404" */
+export function formatAttempts(attempts) {
+  if (!Array.isArray(attempts) || !attempts.length) return '';
+  return attempts.map(a => `${a.model}:${a.outcome}`).join(' · ');
+}
+
+function attemptOutcome(err) {
+  const status = httpStatus(err);
+  if (status) return String(status);
+  const cls = classifyError(err);
+  return cls.replace(/^AI_/, '').toLowerCase();
 }
 
 function aiError(code, detail, cause) {
@@ -68,6 +90,7 @@ function aiError(code, detail, cause) {
   e.code = code;
   e.userMessage = USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE;
   e.stage = cause?.stage || e.stage;
+  if (Array.isArray(cause?.attempts)) e.attempts = cause.attempts;
   e.detail = cause !== undefined ? errorDetail(cause) : errorDetail(e);
   if (!e.detail) e.detail = `[${code}] ${e.message}`;
   if (cause !== undefined) e.cause = cause;
@@ -375,7 +398,9 @@ function makeModel(aiMod, app, modelName, schema, useLimitedUseTokens) {
     backend: new aiMod.GoogleAIBackend(),
     useLimitedUseAppCheckTokens: !!useLimitedUseTokens
   });
-  const generationConfig = { temperature: 0.1 };
+  // Gemini 3.x ignores temperature/topK/topP; send none of them so no
+  // model in the chain can reject the config.
+  const generationConfig = {};
   if (schema !== undefined) {
     generationConfig.responseMimeType = 'application/json';
     generationConfig.responseSchema = schema;
@@ -537,12 +562,15 @@ async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
  */
 export async function runModelChain(modelChain, attempt) {
   let lastErr = null;
+  const attempts = [];
   for (const modelName of modelChain) {
     try {
       const rows = await attempt(modelName);
-      return { rows, model: modelName };
+      return { rows, model: modelName, attempts };
     } catch (e) {
       if (e?.code === 'AI_PARSE') throw e;
+      attempts.push({ model: modelName, outcome: attemptOutcome(e) });
+      e.attempts = attempts.slice();
       lastErr = e;
       const cls = classifyError(e);
       if (cls === 'AI_APPCHECK') throw e; // caller retries with other token mode
@@ -565,6 +593,7 @@ async function extractLive(file, opts) {
   // whole chain once with limited-use tokens.
   const tokenModes = opts.appCheckSiteKey ? [false, true] : [false];
   let lastErr = null;
+  const allAttempts = [];
   for (const useLimitedUseTokens of tokenModes) {
     try {
       const { rows, model } = await runModelChain(modelChain, async modelName => {
@@ -578,6 +607,12 @@ async function extractLive(file, opts) {
       return { rows, source: 'ai', model };
     } catch (e) {
       lastErr = e;
+      // Keep every model's outcome across token modes for the تفاصيل line.
+      for (const a of (e.attempts || [])) {
+        allAttempts.push({ model: useLimitedUseTokens ? `${a.model} (lut)` : a.model, outcome: a.outcome });
+      }
+      e.attempts = allAttempts.slice();
+      e.detail = errorDetail(e);
       if (classifyError(e) !== 'AI_APPCHECK') throw e; // chain already reported its last model
       // App Check-class failure: fall through to the other token mode.
     }

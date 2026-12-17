@@ -824,7 +824,7 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 .ai-error{margin-top:14px;border:1px solid #e05252;background:rgba(224,82,82,.08);border-radius:14px;padding:14px;text-align:center}
 .ai-error-title{font-weight:800;color:#e05252;margin-bottom:6px}
 .ai-error-msg{font-size:14px;margin-bottom:10px}
-.ai-error-detail{font-size:11px;opacity:.75;word-break:break-word;overflow-wrap:anywhere;white-space:normal;text-align:left;margin-bottom:10px;font-family:monospace}
+.ai-error-detail{font-size:11px;opacity:.75;word-break:break-word;overflow-wrap:anywhere;white-space:pre-wrap;text-align:left;margin-bottom:10px;font-family:monospace;max-height:120px;overflow-y:auto;-webkit-overflow-scrolling:touch}
 
 /* ── Sheet full-screen state (drag up / ⤢) ── */
 .sheet{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .22s ease,visibility .32s,height .3s cubic-bezier(.32,.72,0,1),border-radius .3s ease}

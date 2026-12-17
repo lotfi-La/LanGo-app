@@ -27,6 +27,29 @@ export function loadFromCache() {
 }
 export function clearCache() { localStorage.removeItem(CACHE_KEY); }
 
+/* ── group deletion (shared, unit-testable) ──
+ * Order matters: the community rules reference groups/$gid (owner /
+ * members / privacy). Deleting the group first makes the community
+ * cleanup hit PERMISSION_DENIED against a group that no longer exists —
+ * the delete then REPORTED failure after actually succeeding (live,
+ * 17 Dec 2026). So: posts first, then the group node; and a remove that
+ * leaves no group behind counts as success. Only a surviving group node
+ * is a real failure worth reporting. */
+export async function deleteGroupNodes(D, db, gid) {
+  const { ref, remove, get } = D;
+  let communityErr = null;
+  try { await remove(ref(db, `community/${gid}`)); }
+  catch (e) { communityErr = e; }
+  try {
+    await remove(ref(db, `groups/${gid}`));
+  } catch (e) {
+    const s = await get(ref(db, `groups/${gid}`)).catch(() => null);
+    if (s && !s.exists()) return; // already gone = deleted
+    throw e;
+  }
+  if (communityErr) console.warn('[GROUP DELETE] community cleanup:', communityErr?.message || communityErr);
+}
+
 /* ═══════════════ FIREBASE ═══════════════ */
 class FirebaseData {
   constructor() { this._ready = null; this._pending = []; }
@@ -287,10 +310,7 @@ class FirebaseData {
   async deleteGroup(gid) {
     return this._withAuthRetry(async () => {
       await this.ensureAuth();
-      await Promise.all([
-        this.D.remove(this.D.ref(this.db, `groups/${gid}`)),
-        this.D.remove(this.D.ref(this.db, `community/${gid}`))
-      ]);
+      await deleteGroupNodes(this.D, this.db, gid);
     });
   }
   async updateGroup(gid, patch) { return this._withAuthRetry(async () => { await this.ensureAuth(); await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }); }
@@ -574,7 +594,7 @@ class DemoData {
     g.members = g.members || {}; g.members[target] = true; this._save();
   }
   async leaveGroup(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.members) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.members[uid || me]; this._save(); } }
-  async deleteGroup(gid) { const me = await this.ensureAuth(); if (!this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.groups?.[gid]; delete this.db.community[gid]; this._save(); }
+  async deleteGroup(gid) { const me = await this.ensureAuth(); if (!this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.community[gid]; delete this.db.groups?.[gid]; this._save(); }
   async updateGroup(gid, patch) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); Object.assign(g, patch); this._save(); }
   async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return; if (target !== me && !this._canModerate(g, me)) this._deny(); g.joinRequests = g.joinRequests || {}; g.joinRequests[target] = { alias: alias || '', ts: Date.now() }; this._save(); }
   async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.joinRequests) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.joinRequests[uid || me]; this._save(); } }
