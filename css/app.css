@@ -38,6 +38,7 @@
   --fs-xs:11px; --fs-sm:12.5px; --fs-base:15px; --fs-lg:17px; --fs-xl:21px; --fs-2xl:26px;
   --focus-ring:0 0 0 3px rgba(235,91,56,.35);
   --nav-h:78px;
+  --map-zoom-h:90px; /* zoom stack: 44 + 44 + 2 borders (round 18) */
   --font:'Cairo',Tahoma,system-ui,sans-serif;
 }
 html[data-theme="dark"]{
@@ -92,7 +93,17 @@ html.motion-off #splash .splash-mark,html.motion-off #splash .splash-title,html.
 #map{position:absolute;inset:0;z-index:0}
 html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
 .leaflet-control-attribution{font-size:9px!important;background:rgba(255,255,255,.75)!important;padding:1px 5px}
-.leaflet-bottom.leaflet-right{bottom:calc(var(--nav-h) + 112px)} /* above install banner zone */
+/* Map control column (round 18): zoom stack + layers/locate FABs form
+   ONE column on the inline-end edge so they can never overlap — zoom
+   at the base (above the install-banner zone), FABs 8px above it.
+   The Leaflet zoom control is pulled onto the same inline-end edge
+   (physical bottomright in LTR, left in RTL) with 44px targets. */
+#map .leaflet-bottom.leaflet-right{right:auto;left:auto;inset-inline-end:12px;bottom:calc(var(--nav-h) + 112px)}
+#map .leaflet-control-zoom{margin:0;height:var(--map-zoom-h);box-sizing:border-box;display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-1);overflow:hidden}
+#map .leaflet-control-zoom a{width:44px;height:44px;box-sizing:border-box;line-height:42px;font-size:22px;background:var(--surface);color:var(--text);border:none}
+#map .leaflet-control-zoom a:first-child{border-bottom:1px solid var(--border)}
+#map .leaflet-control-zoom a:hover,#map .leaflet-control-zoom a:focus{background:var(--surface-2)}
+#map .leaflet-control-zoom a.leaflet-disabled{opacity:.4;background:var(--surface)}
 .leaflet-bottom.leaflet-left{bottom:calc(var(--nav-h) + 26px)}
 
 /* Side panel (desktop) / list sheet (mobile) */
@@ -213,7 +224,7 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 .loc-banner-btn.ghost{background:transparent;color:inherit;border:1.5px solid currentColor}
 
 /* Map controls + pins */
-.map-controls{position:absolute;z-index:440;bottom:calc(var(--nav-h) + 112px);inset-inline-end:12px;display:flex;flex-direction:column;gap:8px}
+.map-controls{position:absolute;z-index:440;bottom:calc(var(--nav-h) + 112px + var(--map-zoom-h) + 8px);inset-inline-end:12px;display:flex;flex-direction:column;gap:8px}
 /* Map-only chrome never overlays list content (round 17): on the
    Stores tab (mobile, where the panel covers the map) and whenever a
    sheet is open, the FABs / layers pop / zoom+scale / attribution /
@@ -234,7 +245,7 @@ body.sheet-open .attr-pill,
 body.sheet-open #map .leaflet-control-container{display:none!important}
 .fab{width:46px;height:46px;border-radius:50%;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-1);color:var(--text);display:flex;align-items:center;justify-content:center}
 .fab:active{transform:scale(.93)}
-.layers-pop{position:absolute;z-index:445;bottom:calc(var(--nav-h) + 88px);inset-inline-end:66px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-2);padding:6px;display:flex;flex-direction:column;gap:2px}
+.layers-pop{position:absolute;z-index:445;bottom:calc(var(--nav-h) + 112px + var(--map-zoom-h) + 8px);inset-inline-end:66px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-2);padding:6px;display:flex;flex-direction:column;gap:2px}
 .layer-opt{background:none;border:none;border-radius:9px;padding:8px 14px;font-size:13px;font-weight:700;color:var(--text);text-align:start}
 .layer-opt.active{background:var(--primary-soft);color:var(--primary-d)}
 .map-pin{display:flex;flex-direction:column;align-items:center;cursor:pointer;user-select:none}
@@ -1125,6 +1136,11 @@ html.motion-off #attention-box,html.motion-off .install-banner{transition:none}
 /* Round 10 (B2): nav-active control lift + improvement cosmetics */
 #map.nav-active .leaflet-bottom.leaflet-left{bottom:calc(var(--nav-h) + 118px)}
 #map.nav-active .attr-pill{bottom:calc(var(--nav-h) + 118px)}
+/* Round 18: during navigation the HUD rises to ~nav+114 — lift the
+   whole control column 8px so zoom-out keeps a clear gap above it. */
+#map.nav-active .leaflet-bottom.leaflet-right{bottom:calc(var(--nav-h) + 120px)}
+#customer:has(#map.nav-active) .map-controls{bottom:calc(var(--nav-h) + 120px + var(--map-zoom-h) + 8px)}
+#customer:has(#map.nav-active) .layers-pop{bottom:calc(var(--nav-h) + 120px + var(--map-zoom-h) + 8px)}
 .store-card.is-closed{opacity:.65}
 .price-drop-chip{margin-inline-start:5px}
 #recent-searches{flex-wrap:wrap}
