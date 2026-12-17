@@ -4,13 +4,14 @@
 import { $, $$ } from './utils.js';
 import { emit } from './state.js';
 import { icon as iconSvg, ICON_NAMES } from './icons.js';
+import { sheetIn, sheetOut, tabIn, motionEnabled } from './motion.js';
 
 const openStack = [];
 export function openSheet(id) {
   const el = $(id); if (!el) return;
   el.classList.remove('full'); el.style.height = ''; // always start at half height
   el.hidden = false;
-  requestAnimationFrame(() => el.classList.add('open'));
+  requestAnimationFrame(() => { el.classList.add('open'); sheetIn(el); });
   if (!openStack.includes(id)) openStack.push(id);
   const bd = $('sheet-backdrop');
   bd.hidden = false; requestAnimationFrame(() => bd.classList.add('show'));
@@ -19,6 +20,7 @@ export function openSheet(id) {
 }
 export function closeSheet(id) {
   const el = $(id); if (!el) return;
+  sheetOut(el);
   el.classList.remove('open');
   const i = openStack.indexOf(id); if (i >= 0) openStack.splice(i, 1);
   setTimeout(() => { if (!el.classList.contains('open')) el.hidden = true; }, 360);
@@ -102,8 +104,14 @@ export function showScreen(id) {
   nav.hidden = !['customer', 'community', 'group-posts'].includes(id);
   emit('screen', id);
 }
+const TAB_ORDER = ['map', 'stores', 'community', 'account'];
+let lastTab = 'map';
 export function setTab(tab) {
   $$('.pill-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const dir = (TAB_ORDER.indexOf(tab) >= TAB_ORDER.indexOf(lastTab) ? 1 : -1) * (document.documentElement.dir === 'rtl' ? -1 : 1);
+  lastTab = tab;
+  const screen = document.querySelector('.screen.active');
+  if (screen) tabIn(screen, dir);
 }
 
 /* switch helper: whole row toggles */
@@ -143,13 +151,14 @@ export function emptyState(icon, title, sub = '', btnHtml = '') {
   return `<div class="empty"><div class="big">${big}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${cta}</div>`;
 }
 
-/* animated counter (store count etc.) — rAF count-up, respects reduced motion */
+/* animated counter (store count etc.) — rAF count-up; round 12: runs
+   unless the in-app «الحركات» toggle is off (not the media query). */
 export function animateCount(el, to, format) {
   if (!el) return;
   const from = el._countVal ?? 0;
   el._countVal = to;
   const fmt = format || (n => String(Math.round(n)));
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || from === to) { el.textContent = fmt(to); return; }
+  if (!motionEnabled() || from === to) { el.textContent = fmt(to); return; }
   const t0 = performance.now(), dur = 600;
   const step = now => {
     const k = Math.min(1, (now - t0) / dur);

@@ -233,7 +233,46 @@ export const LANGS = {
  offerAlert: (s, n) =>`${n} عرض جديد عند ${s}`, offersForYou: 'عروض لمحلاتك المفضلة',
  navRerouting: 'جارٍ إعادة التوجيه…', navHeading: 'الاتجاه',
  // account
- myProfile: 'حسابي', anonNote: 'تشارك باسم مستعار — لا حاجة لحساب'
+ myProfile: 'حسابي', anonNote: 'تشارك باسم مستعار — لا حاجة لحساب',
+ // aria labels + misc (round 12)
+ editStore: 'تعديل المحل', deleteStore: 'حذف المحل', editProduct: 'تعديل المنتج', deleteProduct: 'حذف المنتج',
+ deleteReport: 'حذف البلاغ', deleteRequest: 'حذف الطلب', deleteComment: 'حذف التعليق',
+ close: 'إغلاق', favorite: 'المفضلة', decrease: 'إنقاص', increase: 'زيادة', remove: 'إزالة',
+ showPassword: 'إظهار كلمة المرور', hidePassword: 'إخفاء كلمة المرور',
+ mapLoading: 'جارٍ تحميل الخريطة…', aiQuotaWait: s =>`الحد ممتلئ مؤقتًا — إعادة تلقائية بعد ${s} ثانية`,
+ aiErrQuotaFull: 'امتلأ حدّ الذكاء الاصطناعي اليومي. حاول لاحقًا.',
+ // round 12: location pin, marker, navigation, motion, voice
+ locateMe: 'موقعي', locOffTitle: 'الموقع غير مفعّل',
+ locOffHint: 'بدون موقعك تُعرض المسافات تقريبية (≈). اختر ما يناسبك:',
+ locRetry: 'إعادة المحاولة', locManualCity: 'اختيار مدينتي يدويًا', locContinue: 'المتابعة بدون موقع',
+ compassCalibrate: 'اتجاه البوصلة غير مستقر — حرّك الهاتف على شكل 8 للمعايرة',
+ navWrongWay: 'أنت تبتعد عن الوجهة — جارٍ تعديل المسار',
+ motionLbl: 'الحركات', voiceSearch: 'بحث صوتي', voiceListening: 'جارٍ الاستماع… تكلّم الآن',
+ voiceErr: 'تعذّر التعرف على الصوت — حاول مجددًا',
+ // price freshness + verified merchant
+ updatedAgo: h =>`حُدّث ${h}`, stalePrice: 'قديم', stalePriceTip: 'لم يُحدّث هذا السعر منذ أكثر من أسبوعين — قد يكون تغيّر',
+ freshestAgo: h =>`أحدث سعر ${h}`, priceCorrect: 'السعر صحيح', priceConfirmed: 'شكرًا! تأكيدك يساعد الآخرين',
+ priceAlreadyConfirmed: 'أكّدت هذا السعر اليوم', verifiedMerchant: 'تاجر موثّق',
+ verifiedTip: 'أكّد زبائن كثيرون أن أسعار هذا المحل صحيحة',
+ confirmationsCount: n =>`${n} تأكيد سعر`,
+ // split basket
+ splitTitle: 'تقسيم السلة على محلات', splitBest: 'الأفضل مقسّمًا', singleBest: 'الأفضل في محل واحد',
+ splitItems: 'المنتجات', splitTravel: 'التنقل التقديري', splitTotal: 'المجموع', splitSave: v =>`توفّر ${v}`,
+ splitNote: 'التنقل محسوب من المسافة × تكلفة الكيلومتر في الإعدادات (تقدير).',
+ // store QR
+ storeQr: 'رمز QR لمحلي', storeQrHint: 'اطبعه والصقه في محلك — يمسحه الزبون ليرى أسعارك',
+ scanToSeePrices: 'امسح لترى الأسعار', printCard: 'طباعة البطاقة',
+ // merchant nudges
+ nudgeStale: n =>`حدّث أسعارك — ${n} منتج لم يُحدّث منذ أسبوع`, nudgeGo: 'عرض المنتجات القديمة',
+ // report / correct loop
+ reportPrice: 'الإبلاغ عن سعر خاطئ', reportPriceHint: 'أخبرنا بالسعر الصحيح إن عرفته (اختياري)',
+ correctPriceLbl: 'السعر الصحيح (د.ج)', reportSend: 'إرسال البلاغ', reportSent: 'أُرسل البلاغ — شكرًا لمساعدتك',
+ underReview: 'قيد المراجعة', underReviewTip: 'أبلغ زبائن عن هذا السعر — التاجر يراجعه',
+ reportsTitle: 'بلاغات الأسعار', reportFromBuyer: 'زبون أبلغ عن سعر خاطئ',
+ acceptCorrection: 'قبول التصحيح', dismissReport: 'رفض البلاغ', correctionApplied: 'طُبّق التصحيح وحُدّث السعر',
+ reportDismissed: 'رُفض البلاغ', noReports: 'لا بلاغات أسعار الآن', buyerSuggests: v =>`السعر المقترح: ${v}`,
+ // admin
+ revokeVerified: 'إلغاء التوثيق', restoreVerified: 'إعادة التوثيق', verifiedRevoked: 'أُلغي توثيق التاجر'
  },
  en: {
  dir: 'ltr', lang: 'en',
@@ -449,7 +488,59 @@ export const LANGS = {
  catalogBtn: 'PDF catalog', catalogTitle: 'Product catalog',
  offerAlert: (s, n) =>`${n} new offers at ${s}`, offersForYou: 'Offers at your favorite stores',
  navRerouting: 'Rerouting…', navHeading: 'Heading',
- myProfile: 'My account', anonNote: 'You post under a nickname — no account needed'
+ myProfile: 'My account', anonNote: 'You post under a nickname — no account needed',
+ // groups (round 12: EN parity)
+ groupCover: 'Cover photo', groupPrivacy: 'Privacy', groupPublic: 'Public', groupPrivate: 'Private',
+ groupPublicHint: 'Anyone can see the group and its posts and join directly.',
+ groupPrivateHint: 'Hidden from Explore; posts are members-only and joining needs owner approval.',
+ groupRules: 'Group rules', optional: 'optional', noCategory: 'No category',
+ editGroup: 'Edit group', saveGroup: 'Save changes', groupUpdated: 'Group updated',
+ requestJoin: 'Request to join', requestPending: 'Your request is pending — tap to cancel',
+ requestSent: 'Join request sent', requestCancelled: 'Join request cancelled',
+ joinRequests: n =>`Join requests (${n})`, approve: 'Approve', reject: 'Reject',
+ approved: 'Member approved', rejected: 'Request rejected',
+ privateLocked: 'This is a private group — posts are visible to members only.',
+ groupRulesTitle: 'Group rules', shareGroup: 'Share group link', linkCopied: 'Link copied',
+ templates: 'Ready templates — tap to start from one', tplDeals: 'Deal hunters', tplCity: 'People of my city', tplFood: 'Food lovers',
+ // aria labels + misc (round 12)
+ editStore: 'Edit store', deleteStore: 'Delete store', editProduct: 'Edit product', deleteProduct: 'Delete product',
+ deleteReport: 'Delete report', deleteRequest: 'Delete request', deleteComment: 'Delete comment',
+ close: 'Close', favorite: 'Favorite', decrease: 'Decrease', increase: 'Increase', remove: 'Remove',
+ showPassword: 'Show password', hidePassword: 'Hide password',
+ mapLoading: 'Loading map…', aiQuotaWait: s =>`AI limit is full for now — auto-retry in ${s}s`,
+ aiErrQuotaFull: 'The AI daily limit is full. Try again later.',
+ // round 12: location pin, marker, navigation, motion, voice
+ locateMe: 'My location', locOffTitle: 'Location is off',
+ locOffHint: 'Without your location, distances are approximate (≈). Choose what suits you:',
+ locRetry: 'Try again', locManualCity: 'Choose my city manually', locContinue: 'Continue without location',
+ compassCalibrate: 'Compass heading is unstable — move your phone in a figure-8 to calibrate',
+ navWrongWay: 'You are moving away from the destination — adjusting the route',
+ motionLbl: 'Animations', voiceSearch: 'Voice search', voiceListening: 'Listening… speak now',
+ voiceErr: 'Voice recognition failed — try again',
+ // price freshness + verified merchant
+ updatedAgo: h =>`Updated ${h}`, stalePrice: 'Old', stalePriceTip: 'This price has not been updated for over two weeks — it may have changed',
+ freshestAgo: h =>`Freshest price ${h}`, priceCorrect: 'Price is correct', priceConfirmed: 'Thanks! Your confirmation helps others',
+ priceAlreadyConfirmed: 'You confirmed this price today', verifiedMerchant: 'Verified merchant',
+ verifiedTip: 'Many customers confirmed this store\'s prices are correct',
+ confirmationsCount: n =>`${n} price confirmations`,
+ // split basket
+ splitTitle: 'Split basket across stores', splitBest: 'Best split', singleBest: 'Best in one store',
+ splitItems: 'Items', splitTravel: 'Estimated travel', splitTotal: 'Total', splitSave: v =>`You save ${v}`,
+ splitNote: 'Travel = distance × per-km cost in Settings (estimate).',
+ // store QR
+ storeQr: 'My store QR code', storeQrHint: 'Print it and stick it in your store — customers scan it to see your prices',
+ scanToSeePrices: 'Scan to see prices', printCard: 'Print card',
+ // merchant nudges
+ nudgeStale: n =>`Update your prices — ${n} products not updated for a week`, nudgeGo: 'Show stale products',
+ // report / correct loop
+ reportPrice: 'Report a wrong price', reportPriceHint: 'Tell us the correct price if you know it (optional)',
+ correctPriceLbl: 'Correct price (DZD)', reportSend: 'Send report', reportSent: 'Report sent — thanks for helping',
+ underReview: 'Under review', underReviewTip: 'Customers reported this price — the merchant is reviewing it',
+ reportsTitle: 'Price reports', reportFromBuyer: 'A customer reported a wrong price',
+ acceptCorrection: 'Accept correction', dismissReport: 'Dismiss report', correctionApplied: 'Correction applied and price updated',
+ reportDismissed: 'Report dismissed', noReports: 'No price reports right now', buyerSuggests: v =>`Suggested price: ${v}`,
+ // admin
+ revokeVerified: 'Revoke verification', restoreVerified: 'Restore verification', verifiedRevoked: 'Merchant verification revoked'
  }
 };
 

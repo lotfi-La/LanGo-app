@@ -126,8 +126,14 @@ class FirebaseData {
       await push(ref(this.db, `price_history/${storeId}/${pid}`), { price: eff, ts: Date.now() });
     }
     if (data.barcode && data.barcode.length > 4) {
+      // Merchant photo replaces the index image; a save without a photo
+      // keeps the best URL already known (round 12).
+      let idxImg = data.image_url || null;
+      if (!idxImg) {
+        try { const prev = await this.D.get(this.D.ref(this.db, `barcode_index/${data.barcode}`)); idxImg = prev.val()?.image_url || null; } catch { /* keep null */ }
+      }
       await set(ref(this.db, `barcode_index/${data.barcode}`),
-        { name: data.name, image_url: data.image_url || null, brand: null, updated_at: Date.now() });
+        { name: data.name, image_url: idxImg, brand: data.brand || null, updated_at: Date.now() });
     }
     const all = await this._syncProductNames(storeId);
     return { pid, all };
@@ -279,6 +285,29 @@ class FirebaseData {
     return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
   async deleteReport(id) { await this.D.remove(this.D.ref(this.db, `reports/${id}`)); }
+  /* ── price confirmations + report loop (round 12) ── */
+  async confirmPrice(storeId, pid) {
+    const uid = await this.ensureAuth();
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const path = `price_confirmations/${storeId}/${pid}/${uid}_${day}`;
+    const s = await this.D.get(this.D.ref(this.db, path));
+    if (s.exists()) return false; // once per device per product per day
+    await this.D.set(this.D.ref(this.db, path), Date.now());
+    return true;
+  }
+  async getConfirmations(storeId) {
+    try {
+      const s = await this.D.get(this.D.ref(this.db, storeId ? `price_confirmations/${storeId}` : 'price_confirmations'));
+      return s.exists() ? s.val() : {};
+    } catch { return {}; }
+  }
+  async getStoreReports(storeId) {
+    const all = await this.getReports();
+    return all.filter(r => r.storeId === storeId);
+  }
+  async resolveReport(id, status) {
+    await this.D.update(this.D.ref(this.db, `reports/${id}`), { status, resolved_at: Date.now() });
+  }
   async incrementViews(storeId, pid) {
     const { ref, get, set } = this.D;
     try {
@@ -369,7 +398,7 @@ class FirebaseData {
 }
 
 /* ═══════════════ DEMO (local seed, no production writes) ═══════════════ */
-const DEMO_KEY = 'lango_demo_v3';
+const DEMO_KEY = 'lango_demo_v4';
 function demoSeed() {
   const now = Date.now(), day = 86400000;
   const stores = {
@@ -454,7 +483,14 @@ function demoSeed() {
   const requests = {
     q1: { product: 'حليب خالٍ من اللاكتوز', city: 'تيارت', note: 'أبحث عنه منذ أسبوع', alias: 'زبون_1024', ts: now - 2 * day }
   };
-  return { stores, products, history, ratings, community, groups, requests, reports: {}, views: { s1: { p1: 42, p4: 87 } },
+  return { stores, products, history, ratings, community, groups, requests,
+           reports: {
+             rp1: { storeId: 's1', productId: 'p3', productName: 'سكر 1كغ', storeName: 'سوبرماركت النور', price: 95, correctPrice: 110, uid: 'u_r1', alias: 'زبون_9', status: 'open', ts: now - 2 * day },
+             rp2: { storeId: 's1', productId: 'p3', productName: 'سكر 1كغ', storeName: 'سوبرماركت النور', price: 95, correctPrice: 110, uid: 'u_r2', alias: 'زبون_31', status: 'open', ts: now - day },
+             rp3: { storeId: 's1', productId: 'p3', productName: 'سكر 1كغ', storeName: 'سوبرماركت النور', price: 95, correctPrice: null, uid: 'u_r3', alias: 'زبون_77', status: 'open', ts: now - 5 * 3600000 }
+           },
+           price_confirmations: { s1: { p1: { 'u_a_20261215': now - 2 * day, 'u_b_20261215': now - 2 * day, 'u_c_20261216': now - day, 'u_d_20261216': now - day }, p4: { 'u_a_20261216': now - day, 'u_e_20261216': now - day, 'u_f_20261216': now - day, 'u_g_20261217': now }, p2: { 'u_h_20261217': now, 'u_i_20261217': now } } },
+           views: { s1: { p1: 42, p4: 87 } },
            admins: { 'demo-uid': true },
            barcode_index: { '6194002800011': { name: 'حليب كانديا 1ل', image_url: null, brand: 'Candia', updated_at: now } } };
 }
@@ -494,7 +530,7 @@ class DemoData {
       this.db.history[storeId][pid] = [...(this.db.history[storeId][pid] || []), { price: eff, ts: Date.now() }];
     }
     if (data.barcode && data.barcode.length > 4)
-      this.db.barcode_index[data.barcode] = { name: data.name, image_url: data.image_url || null, brand: null, updated_at: Date.now() };
+      this.db.barcode_index[data.barcode] = { name: data.name, image_url: data.image_url || this.db.barcode_index[data.barcode]?.image_url || null, brand: data.brand || null, updated_at: Date.now() };
     if (this.db.stores[storeId])
       this.db.stores[storeId].product_names = Object.values(this.db.products[storeId]).map(p => p.name).filter(Boolean);
     this._save(); this._emitStores();
@@ -575,6 +611,28 @@ class DemoData {
   async reportPrice(data) { const id = 'r' + Date.now().toString(36); this.db.reports[id] = data; this._save(); return id; }
   async getReports() { return Object.entries(this.db.reports).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts); }
   async deleteReport(id) { delete this.db.reports[id]; this._save(); }
+  /* ── price confirmations + report loop (round 12) ── */
+  async confirmPrice(storeId, pid) {
+    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const key = `demo-uid_${day}`;
+    this.db.price_confirmations = this.db.price_confirmations || {};
+    const byStore = this.db.price_confirmations[storeId] = this.db.price_confirmations[storeId] || {};
+    const byProd = byStore[pid] = byStore[pid] || {};
+    if (byProd[key]) return false;
+    byProd[key] = Date.now();
+    this._save();
+    return true;
+  }
+  async getConfirmations(storeId) {
+    const all = this.db.price_confirmations || {};
+    return storeId ? (all[storeId] || {}) : structuredClone(all);
+  }
+  async getStoreReports(storeId) {
+    return (await this.getReports()).filter(r => r.storeId === storeId);
+  }
+  async resolveReport(id, status) {
+    if (this.db.reports[id]) { this.db.reports[id].status = status; this.db.reports[id].resolved_at = Date.now(); this._save(); }
+  }
   async incrementViews(sid, pid) { this.db.views[sid] = this.db.views[sid] || {}; this.db.views[sid][pid] = (this.db.views[sid][pid] || 0) + 1; this._save(); }
   async getViews(sid) { return { ...(this.db.views[sid] || {}) }; }
   /* ── user-created groups (flagship design) ── */

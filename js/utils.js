@@ -1,5 +1,6 @@
 // LanGo v2 — utilities
 import { icon } from './icons.js';
+import { toastIn } from './motion.js';
 export const $ = id => document.getElementById(id);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -63,7 +64,7 @@ export function postsText(n, lang = 'ar') {
 let toastTimer;
 export function toast(msg, dur = 2800) {
   const el = $('toast'); if (!el) return;
-  el.textContent = msg; el.classList.add('show');
+  el.textContent = msg; el.classList.add('show'); toastIn(el);
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), dur);
 }
 // Toast with a single action button (e.g. «تراجع» undo). Icon + message + action.

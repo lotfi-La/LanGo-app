@@ -574,29 +574,66 @@ export async function decodeImageFile(fileOrUrl) {
 
 /* ═══════════ LOOKUP ═══════════ */
 
-const CATEGORY_RULES = [
-  ['cars', ['automotive', 'vehicle', 'car-part', 'tire', 'motorcycle']],
-  ['appliances', ['appliance', 'refrigerator', 'washing-machine', 'air-conditioner', 'oven', 'freezer']],
-  ['furniture', ['furniture', 'sofa', 'wardrobe', 'mattress']],
-  ['building', ['construction', 'cement', 'paint', 'plumbing', 'building-material']],
-  ['sports', ['sport', 'fitness', 'bicycle', 'cycling']],
-  ['kids', ['toy', 'baby', 'kids', 'children']],
-  ['books', ['book', 'stationery', 'office-suppl']],
-  ['pets', ['pet', 'animal']],
-  ['pharmacy', ['pharmac', 'medicine', 'medicament', 'dietary-supplement', 'vitamin', 'first-aid', 'medical-supplies', 'drug']],
-  ['beauty', ['beauty', 'personal-care', 'hair-care', 'skin-care', 'cosmetic', 'shampoo', 'soap', 'hygiene', 'fragrance', 'makeup', 'make-up', 'perfume', 'deodorant', 'toothpaste']],
-  ['electronics', ['electronic', 'cell-phone', 'smartphone', 'computer', 'audio', 'television', 'batter']],
-  ['clothing', ['cloth', 'apparel', 'fashion', 'shoe', 'textile', 'garment', 'footwear']],
-  ['home', ['household', 'cleaning', 'kitchen', 'detergent', 'laundry', 'home-care', 'dishwash', 'paper-product']],
-  ['food', ['food', 'beverage', 'snack', 'dairy', 'meat', 'breakfast', 'dessert', 'spread', 'meal', 'drink', 'juice', 'coffee', 'tea', 'cereal', 'pasta', 'rice', 'oil', 'sauce', 'cheese', 'milk', 'yogurt', 'bread', 'biscuit', 'chocolate', 'candy', 'confection', 'frozen', 'canned', 'fruit', 'vegetable', 'grocer', 'plant-based']],
+/* Category mapping (round 12 — chips were auto-filed as pet food):
+   matching is TOKEN-based, never substring. OFF tags like
+   'en:appetizers' contain the substring 'pet', which the old
+   includes() test read as pet food. Tags are split on ':'/'-'/'_'
+   boundaries and matched as whole tokens or whole hyphen-phrases.
+   Food/snack tokens are checked BEFORE pets; pets fires only on
+   explicit pet-food tokens. */
+const tokenize = s => String(s || '').toLowerCase().split(/[^a-z0-9\u0600-\u06FF]+/).filter(Boolean);
+const CATEGORY_TOKEN_RULES = [
+  ['pets', ['pet-food', 'dog-food', 'cat-food', 'pet-treats', 'aliments-pour-animaux', 'animal-food', 'nourriture-pour-animaux']],
+  ['food', ['chips', 'crisps', 'salty-snacks', 'snacks', 'snack', 'appetizers', 'food', 'beverages', 'beverage', 'dairy', 'meat', 'breakfasts', 'desserts', 'spreads', 'meals', 'drinks', 'juices', 'coffees', 'teas', 'cereals', 'pastas', 'rices', 'oils', 'sauces', 'cheeses', 'milks', 'yogurts', 'breads', 'biscuits', 'chocolates', 'candies', 'confectioneries', 'frozen-foods', 'canned-foods', 'fruits', 'vegetables', 'groceries', 'plant-based-foods', 'sodas', 'waters']],
+  ['cars', ['automotive', 'vehicles', 'car-parts', 'tires', 'motorcycles']],
+  ['appliances', ['appliances', 'refrigerators', 'washing-machines', 'air-conditioners', 'ovens', 'freezers']],
+  ['furniture', ['furniture', 'sofas', 'wardrobes', 'mattresses']],
+  ['building', ['construction', 'cement', 'paints', 'plumbing', 'building-materials']],
+  ['sports', ['sports', 'fitness', 'bicycles', 'cycling']],
+  ['kids', ['toys', 'baby', 'kids', 'children']],
+  ['books', ['books', 'stationery', 'office-supplies']],
+  ['pharmacy', ['pharmacy', 'medicines', 'medicaments', 'dietary-supplements', 'vitamins', 'first-aid', 'medical-supplies', 'drugs']],
+  ['beauty', ['beauty', 'personal-care', 'hair-care', 'skin-care', 'cosmetics', 'shampoos', 'soaps', 'hygiene', 'fragrances', 'makeup', 'make-up', 'perfumes', 'deodorants', 'toothpastes']],
+  ['electronics', ['electronics', 'cell-phones', 'smartphones', 'computers', 'audio', 'televisions', 'batteries']],
+  ['clothing', ['clothing', 'apparel', 'fashion', 'shoes', 'textiles', 'garments', 'footwear']],
+  ['home', ['household', 'cleaning', 'kitchen', 'detergents', 'laundry', 'home-care', 'dishwashing', 'paper-products']],
+];
+/* Keyword fallback (ar/fr/en) when tags are absent or ambiguous.
+   Whole-token match on the product name/brand text. */
+const KEYWORD_RULES = [
+  ['pets', ['قطط', 'كلاب', 'حيوانات', 'chat', 'chien', 'pet', 'pets', 'croquettes']],
+  ['food', ['شيبس', 'رقائق', 'شوكولاتة', 'عصير', 'حليب', 'قهوة', 'سكر', 'سميد', 'بسكويت', 'شاي', 'زيت', 'أرز', 'معكرونة', 'جبن', 'زبادي', 'chips', 'crisps', 'chocolat', 'lait', 'jus', 'cafe', 'café', 'sucre', 'semoule', 'biscuit', 'biscuits', 'huile', 'riz', 'fromage', 'yaourt', 'snack', 'snacks', 'nougat', 'caramel']],
+  ['beauty', ['شامبو', 'صابون', 'shampooing', 'savon', 'shampoo', 'soap']],
+  ['home', ['منظف', 'غسيل', 'détergent', 'detergent', 'lessive']],
 ];
 
-/** Map OFF/OPF categories_tags or a free-text category to a LanGo category id. */
-export function guessCategory(tagsOrText, fallback = 'general') {
-  const hay = (Array.isArray(tagsOrText) ? tagsOrText.join(' ') : String(tagsOrText || '')).toLowerCase();
-  if (!hay) return fallback;
-  for (const [cat, keys] of CATEGORY_RULES) {
-    if (keys.some(k => hay.includes(k))) return cat;
+/** Map OFF/OPF categories_tags or free text to a LanGo category id. */
+export function guessCategory(tagsOrText, fallback = 'general', nameText = '') {
+  const tags = Array.isArray(tagsOrText) ? tagsOrText : [tagsOrText].filter(Boolean);
+  const phrases = new Set();
+  const tokens = new Set();
+  for (const tag of tags) {
+    const clean = String(tag).toLowerCase().replace(/^[a-z]{2}:/, '');
+    phrases.add(clean);
+    for (const tok of tokenize(clean)) tokens.add(tok);
+  }
+  const hit = rules => {
+    for (const [cat, keys] of rules) {
+      if (keys.some(k => phrases.has(k) || (k.includes('-') ? phrases.has(k) : tokens.has(k)))) return cat;
+    }
+    return null;
+  };
+  const fromTags = hit(CATEGORY_TOKEN_RULES);
+  if (fromTags) return fromTags;
+  // 'bars' trap: cereal bars are food, soap bars are beauty — decide by
+  // surrounding tokens; with no context, food wins for OFF products.
+  if (tokens.has('bars') || phrases.has('bars')) {
+    if (tokens.has('soap') || tokens.has('soaps')) return 'beauty';
+    return 'food';
+  }
+  const nameTokens = new Set(tokenize(`${nameText} ${Array.isArray(tagsOrText) ? '' : tagsOrText || ''}`));
+  for (const [cat, keys] of KEYWORD_RULES) {
+    if (keys.some(k => nameTokens.has(k))) return cat;
   }
   return fallback;
 }
@@ -614,17 +651,51 @@ async function fetchJSON(url, timeoutMs = 6000) {
 
 const firstBrand = s => String(s || '').split(',')[0].trim();
 
+/* Best available product image (round 12 — «صور رديئة»): prefer the
+   full-size front image, then display, then the plain front URL.
+   Never downscale to .400. like the old code did. */
+export function pickBestImage(p) {
+  const sel = p?.selected_images?.front || {};
+  const langs = ['ar', 'fr', 'en'];
+  for (const size of ['full', 'display']) {
+    const bucket = sel[size] || {};
+    for (const l of langs) if (bucket[l]) return bucket[l];
+    const any = Object.values(bucket)[0];
+    if (any) return any;
+  }
+  if (p?.image_front_url) return p.image_front_url.replace(/\.(400|200|small|thumb)\./g, '.full.');
+  if (p?.image_url) return p.image_url.replace(/\.(400|200|small|thumb)\./g, '.full.');
+  const small = sel.small || {};
+  for (const l of langs) if (small[l]) return small[l];
+  return p?.image_front_small_url || '';
+}
+/* UPCitemdb images: prefer the largest (no small/thumb tokens; the
+   biggest numeric size token wins). */
+export function pickLargestImage(images) {
+  const list = (images || []).filter(u => typeof u === 'string' && u);
+  if (!list.length) return '';
+  const score = u => {
+    let s = 0;
+    if (/small|thumb|_s\.|_t\./i.test(u)) s -= 100;
+    const m = u.match(/(\d{3,4})x(\d{3,4})/) || u.match(/[_-](\d{3,4})\./);
+    if (m) s += Number(m[1]);
+    return s;
+  };
+  return [...list].sort((a, b) => score(b) - score(a))[0];
+}
+
 async function fromOpenFacts(base, code, sourceId) {
-  const fields = 'product_name,product_name_ar,product_name_fr,brands,image_front_url,categories_tags';
+  const fields = 'product_name,product_name_ar,product_name_fr,brands,image_front_url,image_url,image_front_small_url,selected_images,categories_tags';
   const data = await fetchJSON(`${base}/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`);
   const p = data?.status === 1 ? data.product : null;
   if (!p) return null;
+  const name = (p.product_name_ar || p.product_name_fr || p.product_name || '').trim();
   return {
     source: sourceId,
-    name: (p.product_name_ar || p.product_name_fr || p.product_name || '').trim(),
+    name,
     brand: firstBrand(p.brands),
-    image_url: (p.image_front_url || '').replace(/\.(200|small|thumb)\./g, '.400.'),
-    categoryGuess: guessCategory(p.categories_tags, sourceId === 'openfoodfacts' ? 'food' : 'general'),
+    image_url: pickBestImage(p),
+    categoryGuess: guessCategory(p.categories_tags, sourceId === 'openfoodfacts' ? 'food' : 'general', `${name} ${p.brands || ''}`),
   };
 }
 
@@ -636,8 +707,8 @@ async function fromUPCitemdb(code) {
     source: 'upcitemdb',
     name: (item.title || '').trim(),
     brand: (item.brand || '').trim(),
-    image_url: item.images?.[0] || '',
-    categoryGuess: guessCategory(item.category, 'general'),
+    image_url: pickLargestImage(item.images),
+    categoryGuess: guessCategory(item.category, 'general', `${item.title || ''} ${item.brand || ''}`),
   };
 }
 

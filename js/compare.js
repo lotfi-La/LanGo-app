@@ -147,6 +147,67 @@ function computeBasket() {
   rows.sort((a, b) => a.missing - b.missing || a.sum - b.sum);
   return rows;
 }
+/* Split basket (round 12): assign every item to its cheapest store,
+   capped at 3 stores (extra stores' items reassign to the cheapest
+   chosen store carrying them). Travel per store = round-trip distance
+   × per-km cost (Settings) — shown transparently. Compared against
+   the best single-store total (items + its travel). */
+export function computeSplitBasket() {
+  if (!S.basket.length) return null;
+  const priceAt = {}; // itemName -> {sid: unit}
+  for (const [sid, prods] of Object.entries(S.productsCache)) {
+    const store = S.stores[sid]; if (!store || store.suspended) continue;
+    for (const item of S.basket) {
+      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && !p.hide_price);
+      if (match) { (priceAt[item.name] = priceAt[item.name] || {})[sid] = effPrice(match); }
+    }
+  }
+  const items = S.basket.filter(i => priceAt[i.name]);
+  if (!items.length) return null;
+  // Greedy store set: start with each item's cheapest store; if >3,
+  // keep the 3 stores covering the most items (cheapest tie-break).
+  const cheapestSid = name => Object.entries(priceAt[name]).sort((a, b) => a[1] - b[1])[0][0];
+  let chosen = [...new Set(items.map(i => cheapestSid(i.name)))];
+  if (chosen.length > 3) {
+    const cover = sid => items.filter(i => cheapestSid(i.name) === sid).length;
+    chosen = chosen.sort((a, b) => cover(b) - cover(a)).slice(0, 3);
+  }
+  const groups = new Map();
+  let itemsTotal = 0, missing = S.basket.length - items.length;
+  for (const item of items) {
+    const options = Object.entries(priceAt[item.name]).filter(([sid]) => chosen.includes(sid)).sort((a, b) => a[1] - b[1]);
+    if (!options.length) { missing++; continue; }
+    const [sid, unit] = options[0];
+    if (!groups.has(sid)) groups.set(sid, { sid, store: S.stores[sid], lines: [], sum: 0, dist: distTo(S.stores[sid]) });
+    const g = groups.get(sid);
+    g.lines.push({ name: item.name, qty: item.qty, unit, price: unit * item.qty });
+    g.sum += unit * item.qty;
+    itemsTotal += unit * item.qty;
+  }
+  let travelTotal = 0;
+  for (const g of groups.values()) { g.travel = travelCost(g.dist) || 0; travelTotal += g.travel; }
+  return { groups: [...groups.values()], itemsTotal, travelTotal, total: itemsTotal + travelTotal, missing };
+}
+function splitBasketHTML(rows) {
+  const split = computeSplitBasket();
+  if (!split || split.groups.length < 2) return '';
+  const single = rows.find(r => r.missing === 0) || rows[0];
+  const singleTotal = single ? single.sum + (travelCost(single.dist) || 0) : null;
+  const splitWins = singleTotal == null || split.total < singleTotal;
+  const save = singleTotal != null && splitWins ? singleTotal - split.total : 0;
+  return `<div class="split-card ${splitWins ? 'best' : ''}">
+    <div class="basket-total-head"><span>${icon('split')}</span><span class="nm">${esc(t.splitTitle)} ${splitWins ? `<span class="badge b-open">${icon('trophy')} ${esc(t.splitBest)}</span>` : ''}</span><span class="basket-sum">${fmt(split.total)}</span></div>
+    ${split.groups.map(g => `<div class="basket-lines"><b>${esc(g.store.name)}</b><br>${g.lines.map(l => `${bdi(l.name)} ${num(`×${l.qty}`)} — ${bdi(fmt(l.price))}`).join('<br>')}<br>${icon('route')} ${esc(t.splitTravel)}: ${bdi(fmt(g.travel))}${g.dist != null ? ` (${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(g.dist, curLang)}`)})` : ''}</div>`).join('')}
+    <div class="split-totals">
+      <span>${esc(t.splitItems)}: <b>${fmt(split.itemsTotal)}</b></span>
+      <span>${esc(t.splitTravel)}: <b>${fmt(split.travelTotal)}</b></span>
+      <span>${esc(t.splitTotal)}: <b>${fmt(split.total)}</b></span>
+      ${singleTotal != null ? `<span>${esc(t.singleBest)}: <b>${fmt(singleTotal)}</b></span>` : ''}
+      ${save > 0 ? `<span class="split-save">${esc(t.splitSave(fmt(save)))}</span>` : ''}
+    </div>
+    <div class="sheet-sub">${esc(t.splitNote)}</div>
+  </div>`;
+}
 export function renderBasket() {
   dedupeBasket();
   const badge = $('basket-badge');
@@ -156,12 +217,12 @@ export function renderBasket() {
     <div class="basket-item">
       <span class="nm">${esc(i.name)}</span>
       <span class="qty-ctrl" role="group" aria-label="${esc(t.qtyLbl)}">
-        <button class="qty-btn" data-qty="${ix}:-1" aria-label="إنقاص" title="إنقاص">${icon('minus')}</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="زيادة" title="زيادة">${icon('plus')}</button>
+        <button class="qty-btn" data-qty="${ix}:-1" aria-label="${esc(t.decrease)}" title="${esc(t.decrease)}">${icon('minus')}</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="${esc(t.increase)}" title="${esc(t.increase)}">${icon('plus')}</button>
       </span>
       <button class="fav-remove" data-basket-rm="${ix}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
     </div>`).join('') : `<div class="sheet-sub">${t.basketEmpty}</div>`;
   const rows = computeBasket();
-  $('basket-results').innerHTML = !S.basket.length ? '' : rows.length ? rows.map((r, i) => `
+  $('basket-results').innerHTML = !S.basket.length ? '' : rows.length ? splitBasketHTML(rows) + rows.map((r, i) => `
     <div class="basket-total-card ${i === 0 && r.missing === 0 ? 'best' : ''}">
       <div class="basket-total-head">
         <span>${icon('store')}</span>

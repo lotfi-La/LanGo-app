@@ -37,17 +37,19 @@
 // `.userMessage` safe to show to the seller.
 
 export const AI_CATEGORIES = ['food', 'clothing', 'beauty', 'pharmacy', 'electronics', 'appliances', 'furniture', 'home', 'cars', 'building', 'sports', 'kids', 'books', 'pets', 'services', 'general', 'other'];
-// Model chain (verified against Firebase AI Logic docs, 17 Dec 2026):
-// Google deprecated the general-use 2.5 models for the Gemini Developer
-// API on 2 Nov 2026 — new projects get "[404] This model
-// models/gemini-2.5-pro is no longer available to new users. Please update
-// your code to use models/gemini-3.8-flash". Since 1 Dec 2026 requests to
-// gemini-2.5-pro route to gemini-3.8-flash and gemini-2.5-flash routes to
-// gemini-3.5-flash-lite; the 2.0 models shut down entirely on 1 Jun 2026.
-// So the chain leads with the canonical current IDs and keeps the routed
-// 2.5 IDs only as later fallbacks.
-export const DEFAULT_AI_MODEL = 'gemini-3.8-flash';
-export const AI_MODEL_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+// Model chain (round 12 — free-tier capacity strategy, Dec 2026 limits):
+// gemini-3.5-flash-lite 500/day → gemini-3.1-flash-lite 500/day →
+// gemma-4-31b-it 14,400/day (open-weights Gemma 4 on the Gemini API,
+// multimodal; verified ID via Gemma docs) → gemini-3.8-flash 20/day
+// (best quality: escalation when lite/Gemma rows come back empty or
+// nameless, not just on errors) → gemini-2.5-flash-lite tail.
+// ≈15,400 free extractions/day before any billing. Google deprecated
+// the general-use 2.5 models for new projects (2 Nov 2026), so only
+// the routed 2.5-flash-lite remains as a tail fallback.
+export const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
+export const ESCALATION_MODEL = 'gemini-3.8-flash';
+export const AI_MODEL_CHAIN = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'];
+export const MODEL_DAILY_LIMITS = { 'gemini-3.5-flash-lite': 500, 'gemini-3.1-flash-lite': 500, 'gemma-4-31b-it': 14400, 'gemini-3.8-flash': 20, 'gemini-2.5-flash-lite': 500 };
 
 // firebase-ai.js does not exist in SDK 10.12.2 (only the old
 // firebase-vertexai-preview.js). These gstatic versions ship firebase-ai.js
@@ -67,18 +69,37 @@ export const AI_JPEG_QUALITY = 0.8;
 export const IMG_URL_TIMEOUT_MS = 8000;
 
 const USER_MESSAGES = {
-  AI_NOT_CONFIGURED: 'الذكاء الاصطناعي غير مفعّل بعد. فعّله من إعدادات Firebase ثم حاول مجددًا.',
-  AI_APPCHECK: 'تعذّر التحقق من أمان التطبيق (App Check). أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase.',
-  AI_PERMISSION: 'رفضت خدمة الذكاء الاصطناعي الطلب (صلاحيات). المشكلة في إعدادات Firebase.',
-  AI_REGION: 'خدمة الذكاء الاصطناعي غير متاحة في هذه المنطقة حاليًا.',
-  AI_QUOTA: 'بلغ الذكاء الاصطناعي حدّه المؤقت. حاول بعد دقائق.',
-  AI_MODEL: 'نموذج الذكاء الاصطناعي غير متاح حاليًا. حاول مجددًا.',
-  AI_NETWORK: 'انقطع الاتصال أثناء الاستخراج. تحقق من الإنترنت وحاول مجددًا.',
-  AI_UNAVAILABLE: 'الذكاء الاصطناعي غير متاح حاليًا. حاول مرة أخرى بعد قليل.',
-  AI_PARSE: 'تعذّرت قراءة المنتجات من الصورة. جرّب صورة أوضح بإضاءة أفضل.'
+  ar: {
+    AI_NOT_CONFIGURED: 'الذكاء الاصطناعي غير مفعّل بعد. فعّله من إعدادات Firebase ثم حاول مجددًا.',
+    AI_APPCHECK: 'تعذّر التحقق من أمان التطبيق (App Check). أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase.',
+    AI_PERMISSION: 'رفضت خدمة الذكاء الاصطناعي الطلب (صلاحيات). المشكلة في إعدادات Firebase.',
+    AI_REGION: 'خدمة الذكاء الاصطناعي غير متاحة في هذه المنطقة حاليًا.',
+    AI_QUOTA: 'بلغ الذكاء الاصطناعي حدّه المؤقت. حاول بعد دقائق.',
+    AI_MODEL: 'نموذج الذكاء الاصطناعي غير متاح حاليًا. حاول مجددًا.',
+    AI_NETWORK: 'انقطع الاتصال أثناء الاستخراج. تحقق من الإنترنت وحاول مجددًا.',
+    AI_UNAVAILABLE: 'الذكاء الاصطناعي غير متاح حاليًا. حاول مرة أخرى بعد قليل.',
+    AI_PARSE: 'تعذّرت قراءة المنتجات من الصورة. جرّب صورة أوضح بإضاءة أفضل.'
+  },
+  en: {
+    AI_NOT_CONFIGURED: 'AI is not enabled yet. Enable it in Firebase settings, then try again.',
+    AI_APPCHECK: 'App security check (App Check) failed. Try again; if it repeats, the issue is in Firebase settings.',
+    AI_PERMISSION: 'The AI service rejected the request (permissions). The issue is in Firebase settings.',
+    AI_REGION: 'The AI service is not available in this region right now.',
+    AI_QUOTA: 'The AI hit its temporary limit. Try again in a few minutes.',
+    AI_MODEL: 'The AI model is unavailable right now. Try again.',
+    AI_NETWORK: 'The connection dropped during extraction. Check your internet and try again.',
+    AI_UNAVAILABLE: 'AI is unavailable right now. Try again shortly.',
+    AI_PARSE: 'Could not read products from the photo. Try a clearer, well-lit photo.'
+  }
 };
+// Language for user-facing messages; set from opts.lang in extractFromImage
+// (module stays import-free). Seller UI maps codes to i18n strings anyway.
+let msgLang = 'ar';
 
-export function userMessageFor(code) { return USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE; }
+export function userMessageFor(code, lang = msgLang) {
+  const table = USER_MESSAGES[lang === 'en' ? 'en' : 'ar'];
+  return table[code] || table.AI_UNAVAILABLE;
+}
 
 /** Raw, diagnosable detail for a failure: stage + SDK code + HTTP status +
  *  the FULL message (no mid-sentence truncation — the UI detail area
@@ -127,6 +148,9 @@ export async function withTimeout(promise, ms) {
 }
 
 function attemptOutcome(err) {
+  // Quota gets its own token (gemini-3.8-flash:quota) — a bare 429 in
+  // تفاصيل reads like a generic HTTP failure.
+  if (classifyError(err) === 'AI_QUOTA') return 'quota';
   const status = httpStatus(err);
   if (status) return String(status);
   // Timeouts get their own outcome token (e.g. gemini-3.8-flash:timeout)
@@ -139,7 +163,7 @@ function attemptOutcome(err) {
 function aiError(code, detail, cause) {
   const e = new Error(detail || code);
   e.code = code;
-  e.userMessage = USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE;
+  e.userMessage = userMessageFor(code);
   e.stage = cause?.stage || e.stage;
   if (Array.isArray(cause?.attempts)) e.attempts = cause.attempts;
   e.detail = cause !== undefined ? errorDetail(cause) : errorDetail(e);
@@ -704,55 +728,155 @@ async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
   return rows;
 }
 
+/* ── Quota pacing + daily counters (round 12) ──
+   Free-tier limits reset at midnight Pacific (≈08:00 Algeria). Counts
+   live in localStorage per model per Pacific day so exhausted models
+   are skipped proactively instead of burning a doomed request. */
+export function pacificDayKey(now = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  } catch { return now.toISOString().slice(0, 10); }
+}
+const memQuotaStore = new Map();
+function quotaStore() {
+  try {
+    const ls = globalThis.localStorage;
+    if (ls) return { get: k => ls.getItem(k), set: (k, v) => ls.setItem(k, v) };
+  } catch { /* private mode / node tests */ }
+  return { get: k => memQuotaStore.get(k) ?? null, set: (k, v) => memQuotaStore.set(k, v) };
+}
+export function quotaCount(model, store = quotaStore()) {
+  const n = Number(store.get(`lango_ai_quota_${model}_${pacificDayKey()}`));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+export function bumpQuota(model, store = quotaStore()) {
+  const key = `lango_ai_quota_${model}_${pacificDayKey()}`;
+  const n = quotaCount(model, store) + 1;
+  try { store.set(key, String(n)); } catch { /* best effort */ }
+  return n;
+}
+export function quotaExhausted(model, store = quotaStore()) {
+  const limit = MODEL_DAILY_LIMITS[model];
+  return limit != null && quotaCount(model, store) >= limit;
+}
+/** Seconds to wait from a 429 body: "retryDelay": "37s" or "retry in 37.5s". */
+export function parseRetryDelay(err) {
+  const msg = `${err?.message || err || ''}`;
+  const m = msg.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i) || msg.match(/retry in ([\d.]+)\s*s/i) || msg.match(/retryDelay[:\s]+([\d.]+)/i);
+  if (!m) return null;
+  const s = Math.ceil(Number(m[1]));
+  return Number.isFinite(s) && s > 0 ? Math.min(120, Math.max(5, s)) : null;
+}
+/* Client pacing: ≥3s between extraction starts per device so rapid
+   retries don't burst the per-minute limit. */
+let lastExtractStart = 0;
+export async function paceGate(paceMs = 3000, nowFn = Date.now) {
+  const wait = lastExtractStart + paceMs - nowFn();
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
+  lastExtractStart = nowFn();
+}
+const rowsUsable = rows => Array.isArray(rows) && rows.some(r => String(r?.name || '').trim());
+
 /**
  * Walk the model chain: attempt(modelName) resolves to rows or throws.
  * Falls through to the next model on ANY model-availability failure
- * (404 / model-unavailable fetch-errors), on transient 500/503s, and —
- * round 10 — on timeouts and network failures: one model timing out on
- * a slow connection must not end everything, the next (lighter) model
- * may well complete. App Check failures abort the chain immediately
- * (the caller retries the whole chain with the other token mode).
+ * (404 / model-unavailable fetch-errors), on transient 500/503s, on
+ * timeouts/network failures, and (round 12) on 429 quota — each model
+ * has its own free-tier quota. Models at their local daily cap are
+ * skipped proactively (outcome 'quota-skip'). A lite/Gemma result with
+ * zero usable rows escalates to gemini-3.8-flash (quality) before
+ * giving up. App Check failures abort the chain immediately (the
+ * caller retries the whole chain with the other token mode).
  *
- * Automatic retry (round 10): if the chain exhausts and at least one
- * model failed with a timeout/network error, the FIRST such model is
- * retried exactly once (a fresh request often succeeds after a
- * transient stall; retrying every model would multiply the worst-case
- * wait). The retry appears in attempts as "<model> (retry)".
- * opts: { retry = true, onStage } — onStage('retrying') fires before
- * the retry. When every model fails, the LAST error is reported.
+ * Retries: (a) if the chain exhausts with a timeout/network failure,
+ * the FIRST such model is retried once; (b) if EVERY model failed on
+ * quota (or was quota-skipped), wait the parsed retryDelay (default
+ * 60s) with 1s countdown ticks via opts.onQuotaWait(remainingSec),
+ * cancelable via opts.isCancelled(), then retry the chain once.
+ * opts: { retry, quotaRetry, quotaWaitMs (test override), onStage,
+ *         onQuotaWait, isCancelled, skipExhausted, quotaStore }.
+ * When every model fails, the LAST error is reported.
  */
 export async function runModelChain(modelChain, attempt, opts = {}) {
-  let lastErr = null;
   const attempts = [];
-  let retryModel = null;
-  for (const modelName of modelChain) {
-    try {
-      const rows = await attempt(modelName);
-      return { rows, model: modelName, attempts };
-    } catch (e) {
-      if (e?.code === 'AI_PARSE') throw e;
-      attempts.push({ model: modelName, outcome: attemptOutcome(e) });
-      e.attempts = attempts.slice();
-      lastErr = e;
-      const cls = classifyError(e);
-      if (cls === 'AI_APPCHECK') throw e; // caller retries with other token mode
-      if (cls === 'AI_NETWORK' && retryModel === null) retryModel = modelName;
-      if (cls === 'AI_MODEL' || httpStatus(e) === 404 || isTransientServerError(e) || cls === 'AI_NETWORK') continue; // next model
-      throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
+  const store = opts.quotaStore || quotaStore();
+  const chainPass = async () => {
+    let lastErr = null, retryModel = null, quotaSeen = 0, quotaDelay = null, tried = 0;
+    for (const modelName of modelChain) {
+      if (opts.skipExhausted !== false && quotaExhausted(modelName, store)) {
+        attempts.push({ model: modelName, outcome: 'quota-skip' });
+        quotaSeen++;
+        continue;
+      }
+      tried++;
+      bumpQuota(modelName, store);
+      try {
+        const rows = await attempt(modelName);
+        if (!rowsUsable(rows) && modelName !== ESCALATION_MODEL && modelChain.includes(ESCALATION_MODEL)
+          && modelChain.indexOf(ESCALATION_MODEL) > modelChain.indexOf(modelName)) {
+          // Quality escalation: lite/Gemma read nothing usable — the
+          // 20/day flagship gets its shot before we give up.
+          attempts.push({ model: modelName, outcome: 'empty' });
+          continue;
+        }
+        return { rows, model: modelName, attempts };
+      } catch (e) {
+        if (e?.code === 'AI_PARSE') throw e;
+        attempts.push({ model: modelName, outcome: attemptOutcome(e) });
+        e.attempts = attempts.slice();
+        lastErr = e;
+        const cls = classifyError(e);
+        if (cls === 'AI_APPCHECK') throw e; // caller retries with other token mode
+        if (cls === 'AI_QUOTA') {
+          quotaSeen++;
+          const d = parseRetryDelay(e);
+          if (d != null) quotaDelay = Math.max(quotaDelay || 0, d);
+          continue; // next model has its own quota
+        }
+        if (cls === 'AI_NETWORK' && retryModel === null) retryModel = modelName;
+        if (cls === 'AI_MODEL' || httpStatus(e) === 404 || isTransientServerError(e) || cls === 'AI_NETWORK') continue; // next model
+        throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
+      }
+    }
+    return { lastErr, retryModel, quotaSeen, quotaDelay, tried };
+  };
+  let pass = await chainPass();
+  if (pass.rows) return pass;
+  // All-quota: countdown, then one full-chain retry.
+  const allQuota = pass.quotaSeen > 0 && pass.quotaSeen >= modelChain.length;
+  if (allQuota && opts.quotaRetry !== false) {
+    const waitSec = opts.quotaWaitMs != null ? Math.max(0, Math.round(opts.quotaWaitMs / 1000)) : (pass.quotaDelay || 60);
+    try { opts.onStage?.('quota-wait'); } catch { /* UI must never break extraction */ }
+    for (let s = waitSec; s > 0; s--) {
+      if (opts.isCancelled?.()) break;
+      try { opts.onQuotaWait?.(s); } catch { /* ignore */ }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    if (!opts.isCancelled?.()) {
+      try { opts.onStage?.('retrying'); } catch { /* ignore */ }
+      pass = await chainPass();
+      if (pass.rows) return { ...pass, retried: true };
     }
   }
-  if (retryModel !== null && opts.retry !== false) {
+  if (pass.retryModel !== null && opts.retry !== false) {
     try { opts.onStage?.('retrying'); } catch { /* progress UI must never break extraction */ }
     try {
-      const rows = await attempt(retryModel);
-      return { rows, model: retryModel, attempts, retried: true };
+      const rows = await attempt(pass.retryModel);
+      return { rows, model: pass.retryModel, attempts, retried: true };
     } catch (e) {
       if (e?.code === 'AI_PARSE') throw e;
-      attempts.push({ model: `${retryModel} (retry)`, outcome: attemptOutcome(e) });
+      attempts.push({ model: `${pass.retryModel} (retry)`, outcome: attemptOutcome(e) });
       e.attempts = attempts.slice();
-      lastErr = e;
+      pass.lastErr = e;
       if (classifyError(e) === 'AI_APPCHECK') throw e;
     }
+  }
+  const lastErr = pass.lastErr;
+  if (!lastErr) {
+    // Every model was quota-skipped without a single request.
+    const e = aiError('AI_QUOTA', 'All AI models reached their local daily free-tier cap.');
+    e.attempts = attempts.slice();
+    throw e;
   }
   throw aiError(classifyError(lastErr), lastErr?.message || 'Firebase AI Logic request failed.', lastErr);
 }
@@ -767,6 +891,7 @@ async function extractLive(file, opts) {
   }
   if (!opts.inlineData) fireStage(opts, 'preparing');
   const inline = opts.inlineData || await fileToInlineData(file);
+  await paceGate(opts.paceMs ?? 3000);
   fireStage(opts, 'reading');
   const primary = opts.model || DEFAULT_AI_MODEL;
   const modelChain = [primary, ...AI_MODEL_CHAIN].filter((m, i, a) => a.indexOf(m) === i);
@@ -785,7 +910,7 @@ async function extractLive(file, opts) {
           console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
           throw e;
         }
-      }, { onStage: opts.onStage });
+      }, { onStage: opts.onStage, onQuotaWait: opts.onQuotaWait, isCancelled: opts.isCancelled });
       return { rows, source: 'ai', model };
     } catch (e) {
       lastErr = e;
@@ -818,8 +943,12 @@ export async function extractFromImage(file, opts = {}) {
     model: opts.model || undefined,
     sdkVersion: opts.sdkVersion || undefined,
     inlineData: opts.inlineData || undefined,
-    onStage: typeof opts.onStage === 'function' ? opts.onStage : undefined
+    onStage: typeof opts.onStage === 'function' ? opts.onStage : undefined,
+    onQuotaWait: typeof opts.onQuotaWait === 'function' ? opts.onQuotaWait : undefined,
+    isCancelled: typeof opts.isCancelled === 'function' ? opts.isCancelled : undefined,
+    paceMs: opts.paceMs
   };
+  msgLang = o.lang;
   if (o.demo) {
     fireStage(o, 'preparing');
     const pending = extractMock(file);

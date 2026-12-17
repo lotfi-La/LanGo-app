@@ -1,7 +1,8 @@
 // LanGo v2 — store discovery: filters, list, offers, drawer, product detail
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites } from './state.js';
-import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId } from './utils.js';
-import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang } from './i18n.js';
+import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId, getAlias } from './utils.js';
+import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang, saveErrText } from './i18n.js';
+import { staggerIn, heartPop } from './motion.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
 import { icon } from './icons.js';
 import { Data, saveProdToCache, loadFromCache } from './data.js';
@@ -170,9 +171,9 @@ function renderChips() {
   if (f.inStockOnly) chips.push({ k: 'inStockOnly', label: t.inStock });
   if (f.delivery) chips.push({ k: 'delivery', label: t.deliversBadge });
   if (f.cod) chips.push({ k: 'cod', label: t.codBadge });
-  if (f.radius > 0) chips.push({ k: 'radius', label: `≤ ${f.radius} كم` });
+  if (f.radius > 0) chips.push({ k: 'radius', label: `≤ ${f.radius} ${curLang === 'ar' ? 'كم' : 'km'}` });
   if (f.minPrice > 0 || f.maxPrice > 0) chips.push({ k: 'price', label: `${f.minPrice || 0}–${f.maxPrice || '∞'} ${t.currency}` });
-  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${c.k}" aria-label="إزالة" title="إزالة">${icon('x')}</button></span>`).join('');
+  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${c.k}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">${icon('x')}</button></span>`).join('');
   $('active-chips').innerHTML = html;
   $('header-chips').innerHTML = html;
 }
@@ -189,6 +190,62 @@ function removeChip(k) {
 function statusBadge(s) {
   if (s.status_mode === '24h') return `<span class="badge b-24h">${t.h24}</span>`;
   return storeIsOpen(s) ? `<span class="badge b-open">${t.open}</span>` : `<span class="badge b-closed">${t.closed}</span>`;
+}
+/* ── Price freshness + verified merchant (round 12) ── */
+export const STALE_MS = 14 * 24 * 3600 * 1000;
+export function priceAgeMs(p) {
+  const ts = p?.updated_at || p?.created_at;
+  return ts ? Date.now() - ts : null;
+}
+export function freshnessHTML(p) {
+  const age = priceAgeMs(p);
+  if (age == null) return '';
+  const stale = age > STALE_MS;
+  return `<span class="fresh-tag ${stale ? 'stale' : ''}" ${stale ? `title="${esc(t.stalePriceTip)}"` : ''}>${icon('clock')} ${esc(t.updatedAgo(timeSince(p.updated_at || p.created_at, curLang)))}${stale ? ` · ${esc(t.stalePrice)}` : ''}</span>`;
+}
+export function confirmStats(storeId) {
+  const byProd = S.confirmations[storeId] || {};
+  let total = 0, products = 0;
+  for (const confs of Object.values(byProd)) {
+    const n = Object.keys(confs || {}).length;
+    if (n) { total += n; products++; }
+  }
+  return { total, products };
+}
+export function storeVerified(storeId) {
+  const s = S.stores[storeId];
+  if (!s || s.verified_revoked) return false;
+  const st = confirmStats(storeId);
+  return st.total >= 10 && st.products >= 3;
+}
+export function verifiedBadgeHTML(storeId) {
+  return storeVerified(storeId)
+    ? `<span class="badge b-verified" title="${esc(t.verifiedTip)}">${icon('badge-check')} ${esc(t.verifiedMerchant)}</span>` : '';
+}
+export function underReviewHTML(storeId, pid) {
+  const n = S.openReports[storeId]?.[pid] || 0;
+  return n >= 3 ? `<span class="badge b-review" title="${esc(t.underReviewTip)}">${icon('flag')} ${esc(t.underReview)}</span>` : '';
+}
+export function freshestAgeHTML(storeId) {
+  const prods = Object.values(S.productsCache[storeId] || {});
+  const stamps = prods.map(p => p.updated_at || p.created_at).filter(Boolean);
+  if (!stamps.length) return '';
+  return `<span class="badge b-fresh">${icon('clock')} ${esc(t.freshestAgo(timeSince(Math.max(...stamps), curLang)))}</span>`;
+}
+/* Load confirmations + open-report counts (badges everywhere). */
+export async function loadTrustData() {
+  try {
+    S.confirmations = await Data.getConfirmations();
+    const reports = await Data.getReports().catch(() => []);
+    S.openReports = {};
+    for (const r of reports) {
+      if ((r.status || 'open') !== 'open') continue;
+      S.openReports[r.storeId] = S.openReports[r.storeId] || {};
+      S.openReports[r.storeId][r.productId] = (S.openReports[r.storeId][r.productId] || 0) + 1;
+    }
+  } catch { /* badges simply stay off */ }
+  renderStoreList();
+  emit('trust:changed');
 }
 /* Cheapest-match badge (search only): the store whose matched product
    is cheapest gets «الأرخص». Compares effective prices of matched,
@@ -230,7 +287,7 @@ export function storeCardHTML(id) {
   return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''} ${isOpenForGrouping(s) ? '' : 'is-closed'}" data-store="${id}" role="listitem">
     <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : icon('store')}</span>
     <span class="store-info">
-      <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${vipBadgesHTML(s)}${statusBadge(s)}</span>
+      <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${verifiedBadgeHTML(id)}${vipBadgesHTML(s)}${statusBadge(s)}</span>
       <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span>
       ${matchLine}
       <span class="store-badges">
@@ -238,6 +295,7 @@ export function storeCardHTML(id) {
         ${offers ? `<span class="badge b-offers">${icon('tag')} ${bdi(`${offers} ${t.offersLbl}`)}</span>` : ''}
         ${s.has_delivery ? `<span class="badge b-del">${icon('truck')} ${t.deliversBadge}</span>` : ''}
         ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
+        ${freshestAgeHTML(id)}
       </span>
     </span>
     <span class="store-side">
@@ -276,10 +334,12 @@ export function renderStoreList() {
         open.map(storeCardHTML).join('') +
         `<div class="sec-title">${icon('x-circle')} ${esc(closedLbl)} <span class="num" dir="ltr">(${closed.length})</span></div>` +
         closed.map(storeCardHTML).join('');
+      staggerIn(list.querySelectorAll('.store-card'));
       return;
     }
   }
   list.innerHTML = ids.map(storeCardHTML).join('');
+  staggerIn(list.querySelectorAll('.store-card'));
 }
 export function renderCatRow() {
   const grid = $('f-cat-grid'); if (!grid) return;
@@ -410,9 +470,9 @@ function renderDrawerHeader(s) {
     <div class="drawer-head">
       <span class="drawer-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : icon('store')}</span>
       <div style="flex:1;min-width:0">
-        <div class="drawer-name">${esc(s.name)} ${vipBadgesHTML(s)} ${statusBadge(s)}</div>
+        <div class="drawer-name">${esc(s.name)} ${verifiedBadgeHTML(S.drawerStoreId)} ${vipBadgesHTML(s)} ${statusBadge(s)}</div>
         <div class="drawer-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</div>
-        ${d != null ? `<div class="drawer-meta">${icon('compass')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
+        ${d != null ? `<div class="drawer-meta">${icon('route')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
         ${s.phone ? `<div class="drawer-meta">${icon('phone')} <a href="tel:${esc(s.phone)}" dir="ltr" class="num">${esc(s.phone)}</a></div>` : ''}
         ${hours}
         <span class="store-badges">
@@ -420,14 +480,14 @@ function renderDrawerHeader(s) {
           ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
         </span>
       </div>
-      <button class="btn-fav" id="d-fav-btn" aria-label="المفضلة" title="المفضلة">${icon(fav ? 'heart-filled' : 'heart')}</button>
-      <button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق">${icon('x')}</button>
+      <button class="btn-fav" id="d-fav-btn" aria-label="${esc(t.favorite)}" title="${esc(t.favorite)}">${icon(fav ? 'heart-filled' : 'heart')}</button>
+      <button class="sheet-x" data-close aria-label="${esc(t.close)}" title="${esc(t.close)}">${icon('x')}</button>
     </div>
     <div class="contact-row">
       ${s.whatsapp ? `<button class="btn-wa" id="d-wa">${icon('message-circle')} ${t.whatsapp}</button>` : ''}
       ${s.phone ? `<button class="btn-call" id="d-call">${icon('phone')} ${t.callBtn}</button>` : ''}
-      ${s.location?.lat ? `<button class="btn-nav" id="d-nav">${icon('compass')} ${t.navigate}</button>` : ''}
-      <button class="btn-share" id="d-share" aria-label="مشاركة" title="مشاركة">${icon('share')}</button>
+      ${s.location?.lat ? `<button class="btn-nav" id="d-nav">${icon('route')} ${t.navigate}</button>` : ''}
+      <button class="btn-share" id="d-share" aria-label="${esc(t.share)}" title="${esc(t.share)}">${icon('share')}</button>
     </div>
     <div class="rating-line" id="d-rating-line">
       <span class="stars-row" id="d-stars"></span>
@@ -462,6 +522,7 @@ export function toggleFavorite(storeId) {
   if (btn && S.drawerStoreId === storeId) {
     btn.innerHTML = icon(adding ? 'heart-filled' : 'heart');
     btn.classList.remove('popping'); void btn.offsetWidth; btn.classList.add('popping');
+    heartPop(btn);
   }
   toast(adding ? t.favAdded : t.favRemoved, 2000);
   renderFavorites();
@@ -471,6 +532,7 @@ export function toggleFavorite(storeId) {
    lazily per drawer (cached for the session) and patched into the cards,
    so list rendering never waits on the network. */
 const dropCache = new Map(); // `${sid}/${pid}` -> pct (0 = no drop)
+let reportCtx = null; // product being reported (round 12 report loop)
 function priceDropPct(p, hist) {
   if (!p || p.hide_price || !hist?.length) return 0;
   const eff = effPrice(p);
@@ -517,10 +579,10 @@ function prodCardHTML(p) {
       <span class="prod-name">${esc(p.name)}</span>
       <span class="prod-cat">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.specs?.year ? ' · ' + esc(p.specs.year) : ''}${p.specs?.brand ? ' · ' + esc(p.specs.brand) : ''}</span><br>
       ${p.hide_price ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
-        : `<span class="prod-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}`}
-      <span class="prod-trust"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}${dropChipHTML(dropPct)}</span>
+        : `<span class="prod-price ${priceAgeMs(p) > STALE_MS ? 'stale' : ''}">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}`}
+      <span class="prod-trust"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${freshnessHTML(p)}${underReviewHTML(S.drawerStoreId, p.id)}${dropChipHTML(dropPct)}</span>
     </span>
-    ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}" aria-label="واتساب" title="واتساب">${icon('message-circle')}</span>` : ''}
+    ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}" aria-label="${esc(t.whatsapp)}" title="${esc(t.whatsapp)}">${icon('message-circle')}</span>` : ''}
   </button>`;
 }
 /* «ابحث في كل المحلات»: hand the drawer query to the global search, close
@@ -588,9 +650,9 @@ function basketControlHTML(name) {
   const q = basketQty(name);
   if (!q) return `<button class="btn-soft2" id="pd-basket">${icon('basket')} ${t.addToBasket}</button>`;
   return `<span class="pd-stepper" role="group" aria-label="${esc(t.qtyLbl)}">
-    <button class="qty-btn" data-pd-qty="-1" aria-label="إنقاص" title="إنقاص">${icon('minus')}</button>
+    <button class="qty-btn" data-pd-qty="-1" aria-label="${esc(t.decrease)}" title="${esc(t.decrease)}">${icon('minus')}</button>
     <span class="pd-stepper-n">${icon('basket')} ${q}</span>
-    <button class="qty-btn" data-pd-qty="1" aria-label="زيادة" title="زيادة">${icon('plus')}</button>
+    <button class="qty-btn" data-pd-qty="1" aria-label="${esc(t.increase)}" title="${esc(t.increase)}">${icon('plus')}</button>
   </span>`;
 }
 export async function openProdDetail(storeId, prodId) {
@@ -606,7 +668,7 @@ export async function openProdDetail(storeId, prodId) {
   const inB = isInBasket(p.name);
   const watching = isWatching(storeId, prodId);
   $('prod-sheet-body').innerHTML = `
-    <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق">${icon('x')}</button></div>
+    <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="${esc(t.close)}" title="${esc(t.close)}">${icon('x')}</button></div>
     <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.style.display='none';this.nextElementSibling.hidden=false"><div class="pd-img-ph" hidden>${catIcon(p.category)}</div>`
           : `<div class="pd-img-ph">${catIcon(p.category)}</div>`}</div>
     <div class="pd-name">${esc(p.name)}</div>
@@ -618,7 +680,7 @@ export async function openProdDetail(storeId, prodId) {
       <span id="pd-drop-chip">${dropChipHTML(dropCache.get(`${storeId}/${prodId}`) || 0)}</span>
       <span class="badge ${p.in_stock ? 'b-open' : 'b-closed'}">${p.in_stock ? t.inStock : t.outStock}</span>
     </div>
-    <div class="prod-trust" style="margin-top:7px"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}</div>
+    <div class="prod-trust" style="margin-top:7px"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${freshnessHTML(p)}${underReviewHTML(storeId, prodId)}</div>
     ${p.description ? `<div class="pd-desc">${esc(p.description)}</div>` : ''}
     <div id="pd-history"></div>
     <button class="pd-store" id="pd-store-btn">
@@ -633,12 +695,15 @@ export async function openProdDetail(storeId, prodId) {
     <div class="contact-row">
       ${store?.whatsapp ? `<button class="btn-wa" id="pd-wa">${icon('message-circle')} ${t.whatsapp}</button>` : ''}
       ${store?.phone ? `<button class="btn-call" id="pd-call">${icon('phone')} ${t.callBtn}</button>` : ''}
-      ${store?.location?.lat ? `<button class="btn-nav" id="pd-nav">${icon('compass')} ${t.navigate}</button>` : ''}
+      ${store?.location?.lat ? `<button class="btn-nav" id="pd-nav">${icon('route')} ${t.navigate}</button>` : ''}
     </div>
     <div class="pd-actions">
       <span id="pd-basket-wrap">${basketControlHTML(p.name)}</span>
       <button class="btn-soft2 ${watching ? 'on' : ''}" id="pd-watch">${icon('bell')} ${watching ? t.watching : t.watchPrice}</button>
       <button class="btn-soft2" id="pd-share">${icon('share')} ${t.share}</button>
+    </div>
+    <div class="pd-actions">
+      <button class="btn-soft2" id="pd-confirm">${icon('badge-check')} ${t.priceCorrect}</button>
     </div>
     <div id="pd-also"></div>
     <button class="report-link" id="pd-report">${icon('flag')} ${t.reportPrice}</button>`;
@@ -656,9 +721,18 @@ export async function openProdDetail(storeId, prodId) {
   });
   $('pd-watch').addEventListener('click', () => toggleWatch(storeId, prodId, p));
   $('pd-share').addEventListener('click', () => shareText('LanGo', `${p.name} — ${p.hide_price ? t.callPrice : fmt(effPrice(p))} · ${store?.name || ''}`, location.href.split('#')[0]));
-  $('pd-report').addEventListener('click', async () => {
-    await Data.reportPrice({ storeId, productId: prodId, productName: p.name, storeName: store?.name || '', price: effPrice(p), uid: getUserId(), ts: Date.now() });
-    toast(t.reportThanks);
+  $('pd-confirm').addEventListener('click', async () => {
+    try {
+      const okNew = await Data.confirmPrice(storeId, prodId);
+      toast(okNew ? t.priceConfirmed : t.priceAlreadyConfirmed);
+      if (okNew) { await loadTrustData(); renderDrawerProducts(); }
+    } catch (e) { toast(saveErrText(e)); }
+  });
+  $('pd-report').addEventListener('click', () => {
+    reportCtx = { storeId, prodId, p, store };
+    $('report-price-name').textContent = p.name;
+    $('report-correct-price').value = '';
+    openSheet('report-price-sheet');
   });
   // price history + also-available (async, non-blocking)
   Data.getPriceHistory(storeId, prodId).then(hist => {
@@ -807,6 +881,17 @@ function initRecentSearches() {
 }
 export function initStoreEvents() {
   initRecentSearches();
+  $('report-send')?.addEventListener('click', async () => {
+    if (!reportCtx) return;
+    const { storeId, prodId, p, store } = reportCtx;
+    const correct = Number($('report-correct-price').value) || null;
+    try {
+      await Data.reportPrice({ storeId, productId: prodId, productName: p.name, storeName: store?.name || '', price: effPrice(p), correctPrice: correct, uid: getUserId(), alias: getAlias(), status: 'open', ts: Date.now() });
+      closeSheet('report-price-sheet');
+      toast(t.reportSent);
+      loadTrustData();
+    } catch (e) { toast(saveErrText(e)); }
+  });
   const onSearch = debounce(v => { S.filters.q = v.trim(); saveRecentSearch(v); syncFilterUI(); applyFilters(); }, 220);
   $('header-search-input').addEventListener('input', e => onSearch(e.target.value));
 

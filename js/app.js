@@ -7,13 +7,14 @@ import { CITIES, DEMO } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
-import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI } from './map.js';
-import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllProducts, loadRatingsSummaries, renderFavorites } from './stores.js';
+import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI, flyToStore } from './map.js';
+import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllProducts, loadRatingsSummaries, renderFavorites, loadTrustData, openDrawer } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
+import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
 if (DEMO) window.__lango = { Data, editImage }; // test hook (demo only)
 
 /* ── theme ── */
@@ -200,8 +201,50 @@ function showOfflineBanner() {
 function hideOfflineBanner() { const b = $('offline-banner'); if (b) b.hidden = true; }
 
 /* ── boot ── */
+/* ── Voice search (round 12): Web Speech API; ar-DZ (fallback ar-SA)
+   for Arabic UI, fr-FR otherwise. Button stays hidden when the
+   browser has no speech recognition. ── */
+function initVoiceSearch() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const btn = $('btn-voice-search');
+  if (!SR || !btn) return;
+  btn.hidden = false;
+  btn.setAttribute('aria-label', t.voiceSearch); btn.title = t.voiceSearch;
+  let rec = null, triedFallback = false;
+  const start = lang => {
+    rec = new SR();
+    rec.lang = lang; rec.interimResults = false; rec.maxAlternatives = 1;
+    btn.classList.add('listening');
+    toast(t.voiceListening, 4000);
+    rec.onresult = e => {
+      const text = e.results?.[0]?.[0]?.transcript?.trim();
+      if (!text) return;
+      const input = $('header-search-input');
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+    };
+    rec.onerror = e => {
+      btn.classList.remove('listening');
+      if ((e.error === 'language-not-supported' || e.error === 'not-allowed') && !triedFallback && lang === 'ar-DZ') {
+        triedFallback = true; start('ar-SA'); return;
+      }
+      if (e.error !== 'aborted') toast(t.voiceErr);
+    };
+    rec.onend = () => btn.classList.remove('listening');
+    try { rec.start(); } catch { btn.classList.remove('listening'); }
+  };
+  btn.addEventListener('click', () => {
+    if (btn.classList.contains('listening')) { try { rec?.stop(); } catch { /* ignore */ } return; }
+    triedFallback = false;
+    start(curLang === 'ar' ? 'ar-DZ' : 'fr-FR');
+  });
+}
+
 async function boot() {
   initTheme();
+  applyMotionPref();
+  initPressFeedback();
   setLang(curLang);
   initSheets();
   // map is created after the splash ends: Leaflet mis-measures hidden containers
@@ -211,6 +254,7 @@ async function boot() {
   initCommunityEvents();
   initImageEditor();
   initSellerEvents();
+  initVoiceSearch();
   initPWA();
   initOffline();
 
@@ -396,6 +440,7 @@ async function boot() {
   bindSwitch($('set-offer-alerts'), localStorage.getItem('lango_offer_alerts') !== '0', v => {
     localStorage.setItem('lango_offer_alerts', v ? '1' : '0');
   });
+  bindSwitch($('set-motion'), motionEnabled(), v => setMotionEnabled(v));
   $('btn-set-loc-gps').addEventListener('click', () => { closeSheet('settings-sheet'); requestLocation(); });
   $('btn-set-loc-city').addEventListener('click', () => { closeSheet('settings-sheet'); emit('loc:help'); });
   $('btn-set-seller').addEventListener('click', () => { closeSheet('settings-sheet'); $('menu-seller')?.click(); });
@@ -438,6 +483,12 @@ async function boot() {
     // Group deep link (#group/<gid>) — how private groups are reached to request joining
     const gm = location.hash.match(/^#group\/(.+)$/);
     if (gm) openGroup(decodeURIComponent(gm[1]));
+    // Store deep link (#store/<id>) — target of the printed store QR.
+    const sm = location.hash.match(/^#store\/(.+)$/);
+    if (sm) {
+      const sid = decodeURIComponent(sm[1]);
+      if (S.stores[sid]) { flyToStore(sid); openDrawer(sid); }
+    }
   };
   let splashDone = false;
   $('splash-skip').addEventListener('click', endSplash);
@@ -477,6 +528,7 @@ async function boot() {
       fitStores();
       loadAllProducts().catch(() => {});
       loadRatingsSummaries().catch(() => {});
+      loadTrustData().catch(() => {});
       renderGroups().catch(() => {});
     }
   };

@@ -84,10 +84,21 @@
   },
   "reports": {
    "$rid": {
-    ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+    ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid)",
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid))"
    },
-   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-   ".write": true
+   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+  },
+  "price_confirmations": {
+   ".read": true,
+   "$sid": {
+    "$pid": {
+     "$uidDay": {
+      ".validate": "newData.isNumber()",
+      ".write": "auth != null && $uidDay.beginsWith(auth.uid) && !data.exists()"
+     }
+    }
+   }
   },
   "requests": {
    "$qid": {
@@ -113,6 +124,9 @@
      ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
     },
     "suspended": {
+     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+    },
+    "verified_revoked": {
      ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
     }
    },

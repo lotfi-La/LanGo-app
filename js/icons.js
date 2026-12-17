@@ -109,7 +109,17 @@ coffee:'<path d="M17 8h1a4 4 0 1 1 0 8h-1M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4
 gamepad:'<path d="M6 6h12a4 4 0 0 1 4 4v3a3 3 0 0 1-5 2.2L15.4 14H8.6L7 15.2A3 3 0 0 1 2 13v-3a4 4 0 0 1 4-4Zm1 4h4m-2-2v4m6.5-1h.01m2.5-1.5h.01"/>',
 building:'<path d="M4 22V4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v18M2 22h20M9 22v-4h6v4M8 6h.01m8 0h.01m-8 4h.01m8 0h.01"/>',
 utensils:'<path d="M3 2v6a3 3 0 0 0 6 0V2m-3 0v20m13-20v20M19 2c-2.5 1.5-4 4.5-4 8 0 2 1.5 3 4 3"/>',
-croissant:'<path d="M4 17a4.5 4.5 0 0 1 0-6C6 9.3 9 8 12 8s6 1.3 8 3a4.5 4.5 0 0 1 0 6c-1.2 1.2-3 1.5-4.5.8L12 16l-3.5 1.8C7 18.5 5.2 18.2 4 17Zm4-7-1 5m5-6v6m4-5 1 5"/>'
+croissant:'<path d="M4 17a4.5 4.5 0 0 1 0-6C6 9.3 9 8 12 8s6 1.3 8 3a4.5 4.5 0 0 1 0 6c-1.2 1.2-3 1.5-4.5.8L12 16l-3.5 1.8C7 18.5 5.2 18.2 4 17Zm4-7-1 5m5-6v6m4-5 1 5"/>',
+/* round 12: modern route (two pins + curved path, Lucide 'route'),
+   locate (crosshair + center dot), pin-off (slashed pin), mic, qr,
+   badge-check (verified merchant), flag exists; refresh exists. */
+route:'<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
+locate:'<circle cx="12" cy="12" r="7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/>',
+'pin-off':'<path d="M12 21s-7-5.5-7-11a7 7 0 0 1 10.4-5.6M19 10c0 5.5-7 11-7 11"/><circle cx="12" cy="10" r="3"/><path d="m4 4 16 16"/>',
+mic:'<path d="M12 2a3 3 0 0 1 3 3v7a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/>',
+qr:'<path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3h-3zm4 4h3v3h-3zm0-4h3v3"/><path d="M7 7h.01M17 7h.01M7 17h.01"/>',
+'badge-check':'<path d="M12 2l2.4 2.1 3.1-.5 1 3 3 1-.5 3.1L23 13l-2 2.4.5 3.1-3 1-1 3-3.1-.5L12 24l-2.4-2.1-3.1.5-1-3-3-1 .5-3.1L1 13l2-2.4L2.5 7.5l3-1 1-3 3.1.5Z" transform="scale(.92) translate(1 0)"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/>',
+split:'<path d="M16 3h5v5M8 3H3v5m13 13h5v-5M8 21H3v-5"/><circle cx="12" cy="12" r="3"/>'
 };
 export const ICON_NAMES = Object.keys(ICON_PATHS);
 const ATTRS = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';

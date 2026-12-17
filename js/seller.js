@@ -30,6 +30,8 @@ let basePreview = null; // {src, hint} | null
 let storeCity = null; // {name, ar, lat, lng, cc, wilaya?} from the city picker
 let switches = {};
 let sellerProducts = {};
+let staleOnly = false; // nudge jump: inventory filtered to >7-day prices
+let nudgeToastShown = false;
 let bulkMode = false;
 const bulkSelected = new Set();
 
@@ -118,8 +120,9 @@ function renderSellerStores(ids) {
       </span>
       ${statusBadge(s)}
       <span class="acts">
-        <button class="btn-icon-sm" data-edit-store="${id}" aria-label="تعديل المحل" title="تعديل المحل">${icon('pencil')}</button>
-        <button class="btn-icon-sm del" data-del-store="${id}" aria-label="حذف المحل" title="حذف المحل">${icon('trash')}</button>
+        <button class="btn-icon-sm" data-store-qr="${id}" aria-label="${esc(t.storeQr)}" title="${esc(t.storeQr)}">${icon('qr')}</button>
+        <button class="btn-icon-sm" data-edit-store="${id}" aria-label="${esc(t.editStore)}" title="${esc(t.editStore)}">${icon('pencil')}</button>
+        <button class="btn-icon-sm del" data-del-store="${id}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
       </span>
     </div>`;
   }).join('');
@@ -132,8 +135,10 @@ async function selectSellerStore(id) {
   $('inv-list').innerHTML = skeletonCards(2);
   try {
     sellerProducts = await ensureProducts(id, { force: true });
+    staleOnly = false;
     renderInventory();
     renderAttention();
+    renderPriceReports();
     renderSellerRatings();
     renderMentions();
     renderRequests();
@@ -150,6 +155,13 @@ function renderAttention() {
   const out = prods.filter(p => !p.in_stock).length;
   const noImg = prods.filter(p => !p.image_url).length;
   const stale = prods.filter(p => (p.updated_at || 0) < now - 30 * DAY).length;
+  // Update nudge (round 12): ≥5 prices older than 7 days → banner with
+  // one-tap jump to the stale items; toast once per login session.
+  const stale7 = prods.filter(p => (p.updated_at || p.created_at || 0) < now - 7 * DAY).length;
+  if (stale7 >= 5) {
+    items.push(`${icon('clock')} ${esc(t.nudgeStale(stale7))} <button class="btn-soft sm" data-nudge-stale>${esc(t.nudgeGo)}</button>`);
+    if (!nudgeToastShown) { nudgeToastShown = true; toast(t.nudgeStale(stale7), 4500); }
+  }
   if (out) items.push(`${icon('package')} ${t.attOutStock(out)}`);
   if (noImg) items.push(`${icon('camera')} ${t.attNoImg(noImg)}`);
   if (stale) items.push(`${icon('clock')} ${t.attStale(stale)}`);
@@ -158,8 +170,64 @@ function renderAttention() {
   $('attention-box').hidden = false;
   $('attention-list').innerHTML = items.length ? items.map(i => `<div>${i}</div>`).join('') : `<div>${t.attNone}</div>`;
 }
+/* Merchant price reports (round 12 report loop): open reports for the
+   selected store with one-tap accept-correction / dismiss. */
+async function renderPriceReports() {
+  let box = $('seller-price-reports');
+  if (!box) {
+    box = document.createElement('section');
+    box.id = 'seller-price-reports'; box.className = 'card';
+    $('attention-box').insertAdjacentElement('afterend', box);
+  }
+  try {
+    const reports = (await Data.getStoreReports(S.selectedSellerStoreId)).filter(r => (r.status || 'open') === 'open');
+    box.hidden = false;
+    box.innerHTML = `<div class="sec-title">${icon('flag')} ${esc(t.reportsTitle)} <span class="num" dir="ltr">(${reports.length})</span></div>` +
+      (reports.length ? reports.map(r => `<div class="admin-row">
+        <span class="info"><span class="nm">${esc(r.productName || '')}</span>
+        <span class="mt" style="display:block">${esc(t.reportFromBuyer)} · ${fmt(r.price)}${r.correctPrice ? ` · ${esc(t.buyerSuggests(fmt(r.correctPrice)))}` : ''} · ${timeSince(r.ts, curLang)}</span></span>
+        <span class="admin-acts">
+          ${r.correctPrice ? `<button class="btn-admin-sm on" data-report-accept="${r.id}">${esc(t.acceptCorrection)}</button>` : ''}
+          <button class="btn-admin-sm" data-report-dismiss="${r.id}">${esc(t.dismissReport)}</button>
+        </span></div>`).join('') : `<div class="sheet-sub">${esc(t.noReports)}</div>`);
+  } catch { box.hidden = true; }
+}
+/* Store QR (round 12): lazy-load the vendored MIT qrcode-generator;
+   the code links to the #store/<id> deep link. */
+let qrLibPromise = null;
+function loadQrLib() {
+  if (window.qrcode) return Promise.resolve();
+  if (!qrLibPromise) qrLibPromise = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'vendor/qrcode.js'; s.onload = res; s.onerror = rej;
+    document.head.appendChild(s);
+  });
+  return qrLibPromise;
+}
+async function openStoreQR(storeId) {
+  const s = S.stores[storeId]; if (!s) return;
+  $('qr-store-name').textContent = s.name;
+  $('qr-box').innerHTML = `<div class="spinner"></div>`;
+  openSheet('store-qr-sheet');
+  try {
+    await loadQrLib();
+    const url = `${location.origin}${location.pathname}#store/${storeId}`;
+    const qr = window.qrcode(0, 'M');
+    qr.addData(url); qr.make();
+    $('qr-box').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 8, scalable: true });
+  } catch { $('qr-box').innerHTML = emptyState('qr', t.loadErr); }
+}
+function printStoreQR() {
+  // Reuse the catalog print path: only #print-catalog shows on paper.
+  $('print-catalog').innerHTML = `<div class="qr-print">${$('qr-print-card').innerHTML}</div>`;
+  window.print();
+}
 function renderInventory() {
-  const prods = Object.entries(sellerProducts).map(([id, p]) => ({ id, ...p }));
+  let prods = Object.entries(sellerProducts).map(([id, p]) => ({ id, ...p }));
+  if (staleOnly) {
+    const cutoff = Date.now() - 7 * 86400000;
+    prods = prods.filter(p => (p.updated_at || p.created_at || 0) < cutoff);
+  }
   $('inv-sub').textContent = t.prodCount(prods.length);
   $('bulk-bar').hidden = !bulkMode;
   if (!prods.length) { $('inv-list').innerHTML = emptyState('package', t.noProds, t.noProdsSub); return; }
@@ -190,8 +258,8 @@ function renderInventory() {
         <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}</span>
         <span class="inv-views" data-views="${p.id}"></span>
         <span class="inv-acts">
-          <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="تعديل المنتج" title="تعديل المنتج">${icon('pencil')}</button>
-          <button class="btn-icon-sm del" data-del-prod="${p.id}" aria-label="حذف المنتج" title="حذف المنتج">${icon('trash')}</button>
+          <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="${esc(t.editProduct)}" title="${esc(t.editProduct)}">${icon('pencil')}</button>
+          <button class="btn-icon-sm del" data-del-prod="${p.id}" aria-label="${esc(t.deleteProduct)}" title="${esc(t.deleteProduct)}">${icon('trash')}</button>
         </span>
       </div>
     </div>`;
@@ -814,6 +882,12 @@ function setAiStage(stage) {
     ? T('aiStageUploading', 'جارٍ رفع الصورة…', 'Uploading photo…')
     : t.aiWorking; // 'reading' and 'retrying' share the reading label
 }
+/* Quota countdown (round 12): all models hit 429 — show the wait and
+   auto-retry; closing the sheet cancels the wait. */
+function setAiQuotaWait(sec) {
+  const lbl = $('ai-working')?.querySelector('.sheet-sub'); if (!lbl) return;
+  lbl.textContent = typeof t.aiQuotaWait === 'function' ? t.aiQuotaWait(sec) : t.aiErrQuota;
+}
 async function onAiFile(file) {
   if (!file) return;
   aiLastFile = file;
@@ -825,7 +899,7 @@ async function onAiFile(file) {
     // Preview shows the exact processed image the AI will see (≤1280px).
     const inline = await fileToInlineData(file);
     pv.src = `data:${inline.mimeType};base64,${inline.data}`; pv.hidden = false;
-    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline, onStage: setAiStage });
+    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline, onStage: setAiStage, onQuotaWait: setAiQuotaWait, isCancelled: () => !$('ai-sheet')?.classList.contains('open') });
     const rows = Array.isArray(out) ? out : (out?.rows || []);
     aiOriginals = rows.map(r => ({ ...r }));
     aiRows = rows.map(r => ({ ...r }));
@@ -961,7 +1035,8 @@ async function openAdmin() {
         <button class="btn-admin-sm ${s.isVip ? 'on' : ''}" data-admin-vip="${id}">${t.vipBadge}</button>
         <button class="btn-admin-sm ${s.founder ? 'on' : ''}" data-admin-founder="${id}">${t.makeFounder}</button>
         <button class="btn-admin-sm ${s.suspended ? 'on' : 'danger'}" data-admin-suspend="${id}">${s.suspended ? t.unsuspend : t.suspend}</button>
-        <button class="btn-del-sm" data-admin-del="${id}" aria-label="حذف المحل" title="حذف المحل">${icon('trash')}</button>
+        <button class="btn-admin-sm ${s.verified_revoked ? 'on' : ''}" data-admin-verified="${id}">${s.verified_revoked ? t.restoreVerified : t.revokeVerified}</button>
+        <button class="btn-del-sm" data-admin-del="${id}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
       </span>
     </div>`).join('') : emptyState('store', t.noStores);
   try {
@@ -972,7 +1047,7 @@ async function openAdmin() {
           <span class="nm">${esc(t.reportLine(r.productName, r.storeName))}</span>
           <span class="mt" style="display:block">${fmt(r.price)} · ${timeSince(r.ts, curLang)}</span>
         </span>
-        <button class="btn-del-sm" data-report-del="${r.id}" aria-label="حذف البلاغ" title="حذف البلاغ">${icon('x')}</button>
+        <button class="btn-del-sm" data-report-del="${r.id}" aria-label="${esc(t.deleteReport)}" title="${esc(t.deleteReport)}">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noReports}</div>`;
   } catch { $('admin-reports').innerHTML = `<div class="sheet-sub">${t.noReports}</div>`; }
   try {
@@ -980,7 +1055,7 @@ async function openAdmin() {
     $('admin-requests').innerHTML = requests.length ? requests.map(r => `
       <div class="request-row">
         <span class="info"><b>${esc(r.product)}</b><br><span class="sheet-sub">${esc(r.city || '')}${r.note ? ' · ' + esc(r.note) : ''} · ${timeSince(r.ts, curLang)}</span></span>
-        <button class="btn-del-sm" data-request-del="${r.id}" aria-label="حذف الطلب" title="حذف الطلب">${icon('x')}</button>
+        <button class="btn-del-sm" data-request-del="${r.id}" aria-label="${esc(t.deleteRequest)}" title="${esc(t.deleteRequest)}">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noRequests}</div>`;
   } catch { $('admin-requests').innerHTML = `<div class="sheet-sub">${t.noRequests}</div>`; }
 }
@@ -1069,8 +1144,8 @@ export function initSellerEvents() {
     p.type = p.type === 'password' ? 'text' : 'password';
     const show = p.type === 'text';
     e.currentTarget.innerHTML = icon(show ? 'eye-off' : 'eye');
-    e.currentTarget.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور');
-    e.currentTarget.title = show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور';
+    e.currentTarget.setAttribute('aria-label', show ? t.hidePassword : t.showPassword);
+    e.currentTarget.title = show ? t.hidePassword : t.showPassword;
   });
   $('auth-pass').addEventListener('input', e => {
     if (authMode !== 'register') return;
@@ -1150,6 +1225,7 @@ export function initSellerEvents() {
   $('btn-export').addEventListener('click', exportCSV);
   $('btn-admin').addEventListener('click', openAdmin);
   $('btn-catalog').addEventListener('click', printCatalog);
+  $('qr-print')?.addEventListener('click', printStoreQR);
   $('s-cover-file').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
@@ -1195,7 +1271,27 @@ export function initSellerEvents() {
   });
   document.addEventListener('click', async e => {
     const sel = e.target.closest('[data-seller-store]');
-    if (sel && !e.target.closest('[data-edit-store]') && !e.target.closest('[data-del-store]')) selectSellerStore(sel.dataset.sellerStore);
+    if (sel && !e.target.closest('[data-edit-store]') && !e.target.closest('[data-del-store]') && !e.target.closest('[data-store-qr]')) selectSellerStore(sel.dataset.sellerStore);
+    const sq = e.target.closest('[data-store-qr]'); if (sq) openStoreQR(sq.dataset.storeQr);
+    const ns = e.target.closest('[data-nudge-stale]');
+    if (ns) { staleOnly = true; renderInventory(); $('inv-section')?.scrollIntoView({ behavior: 'smooth' }); }
+    const ra = e.target.closest('[data-report-accept]');
+    if (ra) {
+      const reports = await Data.getStoreReports(S.selectedSellerStoreId);
+      const r = reports.find(x => x.id === ra.dataset.reportAccept);
+      const p = sellerProducts[r?.productId];
+      if (r && p && r.correctPrice) {
+        await Data.saveProduct(S.selectedSellerStoreId, { ...p, price: r.correctPrice, offer_price: null, updated_at: Date.now() }, r.productId, effPrice(p));
+        sellerProducts[r.productId] = { ...p, price: r.correctPrice, offer_price: null, updated_at: Date.now() };
+        await Data.resolveReport(r.id, 'accepted');
+        toast(t.correctionApplied);
+        renderInventory(); renderAttention(); renderPriceReports();
+      }
+    }
+    const rd2 = e.target.closest('[data-report-dismiss]');
+    if (rd2) { await Data.resolveReport(rd2.dataset.reportDismiss, 'dismissed'); toast(t.reportDismissed); renderPriceReports(); }
+    const avd = e.target.closest('[data-admin-verified]');
+    if (avd) { const s = S.stores[avd.dataset.adminVerified]; await Data.setStoreFlags(avd.dataset.adminVerified, { verified_revoked: !s?.verified_revoked }); if (!s?.verified_revoked) toast(t.verifiedRevoked); openAdmin(); }
     const es = e.target.closest('[data-edit-store]'); if (es) openStoreForm(es.dataset.editStore);
     const ds = e.target.closest('[data-del-store]'); if (ds) deleteStore(ds.dataset.delStore);
     const ep = e.target.closest('[data-edit-prod]'); if (ep) editProduct(S.selectedSellerStoreId, ep.dataset.editProd);

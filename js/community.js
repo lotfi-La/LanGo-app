@@ -7,6 +7,7 @@ import { mountCityPicker, cityLabel } from './cities.js';
 import { S, emit, on } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, processImageFile, shareText, starsHTML } from './utils.js';
 import { t, curLang, catLabel, saveErrText } from './i18n.js';
+import { heartPop } from './motion.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
@@ -258,7 +259,7 @@ async function renderComments() {
           <span class="comment-text" style="display:block">${esc(c.text)}</span>
           ${official ? `<span class="official-reply"><b>${icon('store')} ${t.replyOfficial}</b></span>` : ''}
         </span>
-        ${canDel ? `<button class="btn-icon-sm del" data-del-comment="${c.id}" aria-label="حذف التعليق" title="حذف التعليق">${icon('trash')}</button>` : ''}
+        ${canDel ? `<button class="btn-icon-sm del" data-del-comment="${c.id}" aria-label="${esc(t.deleteComment)}" title="${esc(t.deleteComment)}">${icon('trash')}</button>` : ''}
       </div>`;
     }).join('') : emptyState('message-circle', t.noComments);
   } catch { $('comments-list').innerHTML = emptyState('x-circle', t.loadErr); }
@@ -320,7 +321,7 @@ function openGroupForm(gid = null) {
     onPick: c => { groupCity = c; const { main, sub } = cityLabel(c); $('g-city-chosen').textContent = t.cityChosen(main + (sub ? ` · ${sub}` : '')); }
   });
   pickedIcon = groupIconName(g?.icon || 'tag');
-  $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${esc(i)}" aria-label="أيقونة المجموعة" title="أيقونة المجموعة">${icon(i)}</button>`).join('');
+  $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
   // Start at the top so the «إنشاء مجموعة» header is fully visible —
   // a retained scroll position from a previous open pushed it off-screen.
   const gfScroll = $('group-form-sheet')?.querySelector('.sheet-scroll');
@@ -504,7 +505,7 @@ export function initCommunityEvents() {
     const like = e.target.closest('[data-like]');
     if (like) {
       const postId = like.dataset.like;
-      like.classList.add('popping');
+      like.classList.add('popping'); heartPop(like.querySelector('.like-ico') || like);
       try {
         const { liked, count } = await Data.toggleLike(S.currentGroupId, postId, uid());
         like.classList.toggle('liked', liked);

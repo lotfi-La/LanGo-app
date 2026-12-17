@@ -212,9 +212,11 @@ html.js-anim .fav-ico img.img-loaded,html.js-anim .inv-thumb img.img-loaded,
 html.js-anim .admin-thumb img.img-loaded{opacity:1}
 @keyframes imgFallback{to{opacity:1}}
 
-/* ── Reduced motion: every decorative animation above off; state
-   changes stay instant (JS timers unchanged). ── */
-@media (prefers-reduced-motion:reduce){
+/* ── Motion off (round 12): ONLY the in-app «الحركات» toggle disables
+   decoration. prefers-reduced-motion no longer gates anything — core
+   motion runs via WAAPI (js/motion.js) so it shows even when the
+   phone's animator scale is ×0. ── */
+html.motion-off{
   .store-card,.prod-card,.group-card,.post-card,.offer-card,.fav-card,
   .comp-card,.also-card,.map-pin,.pin-cluster,.user-dot,
   .pill-btn.active .pill-ico,.btn-fav.popping,.btn-like.popping .like-ico,

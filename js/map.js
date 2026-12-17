@@ -4,9 +4,11 @@
 // never presented as real when location is a fallback.
 import { TILE_LAYERS, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
 import { S, emit, on, storeIsOpen } from './state.js';
-import { $, esc, calcDist, fmtDist, toast } from './utils.js';
+import { $, esc, calcDist, fmtDist, toast, safeImg } from './utils.js';
+import { openSheet, closeSheet } from './ui.js';
+import { pinDrop } from './motion.js';
 import { t, curLang } from './i18n.js';
-import { storeVisible, matchedProductsFor } from './stores.js';
+import { storeVisible, matchedProductsFor, storeVerified } from './stores.js';
 import { icon } from './icons.js';
 
 let map = null, markers = {}, userMarker = null, accCircle = null;
@@ -25,25 +27,60 @@ let nav = { watchId: null, line: null, done: null, dest: null, arrow: null, arro
 
 export const getMap = () => map;
 
+/* Tile resilience (round 12 — Lotfi's grey map after «Bifa» search):
+   a tile that errors is retried up to 3× with backoff (400/1200/3000ms,
+   cache-busted), then served from the layer's fallback source. If the
+   streets (OSM) source keeps failing (≥6 errors in 5s), the whole
+   layer auto-swaps to Esri streets once — no grey void, no loop. A
+   small «جارٍ تحميل الخريطة…» pill shows while tiles load. */
+let tileErrTimes = [];
+let tileAutoSwapped = false;
+function noteTileError() {
+  const now = Date.now();
+  tileErrTimes = tileErrTimes.filter(ts => now - ts < 5000);
+  tileErrTimes.push(now);
+  if (tileErrTimes.length >= 6 && currentLayer === 'streets' && !tileAutoSwapped && map) {
+    tileAutoSwapped = true;
+    setLayer('esriStreets');
+  }
+}
 function makeTileLayer(cfg) {
   const layer = L.tileLayer(cfg.url, {
     attribution: cfg.attribution, noWrap: true,
     maxZoom: 20, maxNativeZoom: cfg.maxNativeZoom ?? 19,
     updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 3
   });
-  // one-shot fallback: if the primary CDN errors on a tile, serve the
-  // layer's fallback source at a zoom it actually has (coords scaled down).
   layer.on('tileerror', e => {
     const img = e.tile;
-    if (!img || img.dataset.fb || !cfg.fallback) return;
-    img.dataset.fb = '1';
+    if (!img) return;
+    noteTileError();
+    const tries = Number(img.dataset.retry || 0);
     const c = e.coords;
+    if (tries < 3) {
+      img.dataset.retry = String(tries + 1);
+      const base = cfg.url.replace('{z}', c.z).replace('{x}', c.x).replace('{y}', c.y);
+      setTimeout(() => { if (img.isConnected) img.src = `${base}${base.includes('?') ? '&' : '?'}r=${tries + 1}`; }, [400, 1200, 3000][tries]);
+      return;
+    }
+    if (img.dataset.fb || !cfg.fallback) return;
+    img.dataset.fb = '1';
     const z2 = Math.min(c.z, cfg.fallback.maxZ);
     const s = 2 ** (c.z - z2);
     const x2 = Math.floor(c.x / s), y2 = Math.floor(c.y / s);
     img.src = cfg.fallback.url.replace('{z}', z2).replace('{x}', x2).replace('{y}', y2);
   });
   return layer;
+}
+function tilesLoadedCount() {
+  return [...document.querySelectorAll('#map .leaflet-tile')].filter(i => i.complete && i.naturalWidth > 0).length;
+}
+function showMapLoading(on) {
+  const el = $('map-loading');
+  if (el) el.hidden = !on;
+}
+function wireTileLoading(layer) {
+  layer.on('loading', () => showMapLoading(true));
+  layer.on('load', () => showMapLoading(false));
 }
 
 /* Attribution pill: license text must stay visible, but as a tiny
@@ -81,6 +118,7 @@ export function initMap() {
   paintAttr = addAttrPill(map, $('map'));
   for (const [k, cfg] of Object.entries(TILE_LAYERS)) {
     baseLayers[k] = makeTileLayer(cfg);
+    wireTileLoading(baseLayers[k]);
   }
   baseLayers.streets.addTo(map);
   map.on('zoomend', () => renderPins());
@@ -88,7 +126,9 @@ export function initMap() {
   // resize refits must not yank the map back.
   map.on('dragstart', () => { userMoved = true; cancelSettle(); });
   L.control.zoom({ position: 'bottomright' }).addTo(map);
-  L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  const scaleCtl = L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  // Scale label must read «3 km» even in RTL (screenshot showed «km 3»).
+  scaleCtl.getContainer()?.setAttribute('dir', 'ltr');
   // Container resizes Leaflet cannot see by itself: mobile keyboard
   // (visualViewport), rotation, browser chrome show/hide. Re-measure and
   // re-frame; without this the tile pane keeps the old size (grey void).
@@ -193,10 +233,12 @@ function applyFit(pts, animate) {
     // padding keeps the pin clear of the header / side panel.
     const c = bounds.getCenter();
     const box = L.latLngBounds([c.lat - 0.0012, c.lng - 0.0012], [c.lat + 0.0012, c.lng + 0.0012]);
-    map.fitBounds(box, { animate, maxZoom: 16, ...mapViewportPadding() });
+    // Cap at 17: street tiles are guaranteed at that zoom, so a single
+    // matched pin lands with streets visible (round 12).
+    map.fitBounds(box, { animate, maxZoom: 17, ...mapViewportPadding() });
     return;
   }
-  map.fitBounds(bounds.pad(0.08), { animate, maxZoom: 16, ...mapViewportPadding() });
+  map.fitBounds(bounds.pad(0.08), { animate, maxZoom: 17, ...mapViewportPadding() });
 }
 function fitPoints(pts, animate = true) {
   if (!map || !pts.length) return;
@@ -215,6 +257,29 @@ export function refreshMapAndRefit(animate = false) {
   map.invalidateSize({ pan: false });
   if (lastFit && !userMoved) { applyFit(lastFit.pts, animate); scheduleSettle(); }
   else scheduleSettle();
+}
+/* Map recovery (round 12 — «لما تخرج من دخول التاجر تختفي الخريطة»):
+   EVERY return to the map view runs this automatically: re-measure,
+   redraw tiles, then verify tiles actually loaded; if none did after
+   ~1.5s, refit and swap the tile source. No tab-switch workaround. */
+let recoverT = null;
+export function recoverMap() {
+  if (!map) { initMap(); return; }
+  map.invalidateSize({ pan: false });
+  baseLayers[currentLayer]?.redraw();
+  if (lastFit && !userMoved) applyFit(lastFit.pts, false);
+  scheduleSettle();
+  clearTimeout(recoverT);
+  recoverT = setTimeout(() => {
+    if (!map) return;
+    if (tilesLoadedCount() === 0) {
+      map.invalidateSize({ pan: false });
+      if (currentLayer === 'streets' && !tileAutoSwapped) { tileAutoSwapped = true; setLayer('esriStreets'); }
+      else baseLayers[currentLayer]?.redraw();
+      if (lastFit && !userMoved) applyFit(lastFit.pts, false);
+      else fitStores(false);
+    }
+  }, 1500);
 }
 /* Default view (no GPS fix): frame every visible store's pin — never a
    zoomed-out region with the stores off-screen (round-10 defect). */
@@ -285,6 +350,7 @@ function decideLabels(visible, zoom, navDestId) {
 }
 export function renderPins() {
   if (!map) return;
+  const prevPinIds = new Set(Object.keys(markers));
   Object.values(markers).forEach(m => map.removeLayer(m));
   markers = {};
   const visible = Object.entries(S.stores).filter(([id, s]) => s.location?.lat && storeVisible(id));
@@ -296,13 +362,22 @@ export function renderPins() {
     const cls = sel ? 'selected' : open ? 'open' : 'closed';
     const withLabel = labelIds.has(id);
     const zOff = sel ? 1000 : id === navDestId ? 900 : (s.isVip || s.founder) ? 200 : 0;
+    // Photo pin (round 12 — «وش فائدة صورة المحل ان لم يظهر فالخريطة»):
+    // the store's cover photo clipped in the bubble circle with a state
+    // ring; category/store icon when the store has no photo (or it
+    // fails to load). Images are the already-compressed base64 thumbs.
+    const cover = safeImg(s.cover_image_url);
+    const bubbleInner = cover
+      ? `<img class="pin-photo" src="${esc(cover)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
+      : icon('store');
+    const verifiedMark = storeVerified(id) ? `<span class="pin-verified" title="${esc(t.verifiedMerchant)}">${icon('badge-check')}</span>` : '';
     const m = L.marker([s.location.lat, s.location.lng], {
       zIndexOffset: zOff,
       icon: L.divIcon({
         className: '',
         html: withLabel
-          ? `<div class="map-pin"><div class="pin-bubble ${cls}">${icon('store')}</div><div class="pin-tip ${cls}"></div><div class="pin-label ${cls}">${esc(s.name)}</div></div>`
-          : `<div class="map-pin"><div class="pin-bubble ${cls}">${icon('store')}</div><div class="pin-tip ${cls}"></div></div>`,
+          ? `<div class="map-pin"><div class="pin-bubble ${cls}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${cls}"></div><div class="pin-label ${cls}">${esc(s.name)}</div></div>`
+          : `<div class="map-pin"><div class="pin-bubble ${cls}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${cls}"></div></div>`,
         iconSize: withLabel ? [130, 72] : [44, 47],
         iconAnchor: withLabel ? [65, 72] : [22, 47]
       })
@@ -341,6 +416,10 @@ export function renderPins() {
     }
   }
   if (!fittedOnce) fitStores(false);
+  // Pin drop for newly-appearing pins only (WAAPI — shows at ×0 too).
+  for (const [id, m] of Object.entries(markers)) {
+    if (!prevPinIds.has(id)) pinDrop(m.getElement()?.querySelector('.map-pin'));
+  }
 }
 
 export function flyToStore(id, zoom = 16) {
@@ -390,22 +469,114 @@ export function setManualCity(city) {
   if (map) { cancelSettle(); lastFit = null; map.flyTo([city.lat, city.lng], 12, { animate: true, duration: 1 }); }
   updateLocUI(); emit('loc:changed');
 }
+/* ── User-location marker (round 12 — Google-Maps style) ──
+   Blue dot + soft accuracy halo + heading beam. Heading fuses GPS
+   course (speed > 1 m/s) with the device compass (webkitCompassHeading
+   / alpha corrected for screen orientation), low-pass smoothed with a
+   ±3° deadband so the beam does not jitter. Position glides between
+   fixes (lerp); a fix older than 10s dims the dot. */
+let fusedHeading = null, headingSamples = [], calibToastShown = false;
+let markerTarget = null, markerAnimT = null, lastFixAt = 0, staleT = null;
+function angDelta(a, b) { return ((a - b + 540) % 360) - 180; }
+function feedHeading(deg) {
+  if (deg == null || isNaN(deg)) return;
+  deg = ((deg % 360) + 360) % 360;
+  headingSamples.push(deg); if (headingSamples.length > 12) headingSamples.shift();
+  if (fusedHeading == null) fusedHeading = deg;
+  else {
+    const d = angDelta(deg, fusedHeading);
+    if (Math.abs(d) > 3) fusedHeading = ((fusedHeading + d * 0.35) % 360 + 360) % 360; // low-pass + deadband
+  }
+  // Wild variance → suggest the figure-8 calibration once.
+  if (!calibToastShown && headingSamples.length >= 10) {
+    const jumps = headingSamples.slice(1).filter((h, i) => Math.abs(angDelta(h, headingSamples[i])) > 45).length;
+    if (jumps >= 5) { calibToastShown = true; toast(t.compassCalibrate, 4000); }
+  }
+  paintHeadingBeam();
+}
+function paintHeadingBeam() {
+  const beam = document.querySelector('.user-beam');
+  if (beam) beam.style.transform = `rotate(${fusedHeading ?? 0}deg)`;
+}
+let compassWired = false;
+function wireCompass() {
+  if (compassWired) return; compassWired = true;
+  const onOrient = e => {
+    let h = null;
+    if (e.webkitCompassHeading != null) h = e.webkitCompassHeading;
+    else if (e.alpha != null) {
+      const screenAngle = (screen.orientation?.angle ?? window.orientation ?? 0) || 0;
+      h = 360 - e.alpha + screenAngle;
+    }
+    feedHeading(h);
+  };
+  window.addEventListener('deviceorientationabsolute', onOrient, { passive: true });
+  window.addEventListener('deviceorientation', onOrient, { passive: true });
+}
+async function requestCompassPermission() {
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') return;
+    }
+  } catch { return; }
+  wireCompass();
+}
+function glideMarkerTo(lat, lng) {
+  markerTarget = { lat, lng };
+  lastFixAt = Date.now();
+  const dot = document.querySelector('.user-dot-wrap');
+  dot?.classList.remove('stale');
+  clearTimeout(staleT);
+  staleT = setTimeout(() => document.querySelector('.user-dot-wrap')?.classList.add('stale'), 10000);
+  if (markerAnimT) return;
+  const step = () => {
+    markerAnimT = null;
+    if (!userMarker || !markerTarget) return;
+    const cur = userMarker.getLatLng();
+    const dLat = markerTarget.lat - cur.lat, dLng = markerTarget.lng - cur.lng;
+    if (Math.abs(dLat) < 1e-7 && Math.abs(dLng) < 1e-7) return;
+    userMarker.setLatLng([cur.lat + dLat * 0.3, cur.lng + dLng * 0.3]);
+    markerAnimT = setTimeout(step, 50);
+  };
+  markerAnimT = setTimeout(step, 50);
+}
 function placeUserMarker(approx = false) {
   if (!map) return;
   if (userMarker) map.removeLayer(userMarker);
   if (accCircle) map.removeLayer(accCircle);
   if (S.loc.accuracy && S.loc.accuracy < 600) {
-    accCircle = L.circle([S.loc.lat, S.loc.lng], { radius: S.loc.accuracy, color: '#2B7CD3', fillColor: '#2B7CD3', fillOpacity: 0.08, weight: 1, interactive: false }).addTo(map);
+    const radius = Math.max(10, Math.min(300, S.loc.accuracy));
+    accCircle = L.circle([S.loc.lat, S.loc.lng], { radius, color: '#2B7CD3', fillColor: '#2B7CD3', fillOpacity: 0.08, weight: 1, interactive: false }).addTo(map);
   }
   userMarker = L.marker([S.loc.lat, S.loc.lng], {
-    icon: L.divIcon({ className: '', html: '<div class="user-dot"></div>', iconSize: [20, 20], iconAnchor: [10, 10] })
-  }).addTo(map).bindPopup(approx ? `${S.loc.label} — ${t.locApprox}` : t.yourLoc);
+    icon: L.divIcon({ className: '', html: '<div class="user-dot-wrap"><div class="user-beam"></div><div class="user-dot"></div></div>', iconSize: [56, 56], iconAnchor: [28, 28] }),
+    interactive: false
+  }).addTo(map);
+  paintHeadingBeam();
+  glideMarkerTo(S.loc.lat, S.loc.lng);
 }
+/* Test hooks (simulated fixes/headings in the suite). */
+window.__langoLocTest = {
+  feedHeading, getHeading: () => fusedHeading,
+  place: (lat, lng, acc) => { S.loc = { state: 'granted', lat, lng, label: '', accuracy: acc ?? 12 }; placeUserMarker(); updateLocUI(); },
+  setDenied: () => { S.loc.state = 'denied'; updateLocUI(); }
+};
+/* Location state on the locate button (round 12): the big denied
+   banner is gone — the button itself shows a slashed pin when GPS is
+   denied/unavailable; tapping it opens retry / manual-city /
+   continue-without options. Distances stay «≈ تقريبي» without GPS. */
 export function updateLocUI() {
   const banner = $('loc-banner');
+  if (banner) banner.hidden = true;
+  const btn = $('btn-locate');
+  if (!btn) return;
   const denied = S.loc.state === 'denied' || S.loc.state === 'unavailable';
-  banner.hidden = !denied;
-  if (denied) $('loc-banner-text').innerHTML = `${icon('map-pin')} <span>${esc(t.locOff)}</span>`;
+  btn.classList.toggle('loc-denied', denied);
+  btn.classList.toggle('loc-on', S.loc.state === 'granted');
+  btn.innerHTML = icon(denied ? 'pin-off' : 'locate');
+  btn.setAttribute('aria-label', denied ? t.locOff : t.locateMe);
+  btn.title = denied ? t.locOff : t.locateMe;
 }
 export const distTo = s => (s?.location?.lat) ? calcDist(S.loc.lat, S.loc.lng, s.location.lat, s.location.lng) : null;
 export const locIsReal = () => S.loc.state === 'granted';
@@ -499,13 +670,13 @@ export async function startNavigation(storeId) {
     toast(t.navErr);
   }
 }
-async function reroute() {
+async function reroute(opts = {}) {
   const store = S.stores[nav.destStoreId];
   if (!store || nav.rerouting) return;
   if (Date.now() - nav.lastReroute < 12000) return; // min interval: no recompute storms
   nav.rerouting = true;
   nav.lastReroute = Date.now();
-  toast(t.navRerouting, 2500);
+  if (!opts.quiet) toast(t.navRerouting, 2500);
   try {
     const route = await fetchRoute(store.location.lat, store.location.lng);
     if (route) drawRoute(route, store);
@@ -534,10 +705,12 @@ function startWatch() {
       nav.last = now;
       nav.lastFix = { lat, lng, accuracy: pos.coords.accuracy ?? null };
       S.loc.lat = lat; S.loc.lng = lng; S.loc.state = 'granted'; S.loc.accuracy = pos.coords.accuracy;
-      // heading: GPS heading when moving, else bearing from last fix
-      if (pos.coords.heading != null && !isNaN(pos.coords.heading)) nav.heading = pos.coords.heading;
-      else if (movedM > 3 && movedM !== Infinity) nav.heading = bearing(prev, S.loc);
-      if (userMarker) userMarker.setLatLng([S.loc.lat, S.loc.lng]); else placeUserMarker();
+      // heading: GPS course when actually moving (>1 m/s), else compass
+      // (wired separately), else bearing from the last fix.
+      if (pos.coords.heading != null && !isNaN(pos.coords.heading) && (pos.coords.speed ?? 0) > 1) { nav.heading = pos.coords.heading; feedHeading(pos.coords.heading); }
+      else if (movedM > 3 && movedM !== Infinity) { nav.heading = bearing(prev, S.loc); feedHeading(nav.heading); }
+      if (userMarker) glideMarkerTo(lat, lng); else placeUserMarker();
+      updateLocUI();
       updateHeadingArrow();
       updateProgress();
     },
@@ -561,14 +734,34 @@ function updateHeadingArrow() {
 function updateProgress() {
   if (!nav.coords.length || !nav.line) return;
   const u = L.latLng(S.loc.lat, S.loc.lng);
-  const start = Math.max(0, nav.idx - 5), end = Math.min(nav.coords.length - 1, nav.idx + 60);
-  let minD = Infinity, best = nav.idx;
+  // Segment projection (round 12): progress is measured ALONG the
+  // route by projecting onto the nearest segment, not snapped to
+  // vertices — a simplified straight route has few vertices, and
+  // vertex-snapping made remaining distance jump instead of shrink.
+  const start = Math.max(0, nav.idx - 60), end = Math.min(nav.latlngs.length - 2, nav.idx + 60);
+  let minD = Infinity, best = nav.idx, bestAlong = nav.cumM[nav.idx] || 0;
+  const ux = u.lng, uy = u.lat;
   for (let i = start; i <= end; i++) {
-    const d = u.distanceTo(L.latLng(nav.latlngs[i]));
-    if (d < minD) { minD = d; best = i; }
+    const a = nav.latlngs[i], b = nav.latlngs[i + 1];
+    if (!a || !b) continue;
+    const dx = b[1] - a[1], dy = b[0] - a[0];
+    const len2 = dx * dx + dy * dy || 1e-12;
+    let tt = ((ux - a[1]) * dx + (uy - a[0]) * dy) / len2;
+    tt = Math.max(0, Math.min(1, tt));
+    const px = a[1] + dx * tt, py = a[0] + dy * tt;
+    const d = u.distanceTo(L.latLng(py, px));
+    if (d < minD) {
+      minD = d; best = i;
+      const segLen = (nav.cumM[i + 1] || 0) - (nav.cumM[i] || 0);
+      bestAlong = (nav.cumM[i] || 0) + tt * segLen;
+    }
   }
   const prevIdx = nav.idx;
-  nav.idx = Math.max(nav.idx, best); // forward-only: progress never goes back (spec)
+  // Progress follows the user both ways (round 12 — «الابتعاد عن
+  // الموقع بدل الاقتراب»): walking away retreats the progress line
+  // and the remaining distance grows.
+  nav.idx = best;
+  nav.alongM = bestAlong;
   const accurate = nav.lastFix?.accuracy == null || nav.lastFix.accuracy <= 50;
   if (minD > REROUTE_DIST_M && accurate) {
     nav.offCount++;
@@ -579,7 +772,18 @@ function updateProgress() {
     nav.done?.setLatLngs(nav.latlngs.slice(0, nav.idx + 1));
     nav.line?.setLatLngs(nav.latlngs.slice(nav.idx));
   }
-  const remM = Math.max(0, nav.totalM - (nav.cumM[nav.idx] || 0));
+  // Remaining = route distance from the projected point + distance to
+  // that point, so drifting away from the route also grows the total.
+  const remM = Math.max(0, nav.totalM - bestAlong) + Math.min(minD, 500);
+  // Wrong-way detection: remaining distance growing >30m sustained
+  // over >20s → gentle hint + auto-reroute.
+  const now = Date.now();
+  if (nav.remMin == null || remM < nav.remMin - 5) { nav.remMin = remM; nav.remMinAt = now; nav.wrongWayHinted = false; }
+  else if (remM - nav.remMin > 30 && now - (nav.remMinAt || now) > 20000 && accurate) {
+    if (!nav.wrongWayHinted) { nav.wrongWayHinted = true; toast(t.navWrongWay, 3500); }
+    reroute({ quiet: true }); // hint stays visible; reroute runs silently
+    nav.remMin = remM; nav.remMinAt = now;
+  }
   $('nav-dist').textContent = fmtDist(remM / 1000, curLang);
   $('nav-time').textContent = `~${Math.max(1, Math.ceil(remM / 1000 / 40 * 60))} ${t.minUnit}`;
   // pan only when the user nears the viewport edge (avoids per-tick tile churn)
@@ -587,7 +791,25 @@ function updateProgress() {
   if (pt.x < size.x * 0.22 || pt.x > size.x * 0.78 || pt.y < size.y * 0.22 || pt.y > size.y * 0.78)
     map.panTo([S.loc.lat, S.loc.lng], { animate: true, duration: .5, noMoveStart: true });
   if (remM < 60) { toast(t.navArrived, 4000); stopNavigation(true); }
+  return remM;
 }
+/* Test hooks: inject a route + fixes without OSRM/GPS hardware. */
+window.__langoNavTest = {
+  injectRoute(latlngs, storeId) {
+    const store = S.stores[storeId] || Object.values(S.stores)[0];
+    nav.destStoreId = store?.id || storeId;
+    drawRoute({ geometry: { coordinates: latlngs.map(p => [p[1], p[0]]) }, distance: 0, duration: 60 }, store);
+    nav.remMin = null; nav.remMinAt = 0; nav.wrongWayHinted = false;
+  },
+  feedFix(lat, lng) {
+    nav.lastFix = { lat, lng, accuracy: 8 };
+    S.loc.lat = lat; S.loc.lng = lng; S.loc.state = 'granted'; S.loc.accuracy = 8;
+    if (userMarker) glideMarkerTo(lat, lng); else placeUserMarker();
+    return updateProgress();
+  },
+  state: () => ({ idx: nav.idx, remMin: nav.remMin, wrongWayHinted: !!nav.wrongWayHinted, totalM: nav.totalM }),
+  backdateRemMin(ms) { nav.remMinAt = Date.now() - ms; }
+};
 function clearRoute() {
   if (nav.dest) map.removeLayer(nav.dest);
   if (nav.line) map.removeLayer(nav.line);
@@ -624,7 +846,15 @@ export function initModalMap(lat, lng, onMove) {
 }
 
 export function initMapEvents() {
-  $('btn-locate').addEventListener('click', () => requestLocation());
+  $('btn-locate').addEventListener('click', () => {
+    const denied = S.loc.state === 'denied' || S.loc.state === 'unavailable';
+    if (denied) { openSheet('loc-options-sheet'); return; }
+    requestCompassPermission();
+    requestLocation();
+  });
+  $('loc-opt-retry')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); requestCompassPermission(); requestLocation(); });
+  $('loc-opt-manual')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); emit('loc:help'); });
+  $('loc-opt-continue')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); fitStores(true); });
   $('btn-layers').addEventListener('click', () => { $('layers-pop').hidden = !$('layers-pop').hidden; });
   document.querySelectorAll('.layer-opt').forEach(b => b.addEventListener('click', () => { setLayer(b.dataset.layer); $('layers-pop').hidden = true; }));
   $('loc-banner-retry').addEventListener('click', () => requestLocation());
@@ -633,5 +863,9 @@ export function initMapEvents() {
   on('stores:changed', renderPins);
   on('loc:changed', renderPins);
   on('filters:changed', renderPins);
+  // Every return to the customer/map screen recovers the map — seller
+  // exit, tab returns, sheet closes (round 12).
+  on('screen', id => { if (id === 'customer') recoverMap(); });
+  on('trust:changed', renderPins);
 }
 export { CITIES, FALLBACK_POS };

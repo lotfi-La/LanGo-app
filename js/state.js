@@ -27,6 +27,8 @@ export const S = {
   commTab: 'explore',    // 'mine' | 'explore'
   postsShown: 0,         // pagination cursor for current group
   offerAlertsSeen: JSON.parse(localStorage.getItem('lango_offer_seen') || '{}'),
+  confirmations: {},     // storeId -> {pid: {uidDay: ts}} (verified-merchant counts)
+  openReports: {},       // storeId -> {pid: openCount} (under-review badges)
   selectedSellerStoreId: null,
   online: navigator.onLine
 };
