@@ -4,7 +4,7 @@
 // WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
 // then activates, claims clients and the page reloads once —
 // installed apps update without reinstalling.
-const VERSION = 'lango-v2.2.5';
+const VERSION = 'lango-v2.2.6';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js',
@@ -39,9 +39,11 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET') return;
-  // Firebase / OSRM / OpenFoodFacts: always network
+  // Firebase / OSRM / barcode databases: always network (never cached)
   if (url.hostname.includes('firebase') || url.hostname.includes('googleapis.com') && url.pathname.includes('identitytoolkit')
-      || url.hostname === 'router.project-osrm.org' || url.hostname === 'world.openfoodfacts.org') return;
+      || url.hostname === 'router.project-osrm.org' || url.hostname === 'world.openfoodfacts.org'
+      || url.hostname === 'world.openproductsfacts.org' || url.hostname === 'world.openbeautyfacts.org'
+      || url.hostname === 'api.upcitemdb.com') return;
   if (e.request.mode === 'navigate') {
     e.respondWith(fetch(e.request).catch(() => caches.match('./index.html')));
     return;

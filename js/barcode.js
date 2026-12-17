@@ -203,10 +203,15 @@ async function acquireStream() {
  *   without a decode, or sooner when ZXing repeatedly sees a candidate it cannot
  *   checksum. The hint DOM inside the scanner modal is also toggled directly
  *   (#barcode-hint / #barcode-hint-closer / .barcode-frame.scan-stalled).
- * @returns {{stop: () => void, setTorch: (on: boolean) => Promise<boolean>, isTorchSupported: () => boolean}}
+ * @returns {{stop: () => void, resume: () => void, setTorch: (on: boolean) => Promise<boolean>, isTorchSupported: () => boolean}}
  *   The controller is returned synchronously; camera start is async (watch onState).
- *   The same code is re-reported at most once per 2s so the caller may keep scanning
- *   (e.g. rapid multi-product entry) or stop() on first result.
+ *   Single-shot semantics (round 17 — Lotfi: holding the camera on one
+ *   barcode fired repeated consecutive reads): after a successful
+ *   decode the scanner HOLDS that code — the result state shows, the
+ *   same code is ignored for the rest of the session, and only a
+ *   DIFFERENT code (detected on a slow background cadence) or an
+ *   explicit resume() («مسح آخر») fires again. resume() also clears
+ *   the held code so the same product can be scanned afresh.
  */
 export function createScanner({ videoEl, onResult, onState } = {}) {
   if (!videoEl) throw new Error('createScanner: videoEl is required');
@@ -217,6 +222,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
   let snapTimer = null;
   let imageCapture = null;
   let snapCount = 0;
+  let heldCode = ''; // code currently shown as the result (single-shot hold)
   let lastCode = '';
   let lastAt = 0;
   let tick = 0;
@@ -254,7 +260,11 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
   function handleSuccess(code, format) {
     if (stopped) return;
     const now = Date.now();
-    if (code === lastCode && now - lastAt < 2000) return; // dedupe repeats
+    // Single-shot hold: the shown code never re-fires until resume()
+    // or a different code is presented.
+    if (code === heldCode) return;
+    if (code === lastCode && now - lastAt < 3000) return; // identical-decode debounce
+    heldCode = code;
     lastCode = code; lastAt = now;
     checksumStreak = 0;
     hintClockStart = now;
@@ -269,9 +279,8 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
     }
     state('found', { code, format });
     try { onResult?.(code, format); } catch { /* ignore */ }
-    // Snapshot fallback stops on success; resume after the dedupe window so
-    // rapid multi-product scanning keeps working.
-    if (snapTimer) { clearTimeout(snapTimer); snapTimer = setTimeout(scheduleSnap, 2600); }
+    // Snapshot fallback pauses while a result is held; resume() restarts it.
+    if (snapTimer) { clearTimeout(snapTimer); snapTimer = null; }
   }
 
   function noteMiss(ZXing, err) {
@@ -327,6 +336,12 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
       if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
         tick++;
         let hit = null;
+        if (heldCode) {
+          // Result held: one light attempt per slow tick, only to notice
+          // a DIFFERENT code being presented (same code stays ignored).
+          try { hit = attemptDecode(ZXing, readerFast, drawVideoFrame(frameCanvas)); } catch { /* keep holding */ }
+          if (hit && hit.code !== heldCode) handleSuccess(hit.code, hit.format);
+        } else {
         // 1) Full frame at native resolution (capped at 1920 long edge), fast
         //    middle-row scan — catches well-framed codes within one tick.
         try { hit = attemptDecode(ZXing, readerFast, drawVideoFrame(frameCanvas)); }
@@ -353,10 +368,12 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
         }
         if (hit) handleSuccess(hit.code, hit.format);
         maybeHint();
+        }
       }
     } catch { /* a bad tick must never kill the loop */ }
     // setTimeout loop (not rAF): immune to animation×0 / rAF throttling.
-    if (!stopped) frameTimer = setTimeout(() => frameTick(ZXing, readerFast, readerHard), 150);
+    // While a result is held the loop slows to a background cadence.
+    if (!stopped) frameTimer = setTimeout(() => frameTick(ZXing, readerFast, readerHard), heldCode ? 600 : 150);
   }
 
   async function snapshotTick(ZXing, readerFull) {
@@ -399,7 +416,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
   }
 
   function scheduleSnap() {
-    if (stopped || !snapZXing) return;
+    if (stopped || !snapZXing || heldCode) return; // paused while a result is held
     if (snapTimer) clearTimeout(snapTimer);
     snapTimer = setTimeout(() => snapshotTick(snapZXing, snapReader), 800);
   }
@@ -430,6 +447,17 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
       if (stopped) return;
       stopped = true;
       cleanup();
+    },
+    /* «مسح آخر»: clear the held result and scan again at full cadence. */
+    resume() {
+      if (stopped) return;
+      heldCode = '';
+      lastCode = ''; lastAt = 0;
+      checksumStreak = 0;
+      hintClockStart = Date.now();
+      setHint('searching');
+      state('scanning', { torch: controller.isTorchSupported() });
+      scheduleSnap();
     },
     isTorchSupported() {
       try {
@@ -594,7 +622,7 @@ const CATEGORY_TOKEN_RULES = [
   ['books', ['books', 'stationery', 'office-supplies']],
   ['pharmacy', ['pharmacy', 'medicines', 'medicaments', 'dietary-supplements', 'vitamins', 'first-aid', 'medical-supplies', 'drugs']],
   ['beauty', ['beauty', 'personal-care', 'hair-care', 'skin-care', 'cosmetics', 'shampoos', 'soaps', 'hygiene', 'fragrances', 'makeup', 'make-up', 'perfumes', 'deodorants', 'toothpastes']],
-  ['electronics', ['electronics', 'cell-phones', 'smartphones', 'computers', 'audio', 'televisions', 'batteries']],
+  ['electronics', ['electronics', 'cell-phones', 'smartphones', 'computers', 'audio', 'televisions', 'batteries', 'headphones', 'earbuds', 'headsets', 'speakers', 'cables', 'chargers']],
   ['clothing', ['clothing', 'apparel', 'fashion', 'shoes', 'textiles', 'garments', 'footwear']],
   ['home', ['household', 'cleaning', 'kitchen', 'detergents', 'laundry', 'home-care', 'dishwashing', 'paper-products']],
 ];
@@ -602,8 +630,9 @@ const CATEGORY_TOKEN_RULES = [
    Whole-token match on the product name/brand text. */
 const KEYWORD_RULES = [
   ['pets', ['قطط', 'كلاب', 'حيوانات', 'chat', 'chien', 'pet', 'pets', 'croquettes']],
-  ['food', ['شيبس', 'رقائق', 'شوكولاتة', 'عصير', 'حليب', 'قهوة', 'سكر', 'سميد', 'بسكويت', 'شاي', 'زيت', 'أرز', 'معكرونة', 'جبن', 'زبادي', 'chips', 'crisps', 'chocolat', 'lait', 'jus', 'cafe', 'café', 'sucre', 'semoule', 'biscuit', 'biscuits', 'huile', 'riz', 'fromage', 'yaourt', 'snack', 'snacks', 'nougat', 'caramel']],
-  ['beauty', ['شامبو', 'صابون', 'shampooing', 'savon', 'shampoo', 'soap']],
+  ['food', ['شيبس', 'رقائق', 'شوكولاتة', 'عصير', 'حليب', 'قهوة', 'سكر', 'سميد', 'بسكويت', 'شاي', 'زيت', 'أرز', 'معكرونة', 'جبن', 'زبادي', 'حلويات', 'حلوى', 'chips', 'crisps', 'chocolat', 'lait', 'jus', 'cafe', 'café', 'sucre', 'semoule', 'biscuit', 'biscuits', 'huile', 'riz', 'fromage', 'yaourt', 'snack', 'snacks', 'nougat', 'caramel', 'bonbons', 'sweets', 'candy']],
+  ['electronics', ['سماعات', 'هاتف', 'شاحن', 'كابل', 'مكبر', 'headphone', 'headphones', 'earbuds', 'earphones', 'écouteurs', 'ecouteurs', 'casque', 'charger', 'cable', 'usb', 'bluetooth', 'speaker', 'smartphone', 'telephone', 'téléphone']],
+  ['beauty', ['شامبو', 'صابون', 'عطر', 'كريم', 'معجون', 'shampooing', 'savon', 'shampoo', 'soap', 'perfume', 'parfum', 'crème', 'creme', 'lotion', 'toothpaste', 'dentifrice', 'cosmetic', 'cosmetics']],
   ['home', ['منظف', 'غسيل', 'détergent', 'detergent', 'lessive']],
 ];
 
@@ -638,15 +667,22 @@ export function guessCategory(tagsOrText, fallback = 'general', nameText = '') {
   return fallback;
 }
 
-async function fetchJSON(url, timeoutMs = 6000) {
+/* fetchJSON with an outcome status so the lookup chain can LOG what
+   each source did (round 17 — UPCitemdb trial is rate-limited and
+   CORS-blocked on GitHub Pages; its failures must be visible in the
+   result's attempts list, not silently swallowed). */
+async function fetchJSONStatus(url, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
-    if (!res.ok) return null; // 404 = not found; 429 = rate-limited → skip source
-    return await res.json();
-  } catch { return null; } // CORS / network / timeout → skip source
+    if (!res.ok) return { data: null, status: res.status === 404 ? 'miss' : `http-${res.status}` };
+    return { data: await res.json(), status: 'ok' };
+  } catch (e) { return { data: null, status: e?.name === 'AbortError' ? 'timeout' : 'error' }; }
   finally { clearTimeout(timer); }
+}
+async function fetchJSON(url, timeoutMs = 6000) {
+  return (await fetchJSONStatus(url, timeoutMs)).data;
 }
 
 const firstBrand = s => String(s || '').split(',')[0].trim();
@@ -684,24 +720,27 @@ export function pickLargestImage(images) {
   return [...list].sort((a, b) => score(b) - score(a))[0];
 }
 
-async function fromOpenFacts(base, code, sourceId) {
+async function fromOpenFacts(base, code, sourceId, attempts) {
   const fields = 'product_name,product_name_ar,product_name_fr,brands,image_front_url,image_url,image_front_small_url,selected_images,categories_tags';
-  const data = await fetchJSON(`${base}/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`);
+  const { data, status } = await fetchJSONStatus(`${base}/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`);
   const p = data?.status === 1 ? data.product : null;
+  attempts?.push({ source: sourceId, status: p ? 'hit' : (status === 'ok' ? 'miss' : status) });
   if (!p) return null;
   const name = (p.product_name_ar || p.product_name_fr || p.product_name || '').trim();
+  const fallback = sourceId === 'openfoodfacts' ? 'food' : sourceId === 'openbeautyfacts' ? 'beauty' : 'general';
   return {
     source: sourceId,
     name,
     brand: firstBrand(p.brands),
     image_url: pickBestImage(p),
-    categoryGuess: guessCategory(p.categories_tags, sourceId === 'openfoodfacts' ? 'food' : 'general', `${name} ${p.brands || ''}`),
+    categoryGuess: guessCategory(p.categories_tags, fallback, `${name} ${p.brands || ''}`),
   };
 }
 
-async function fromUPCitemdb(code) {
-  const data = await fetchJSON(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`);
+async function fromUPCitemdb(code, attempts) {
+  const { data, status } = await fetchJSONStatus(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`);
   const item = data?.code === 'OK' ? data.items?.[0] : null;
+  attempts?.push({ source: 'upcitemdb', status: item ? 'hit' : (status === 'ok' ? 'miss' : status) });
   if (!item) return null;
   return {
     source: 'upcitemdb',
@@ -713,20 +752,23 @@ async function fromUPCitemdb(code) {
 }
 
 /**
- * Look up a barcode: local index first, then Open Food Facts → Open Products Facts →
- * UPCitemdb, merging fields (first non-empty value wins per field; a 'general'
- * category guess does not block a later, more specific one). Sources that fail
- * (404 / 429 / CORS / offline) are skipped silently.
+ * Look up a barcode: local index first, then Open Food Facts → Open
+ * Products Facts (non-food: electronics, household…) → Open Beauty
+ * Facts (cosmetics) → UPCitemdb (best-effort: trial is rate-limited
+ * and CORS-blocked on Pages), merging fields (first non-empty value
+ * wins per field; a 'general' category guess does not block a later,
+ * more specific one). Every source's outcome is recorded in
+ * `attempts` and logged — failures are never silent.
  * @param {string} code
  * @param {(code: string) => Promise<{name?: string, image_url?: string, brand?: string, category?: string}|null>} [localLookupFn]
- * @returns {Promise<{found: boolean, source: string|null, sources: string[], name: string,
+ * @returns {Promise<{found: boolean, source: string|null, sources: string[], attempts: Array<{source: string, status: string}>, name: string,
  *                    brand: string, image_url: string, categoryGuess: string, code: string}>}
  *   `source` is the first source that contributed data; `sources` lists every contributor.
  *   categoryGuess ∈ food|clothing|beauty|pharmacy|electronics|home|general.
  */
 export async function lookupBarcode(code, localLookupFn) {
   const clean = String(code || '').trim();
-  const out = { found: false, source: null, sources: [], name: '', brand: '', image_url: '', categoryGuess: 'general', code: clean };
+  const out = { found: false, source: null, sources: [], attempts: [], name: '', brand: '', image_url: '', categoryGuess: 'general', code: clean };
   if (!clean) return out;
 
   const merge = hit => {
@@ -748,6 +790,7 @@ export async function lookupBarcode(code, localLookupFn) {
   if (typeof localLookupFn === 'function') {
     try {
       const d = await localLookupFn(clean);
+      out.attempts.push({ source: 'local', status: d ? 'hit' : 'miss' });
       if (d) merge({
         source: 'local',
         name: (d.name || '').trim(),
@@ -755,13 +798,15 @@ export async function lookupBarcode(code, localLookupFn) {
         image_url: d.image_url || '',
         categoryGuess: d.categoryGuess || d.category || 'general',
       });
-    } catch { /* local index unavailable → remote chain */ }
+    } catch { out.attempts.push({ source: 'local', status: 'error' }); }
   }
-  if (!complete()) merge(await fromOpenFacts('https://world.openfoodfacts.org', clean, 'openfoodfacts'));
-  if (!complete()) merge(await fromOpenFacts('https://world.openproductsfacts.org', clean, 'openproductsfacts'));
-  if (!complete()) merge(await fromUPCitemdb(clean));
+  if (!complete()) merge(await fromOpenFacts('https://world.openfoodfacts.org', clean, 'openfoodfacts', out.attempts));
+  if (!complete()) merge(await fromOpenFacts('https://world.openproductsfacts.org', clean, 'openproductsfacts', out.attempts));
+  if (!complete()) merge(await fromOpenFacts('https://world.openbeautyfacts.org', clean, 'openbeautyfacts', out.attempts));
+  if (!complete()) merge(await fromUPCitemdb(clean, out.attempts));
 
   out.found = !!(out.name || out.brand || out.image_url);
+  try { console.info('[LanGo barcode]', clean, out.attempts.map(a => `${a.source}:${a.status}`).join(' ')); } catch { /* logging is best-effort */ }
   return out;
 }
 

@@ -6,7 +6,7 @@ import { $, $$, esc, bdi, num, toast, toastAction, debounce, fmtDist, shareText 
 import { t, fmt, curLang } from './i18n.js';
 import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
-import { loadAllProducts, openDrawer } from './stores.js';
+import { ensureSearchProducts, ensureProductsFor, viewportStoreIds, openDrawer } from './stores.js';
 import { icon } from './icons.js';
 
 // Strong Arabic-aware normalization so the same product typed/stored with
@@ -18,12 +18,25 @@ const norm = s => (s || '').toLowerCase().trim()
   .replace(/\s+/g, ' ');
 const travelCost = distKm => distKm == null ? null : Math.round(2 * distKm * S.travelCost);
 
+/* Bounded product loading for compare/basket/watchlist (round 17):
+   viewport stores' products + server-index widening for the query or
+   basket item names — never a whole-products download. */
+async function ensureCompareProducts(query = '') {
+  if (query) await ensureSearchProducts(query).catch(() => {});
+  else await ensureProductsFor(viewportStoreIds(), 200).catch(() => {});
+}
+async function ensureBasketProducts() {
+  await ensureProductsFor(viewportStoreIds(), 200).catch(() => {});
+  for (const item of S.basket.slice(0, 12)) await ensureSearchProducts(item.name).catch(() => {});
+  await ensureProductsFor(S.watchlist.map(w => w.storeId), 50).catch(() => {});
+}
+
 /* ═══════════ PRICE COMPARISON ═══════════ */
 export async function searchPrices(query) {
   const q = norm(query);
   if (q.length < 2) { $('comp-results').innerHTML = `<div class="comp-summary">${t.typeMore}</div>`; $('comp-summary').textContent = ''; return; }
   $('comp-results').innerHTML = `<div class="spinner"></div>`;
-  if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
+  await ensureCompareProducts(query);
   const results = [];
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     const store = S.stores[sid]; if (!store) continue;
@@ -298,8 +311,8 @@ export function renderWatchlist() {
 export function initCompareEvents() {
   $('btn-compare').addEventListener('click', () => openSheet('comp-sheet'));
   $('menu-compare').addEventListener('click', () => { closeSheet('account-sheet'); openSheet('comp-sheet'); });
-  $('btn-basket').addEventListener('click', async () => { if (!S.allProductsLoaded) await loadAllProducts().catch(() => {}); renderBasket(); openSheet('basket-sheet'); });
-  $('menu-basket').addEventListener('click', async () => { closeSheet('account-sheet'); if (!S.allProductsLoaded) await loadAllProducts().catch(() => {}); renderBasket(); openSheet('basket-sheet'); });
+  $('btn-basket').addEventListener('click', async () => { await ensureBasketProducts(); renderBasket(); openSheet('basket-sheet'); });
+  $('menu-basket').addEventListener('click', async () => { closeSheet('account-sheet'); await ensureBasketProducts(); renderBasket(); openSheet('basket-sheet'); });
   $('menu-watch').addEventListener('click', () => { closeSheet('account-sheet'); renderWatchlist(); openSheet('watch-sheet'); });
 
   const onComp = debounce(v => searchPrices(v), 500);
@@ -333,7 +346,7 @@ export function initCompareEvents() {
   $('basket-search').addEventListener('input', debounce(async e => {
     const q = norm(e.target.value);
     if (q.length < 2) { $('basket-suggest').innerHTML = ''; return; }
-    if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
+    await ensureCompareProducts(e.target.value);
     const names = basketSuggestions(q);
     $('basket-suggest').innerHTML = names.map(n =>
       `<button class="basket-suggest-item" data-suggest="${esc(n)}"><span>${icon('plus')}</span><span style="flex:1">${esc(n)}</span></button>`).join('');

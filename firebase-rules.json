@@ -15,6 +15,13 @@
    ".read": true,
    ".write": "auth != null"
   },
+  "product_index": {
+   ".read": true,
+   ".indexOn": ["name_lc", "storeId"],
+   "$pid": {
+    ".write": "auth != null && (root.child('stores').child(newData.child('storeId').val()).child('owner').val() === auth.uid || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+   }
+  },
   "ai_corrections": {
    ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
    "$cid": {
@@ -83,6 +90,7 @@
    ".read": true
   },
   "reports": {
+   ".indexOn": ["ts", "storeId"],
    "$rid": {
     ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid)",
     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && root.child('stores').child(data.child('storeId').val()).child('owner').val() === auth.uid))"
@@ -114,6 +122,7 @@
    }
   },
   "stores": {
+   ".indexOn": ["geohash", "location/lat", "owner"],
    "$sid": {
     ".validate": "newData.hasChildren(['name', 'owner'])",
     ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",

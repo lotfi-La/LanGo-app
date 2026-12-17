@@ -12,7 +12,7 @@ import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
 import { pickAndProcessImage } from './image-editor.js';
-import { openDrawer } from './stores.js';
+import { openDrawer, ensureStore } from './stores.js';
 
 let postStars = null, linkedStoreId = null, pendingPostImgData = null, groupCity = null;
 let allPostsCache = [];
@@ -499,7 +499,7 @@ export function initCommunityEvents() {
     const join = e.target.closest('[data-join]');
     if (join) { e.stopPropagation(); toggleJoin(join.dataset.join); return; }
     const men = e.target.closest('[data-mentioned]');
-    if (men) { showScreen('customer'); setTab('map'); flyToStore(men.dataset.mentioned); setTimeout(() => openDrawer(men.dataset.mentioned), 750); return; }
+    if (men) { showScreen('customer'); setTab('map'); document.body.dataset.tab = 'map'; const s = await ensureStore(men.dataset.mentioned); if (s) { flyToStore(men.dataset.mentioned); setTimeout(() => openDrawer(men.dataset.mentioned), 750); } return; }
     const g = e.target.closest('[data-group]');
     if (g) { openGroup(g.dataset.group); return; }
     const like = e.target.closest('[data-like]');
@@ -535,12 +535,12 @@ export function initCommunityEvents() {
       return;
     }
     const gps = e.target.closest('[data-post-gps]');
-    if (gps) { showScreen('customer'); setTab('map'); startNavigation(gps.dataset.postGps); return; }
+    if (gps) { showScreen('customer'); setTab('map'); document.body.dataset.tab = 'map'; const s = await ensureStore(gps.dataset.postGps); if (s) startNavigation(gps.dataset.postGps); return; }
     const ps = e.target.closest('[data-post-store]');
     if (ps) {
-      showScreen('customer'); setTab('map');
-      flyToStore(ps.dataset.postStore);
-      setTimeout(() => openDrawer(ps.dataset.postStore), 750);
+      showScreen('customer'); setTab('map'); document.body.dataset.tab = 'map';
+      const s = await ensureStore(ps.dataset.postStore);
+      if (s) { flyToStore(ps.dataset.postStore); setTimeout(() => openDrawer(ps.dataset.postStore), 750); }
       return;
     }
     const pick = e.target.closest('[data-pick]');

@@ -2,6 +2,40 @@
 // price_history/, reports/, views/ — v1 ignores unknown nodes, so both can coexist.
 // Demo mode (?demo=1) uses a local seeded dataset and never touches production.)
 import { FIREBASE_CONFIG, DEMO, CACHE_KEY, CACHE_TTL } from './config.js';
+import { geohashEncode, boundsContain, normSearch, calcDist } from './utils.js';
+
+/* Round 17 — viewport loading. The client NEVER reads the whole stores
+   or products tree: stores load by geohash-prefix cells covering the
+   padded map viewport (each query limitToFirst-bounded, merged cap 500),
+   products load per store on demand, and global product search widens
+   through the product_index prefix query instead of a full download.
+   Legacy stores saved before geohash existed are covered by a bounded
+   latitude-band fallback query (orderByChild('location/lat')) merged
+   into the same result; every store save now writes its geohash, so
+   the fallback naturally empties as merchants re-save. */
+export const VIEWPORT_STORE_CAP = 500;
+const productIndexEntry = (storeId, pid, data) => ({
+  name_lc: normSearch(data.name || ''),
+  name: data.name || '',
+  storeId, pid,
+  price: (data.offer_price != null && data.offer_price < data.price) ? data.offer_price : (data.price ?? null),
+  barcode: data.barcode || null,
+  updated_at: Date.now()
+});
+/* Suffix-token index entries: RTDB only supports prefix ranges, so a
+   product also gets one entry per name-token suffix («حليب كانديا 1ل»
+   → 'حليب كانديا 1ل', 'كانديا 1ل', '1ل'). Searching any word of the
+   name then prefix-matches. Bounded: ≤4 entries per product. */
+function productIndexEntries(storeId, pid, data) {
+  const base = productIndexEntry(storeId, pid, data);
+  const tokens = base.name_lc.split(' ').filter(Boolean).slice(0, 4);
+  const out = {};
+  tokens.forEach((_, i) => {
+    out[i === 0 ? pid : `${pid}__${i}`] = { ...base, name_lc: tokens.slice(i).join(' ') };
+  });
+  if (!tokens.length) out[pid] = base;
+  return out;
+}
 
 /* ── offline cache (stores + products) ── */
 export function saveToCache(stores) {
@@ -71,37 +105,120 @@ class FirebaseData {
     this._pending.forEach(fn => { try { fn(); } catch (e) { console.error('[DATA]', e); } });
     this._pending = [];
   }
-  onStores(cb, errCb) {
-    this._whenReady(() => {
-      const { ref, onValue } = this.D;
-      onValue(ref(this.db, 'stores'), s => cb(s.val() || {}), e => errCb && errCb(e));
-    });
+  /* Viewport store load: geohash-prefix queries for the missing cells +
+     bounded latitude-band fallback for pre-geohash stores. Returns
+     {stores, queries, fetched} — every query is limitToFirst-bounded
+     and the merged result is capped (nearest to viewport centre win). */
+  async getStoresInCells(cells, bounds, cap = VIEWPORT_STORE_CAP) {
+    const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
+    const merged = {};
+    let queries = 0, fetched = 0;
+    const perCell = Math.max(50, Math.ceil(cap / Math.max(1, cells.length)));
+    await Promise.all(cells.map(async cell => {
+      queries++;
+      try {
+        const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), startAt(cell), endAt(cell + '\uf8ff'), limitToFirst(perCell)));
+        const v = s.val() || {};
+        fetched += Object.keys(v).length;
+        Object.assign(merged, v);
+      } catch { /* a failed cell retries on the next move */ }
+    }));
+    // Legacy fallback: stores without a geohash field yet.
+    queries++;
+    try {
+      const s = await get(query(ref(this.db, 'stores'), orderByChild('location/lat'), startAt(bounds.south), endAt(bounds.north), limitToFirst(cap)));
+      const v = s.val() || {};
+      fetched += Object.keys(v).length;
+      for (const [id, st] of Object.entries(v)) {
+        if (!merged[id] && st.location && boundsContain(bounds, st.location.lat, st.location.lng)) merged[id] = st;
+      }
+    } catch { /* fallback is best-effort */ }
+    let stores = merged;
+    const ids = Object.keys(merged);
+    if (ids.length > cap) {
+      const cLat = (bounds.south + bounds.north) / 2, cLng = (bounds.west + bounds.east) / 2;
+      ids.sort((a, b) => calcDist(cLat, cLng, merged[a].location?.lat ?? 0, merged[a].location?.lng ?? 0) - calcDist(cLat, cLng, merged[b].location?.lat ?? 0, merged[b].location?.lng ?? 0));
+      stores = {};
+      for (const id of ids.slice(0, cap)) stores[id] = merged[id];
+    }
+    return { stores, queries, fetched };
   }
-  async refreshStores() {
-    const { ref, get } = this.D;
-    const s = await get(ref(this.db, 'stores'));
-    return s.val() || {};
+  async getStore(id) {
+    const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
+    return s.exists() ? s.val() : null;
+  }
+  /* Admin pagination: bounded pages by key — never one full-tree read. */
+  async getStoresPage(afterKey = null, limit = 100) {
+    const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
+    const q = afterKey
+      ? query(ref(this.db, 'stores'), orderByKey(), startAfter(afterKey), limitToFirst(limit))
+      : query(ref(this.db, 'stores'), orderByKey(), limitToFirst(limit));
+    const s = await get(q);
+    const stores = s.val() || {};
+    const keys = Object.keys(stores);
+    return { stores, lastKey: keys.length ? keys[keys.length - 1] : afterKey, done: keys.length < limit };
+  }
+  /* Server-side product-name prefix search over product_index (RTDB
+     prefix range on name_lc; substring search stays local to the
+     loaded region). Bounded: ≤2 queries × limit. */
+  async searchProductIndex(qNorm, limit = 50) {
+    const q = normSearch(qNorm);
+    if (!q) return [];
+    const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
+    const prefixes = [q];
+    const firstTok = q.split(' ')[0];
+    if (firstTok && firstTok !== q && firstTok.length >= 2) prefixes.push(firstTok);
+    const out = new Map();
+    for (const p of prefixes) {
+      try {
+        const s = await get(query(ref(this.db, 'product_index'), orderByChild('name_lc'), startAt(p), endAt(p + '\uf8ff'), limitToFirst(limit)));
+        for (const [pid, e] of Object.entries(s.val() || {})) if (!out.has(pid)) out.set(pid, { pid, ...e });
+      } catch { /* index not readable yet (rules) → local search only */ }
+    }
+    return [...out.values()].slice(0, limit);
+  }
+  async countProductIndex(maxPages = 40) {
+    const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
+    const seen = new Set(); let after = null, capped = false;
+    for (let i = 0; i < maxPages; i++) {
+      const q = after ? query(ref(this.db, 'product_index'), orderByKey(), startAfter(after), limitToFirst(500)) : query(ref(this.db, 'product_index'), orderByKey(), limitToFirst(500));
+      const s = await get(q).catch(() => null);
+      const keys = Object.keys(s?.val() || {});
+      keys.forEach(k => seen.add(k.split('__')[0])); // suffix entries share a pid
+      if (keys.length < 500) return { count: seen.size, capped };
+      after = keys[keys.length - 1];
+      if (i === maxPages - 1) capped = true;
+    }
+    return { count: seen.size, capped };
   }
   async getProducts(storeId) {
     const { ref, get } = this.D;
     const s = await get(ref(this.db, `products/${storeId}`));
     return s.val() || {};
   }
-  async getAllProducts() {
-    const { ref, get } = this.D;
-    const s = await get(ref(this.db, 'products'));
-    return s.val() || {};
-  }
   async saveStore(data, existingId) {
     const { ref, set, push } = this.D;
     let sid = existingId;
     if (!sid) sid = push(ref(this.db, 'stores')).key;
+    // Geohash powers viewport queries (round 17); written on every save.
+    if (data.location?.lat != null && data.location?.lng != null)
+      data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
     await set(ref(this.db, `stores/${sid}`), data);
     await set(ref(this.db, `sellers/${data.owner}/stores/${sid}`), true);
     return sid;
   }
   async deleteStore(sid, ownerUid) {
-    const { ref, remove } = this.D;
+    const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
+    // Clean this store's product_index entries incl. suffix keys.
+    try {
+      const prods = await this.getProducts(sid);
+      await Promise.all(Object.keys(prods).map(async pid => {
+        const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8))).catch(() => null);
+        const keys = [];
+        snap?.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.push(c.key); });
+        await Promise.all(keys.map(k => remove(ref(this.db, `product_index/${k}`)).catch(() => {})));
+      }));
+    } catch { /* index cleanup is best-effort */ }
     await Promise.all([
       remove(ref(this.db, `stores/${sid}`)),
       remove(ref(this.db, `products/${sid}`)),
@@ -136,11 +253,22 @@ class FirebaseData {
         { name: data.name, image_url: idxImg, brand: data.brand || null, updated_at: Date.now() });
     }
     const all = await this._syncProductNames(storeId);
+    // Global search index (round 17): name-suffix prefixes → store/product.
+    try {
+      await Promise.all(Object.entries(productIndexEntries(storeId, pid, data))
+        .map(([k, e]) => set(ref(this.db, `product_index/${k}`), e)));
+    } catch { /* index write best-effort until rules publish */ }
     return { pid, all };
   }
   async deleteProduct(storeId, pid) {
-    const { ref, remove } = this.D;
+    const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
     await remove(ref(this.db, `products/${storeId}/${pid}`));
+    try {
+      const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8)));
+      const keys = [];
+      snap.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.push(c.key); });
+      await Promise.all(keys.map(k => remove(ref(this.db, `product_index/${k}`)).catch(() => {})));
+    } catch { /* ignore */ }
     return this._syncProductNames(storeId);
   }
   async getPriceHistory(storeId, pid) {
@@ -280,7 +408,9 @@ class FirebaseData {
   }
   async reportPrice(data) { return this.D.push(this.D.ref(this.db, 'reports'), data).key; }
   async getReports() {
-    const s = await this.D.get(this.D.ref(this.db, 'reports'));
+    // Bounded: newest 200 reports only (round 17 — no unbounded node reads).
+    const { ref, get, query, orderByChild, limitToLast } = this.D;
+    const s = await get(query(ref(this.db, 'reports'), orderByChild('ts'), limitToLast(200)));
     if (!s.exists()) return [];
     return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
@@ -300,6 +430,16 @@ class FirebaseData {
       const s = await this.D.get(this.D.ref(this.db, storeId ? `price_confirmations/${storeId}` : 'price_confirmations'));
       return s.exists() ? s.val() : {};
     } catch { return {}; }
+  }
+  /* Confirmations for a bounded set of stores (the loaded viewport) —
+     replaces the old whole-node read (round 17). */
+  async getConfirmationsFor(storeIds) {
+    const out = {};
+    await Promise.all((storeIds || []).map(async id => {
+      const v = await this.getConfirmations(id);
+      if (Object.keys(v).length) out[id] = v;
+    }));
+    return out;
   }
   async getStoreReports(storeId) {
     const all = await this.getReports();
@@ -390,10 +530,6 @@ class FirebaseData {
   /* ── admin: VIP / suspension flags ── */
   async setStoreFlags(sid, flags) {
     await this.D.update(this.D.ref(this.db, `stores/${sid}`), { ...flags, updated_at: Date.now() });
-  }
-  async getAllViews() {
-    const s = await this.D.get(this.D.ref(this.db, 'views'));
-    return s.exists() ? s.val() : {};
   }
 }
 
@@ -500,29 +636,90 @@ class DemoData {
     try { this.db = JSON.parse(localStorage.getItem(DEMO_KEY)) || demoSeed(); }
     catch { this.db = demoSeed(); }
     if (!this.db.admins) this.db.admins = { 'demo-uid': true }; // migrate pre-admins demo saves
+    // Round 17 migration: geohash on every store + product_index entries,
+    // mirroring what live saves now write.
+    for (const s of Object.values(this.db.stores || {}))
+      if (s.location?.lat != null && !s.geohash) s.geohash = geohashEncode(s.location.lat, s.location.lng, 9);
+    if (!this.db.product_index) {
+      this.db.product_index = {};
+      for (const [sid, prods] of Object.entries(this.db.products || {}))
+        for (const [pid, p] of Object.entries(prods)) Object.assign(this.db.product_index, productIndexEntries(sid, pid, p));
+    }
     this.user = null; this.authCbs = []; this.storesCbs = [];
     this._save();
   }
   _save() { try { localStorage.setItem(DEMO_KEY, JSON.stringify(this.db)); } catch { /* ignore */ } }
   _emitStores() { this.storesCbs.forEach(cb => cb(structuredClone(this.db.stores))); }
   async init() { /* nothing */ }
-  onStores(cb) { this.storesCbs.push(cb); setTimeout(() => cb(structuredClone(this.db.stores)), 60); }
-  refreshStores() { const snap = structuredClone(this.db.stores); this.storesCbs.forEach(cb => cb(snap)); }
+  /* Viewport load (demo mirror): only stores inside the requested cells
+     leave the "database" — same contract as the live geohash queries. */
+  async getStoresInCells(cells, bounds, cap = VIEWPORT_STORE_CAP) {
+    const prefixes = cells || [];
+    const stores = {};
+    let fetched = 0;
+    for (const [id, s] of Object.entries(this.db.stores)) {
+      if (!s.location) continue;
+      const gh = s.geohash || geohashEncode(s.location.lat, s.location.lng, 9);
+      if (!prefixes.some(c => gh.startsWith(c))) continue;
+      fetched++;
+      stores[id] = structuredClone(s);
+    }
+    let out = stores;
+    const ids = Object.keys(stores);
+    if (ids.length > cap) {
+      const cLat = (bounds.south + bounds.north) / 2, cLng = (bounds.west + bounds.east) / 2;
+      ids.sort((a, b) => calcDist(cLat, cLng, stores[a].location.lat, stores[a].location.lng) - calcDist(cLat, cLng, stores[b].location.lat, stores[b].location.lng));
+      out = {};
+      for (const id of ids.slice(0, cap)) out[id] = stores[id];
+    }
+    return { stores: out, queries: prefixes.length + 1, fetched };
+  }
+  async getStore(id) { return this.db.stores[id] ? structuredClone(this.db.stores[id]) : null; }
+  async getStoresPage(afterKey = null, limit = 100) {
+    const keys = Object.keys(this.db.stores).sort();
+    const start = afterKey ? keys.indexOf(afterKey) + 1 : 0;
+    const page = keys.slice(start, start + limit);
+    const stores = {};
+    for (const k of page) stores[k] = structuredClone(this.db.stores[k]);
+    return { stores, lastKey: page.length ? page[page.length - 1] : afterKey, done: start + page.length >= keys.length };
+  }
+  async searchProductIndex(qNorm, limit = 50) {
+    const q = normSearch(qNorm);
+    if (!q) return [];
+    const prefixes = [q];
+    const firstTok = q.split(' ')[0];
+    if (firstTok && firstTok !== q && firstTok.length >= 2) prefixes.push(firstTok);
+    const out = [], seen = new Set();
+    for (const e of Object.values(this.db.product_index || {})) {
+      if (prefixes.some(p => (e.name_lc || '').startsWith(p)) && !seen.has(e.pid)) { seen.add(e.pid); out.push(structuredClone(e)); }
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  async countProductIndex() {
+    const seen = new Set(Object.keys(this.db.product_index || {}).map(k => k.split('__')[0]));
+    return { count: seen.size, capped: false };
+  }
   async getProducts(sid) { return structuredClone(this.db.products[sid] || {}); }
-  async getAllProducts() { return structuredClone(this.db.products); }
   async saveStore(data, existingId) {
-    const sid = existingId || 's' + Date.now().toString(36);
+    const sid = existingId || 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    if (data.location?.lat != null && data.location?.lng != null)
+      data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
     this.db.stores[sid] = { ...(this.db.stores[sid] || {}), ...data };
     this._save(); this._emitStores();
     return sid;
   }
   async deleteStore(sid) {
+    if (this.db.product_index) {
+      const pids = new Set(Object.keys(this.db.products[sid] || {}));
+      for (const k of Object.keys(this.db.product_index)) if (pids.has(k.split('__')[0])) delete this.db.product_index[k];
+    }
     delete this.db.stores[sid]; delete this.db.products[sid]; delete this.db.ratings[sid];
     this._save(); this._emitStores();
   }
   async saveProduct(storeId, data, existingId, prevPrice) {
     this.db.products[storeId] = this.db.products[storeId] || {};
-    const pid = existingId || 'p' + Date.now().toString(36);
+    const pid = existingId || 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     this.db.products[storeId][pid] = data;
     const eff = data.offer_price && data.offer_price < data.price ? data.offer_price : data.price;
     if (!data.hide_price && eff > 0 && eff !== prevPrice) {
@@ -533,11 +730,14 @@ class DemoData {
       this.db.barcode_index[data.barcode] = { name: data.name, image_url: data.image_url || this.db.barcode_index[data.barcode]?.image_url || null, brand: data.brand || null, updated_at: Date.now() };
     if (this.db.stores[storeId])
       this.db.stores[storeId].product_names = Object.values(this.db.products[storeId]).map(p => p.name).filter(Boolean);
+    this.db.product_index = this.db.product_index || {};
+    Object.assign(this.db.product_index, productIndexEntries(storeId, pid, data));
     this._save(); this._emitStores();
     return { pid, all: structuredClone(this.db.products[storeId]) };
   }
   async deleteProduct(storeId, pid) {
     delete this.db.products[storeId]?.[pid];
+    if (this.db.product_index) for (const k of Object.keys(this.db.product_index)) if (k === pid || k.startsWith(pid + '__')) delete this.db.product_index[k];
     if (this.db.stores[storeId])
       this.db.stores[storeId].product_names = Object.values(this.db.products[storeId] || {}).map(p => p.name).filter(Boolean);
     this._save(); this._emitStores();
@@ -609,7 +809,7 @@ class DemoData {
     this.db.ai_corrections['c' + Date.now() + Math.floor(Math.random() * 999)] = { ...record, uid: this.user?.uid || null };
   }
   async reportPrice(data) { const id = 'r' + Date.now().toString(36); this.db.reports[id] = data; this._save(); return id; }
-  async getReports() { return Object.entries(this.db.reports).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts); }
+  async getReports() { return Object.entries(this.db.reports).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts).slice(0, 200); }
   async deleteReport(id) { delete this.db.reports[id]; this._save(); }
   /* ── price confirmations + report loop (round 12) ── */
   async confirmPrice(storeId, pid) {
@@ -626,6 +826,14 @@ class DemoData {
   async getConfirmations(storeId) {
     const all = this.db.price_confirmations || {};
     return storeId ? (all[storeId] || {}) : structuredClone(all);
+  }
+  async getConfirmationsFor(storeIds) {
+    const out = {};
+    for (const id of storeIds || []) {
+      const v = this.db.price_confirmations?.[id];
+      if (v && Object.keys(v).length) out[id] = structuredClone(v);
+    }
+    return out;
   }
   async getStoreReports(storeId) {
     return (await this.getReports()).filter(r => r.storeId === storeId);
@@ -683,7 +891,6 @@ class DemoData {
   async getRequests() { return Object.entries(this.db.requests || {}).map(([id, r]) => ({ id, ...structuredClone(r) })).sort((a, b) => b.ts - a.ts); }
   async deleteRequest(id) { delete this.db.requests?.[id]; this._save(); }
   async setStoreFlags(sid, flags) { if (this.db.stores[sid]) { Object.assign(this.db.stores[sid], flags, { updated_at: Date.now() }); this._save(); this._emitStores(); } }
-  async getAllViews() { return structuredClone(this.db.views || {}); }
 }
 
 export const Data = DEMO ? new DemoData() : new FirebaseData();

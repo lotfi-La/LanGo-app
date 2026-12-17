@@ -44,13 +44,90 @@ export function timeSince(ts, lang = 'ar') {
 export const exactDate = ts => ts ? new Date(ts).toLocaleString('ar-DZ', { dateStyle: 'medium', timeStyle: 'short' }) : '';
 
 // Correct Arabic pluralization for store counts (audit fix: "1 محلات متاحة" → "محل واحد متاح")
+// Round 17: counts are viewport-scoped — stores load per map region, so the
+// copy says «في هذه المنطقة» / "in this area", never a global total.
 export function storesAvailText(n, lang = 'ar') {
-  if (lang !== 'ar') return `${n} store${n === 1 ? '' : 's'} available`;
-  if (n === 0) return 'لا محلات متاحة';
-  if (n === 1) return 'محل واحد متاح';
-  if (n === 2) return 'محلان متاحان';
-  if (n <= 10) return `${n} محلات متاحة`;
-  return `${n} محلًا متاحًا`;
+  if (lang !== 'ar') return n === 0 ? 'No stores in this area' : `${n} store${n === 1 ? '' : 's'} in this area`;
+  if (n === 0) return 'لا محلات في هذه المنطقة';
+  if (n === 1) return 'محل واحد في هذه المنطقة';
+  if (n === 2) return 'محلان في هذه المنطقة';
+  if (n <= 10) return `${n} محلات في هذه المنطقة`;
+  return `${n} محلًا في هذه المنطقة`;
+}
+
+/* ── search normalization (shared: product_index writer + query side) ──
+   Lowercase, strip Latin accents + Arabic diacritics/tatweel, unify
+   ة/ه، ى/ي، hamza forms — index keys and queries must normalize
+   identically or prefix search misses. */
+export const normSearch = s => String(s ?? '')
+  .toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+  .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+  .replace(/\s+/g, ' ').trim();
+
+/* ── geohash (round 17 viewport loading) ──
+   Stores carry a full-precision geohash; viewport loads query RTDB by
+   geohash prefix cells covering the padded bounds, so the client never
+   downloads the whole stores tree. */
+const GH32 = '0123456789bcdefghjkmnpqrstuvwxyz';
+export function geohashEncode(lat, lng, precision = 9) {
+  let la = [-90, 90], lo = [-180, 180], hash = '', bit = 0, ch = 0, even = true;
+  while (hash.length < precision) {
+    if (even) { const mid = (lo[0] + lo[1]) / 2; if (lng >= mid) { ch |= 1 << (4 - bit); lo[0] = mid; } else lo[1] = mid; }
+    else { const mid = (la[0] + la[1]) / 2; if (lat >= mid) { ch |= 1 << (4 - bit); la[0] = mid; } else la[1] = mid; }
+    even = !even;
+    if (bit < 4) bit++; else { hash += GH32[ch]; bit = 0; ch = 0; }
+  }
+  return hash;
+}
+export function geohashCellBounds(cell) {
+  let la = [-90, 90], lo = [-180, 180], even = true;
+  for (const c of cell) {
+    const cd = GH32.indexOf(c);
+    for (let mask = 16; mask > 0; mask >>= 1) {
+      if (even) { const mid = (lo[0] + lo[1]) / 2; if (cd & mask) lo[0] = mid; else lo[1] = mid; }
+      else { const mid = (la[0] + la[1]) / 2; if (cd & mask) la[0] = mid; else la[1] = mid; }
+      even = !even;
+    }
+  }
+  return { south: la[0], north: la[1], west: lo[0], east: lo[1] };
+}
+/* Geohash prefixes covering {south,north,west,east} at a precision chosen
+   by zoom (cell ≈ viewport/4). Capped at 64 cells: precision drops until
+   the cover fits, so a world view queries a handful of big cells. */
+export function cellsForBounds(b, zoom = 12) {
+  let precision = zoom >= 15 ? 6 : zoom >= 11 ? 5 : zoom >= 8 ? 4 : zoom >= 5 ? 3 : 2;
+  const cover = p => {
+    const cells = new Set();
+    // step by cell size derived from a sample cell at this precision
+    const sample = geohashCellBounds(geohashEncode(b.south, b.west, p));
+    const dLat = Math.max(1e-9, sample.north - sample.south), dLng = Math.max(1e-9, sample.east - sample.west);
+    const latSteps = Math.min(40, Math.ceil((b.north - b.south) / dLat) + 1);
+    const lngSteps = Math.min(40, Math.ceil((b.east - b.west) / dLng) + 1);
+    for (let i = 0; i <= latSteps; i++) {
+      const lat = Math.min(89.999, b.south + i * dLat);
+      for (let j = 0; j <= lngSteps; j++) {
+        let lng = b.west + j * dLng;
+        if (lng > 180) lng -= 360;
+        cells.add(geohashEncode(lat, lng, p));
+        if (cells.size > 64) return cells;
+      }
+    }
+    return cells;
+  };
+  let cells = cover(precision);
+  while (cells.size > 64 && precision > 1) { precision--; cells = cover(precision); }
+  return [...cells];
+}
+export const boundsContain = (b, lat, lng) => !!b && lat >= b.south && lat <= b.north &&
+  (b.west <= b.east ? (lng >= b.west && lng <= b.east) : (lng >= b.west || lng <= b.east));
+export function padBounds(b, ratio = 0.3) {
+  const dLat = (b.north - b.south) * ratio, dLng = (b.east - b.west) * ratio;
+  return {
+    south: Math.max(-85, b.south - dLat), north: Math.min(85, b.north + dLat),
+    west: b.west - dLng, east: b.east + dLng
+  };
 }
 export function postsText(n, lang = 'ar') {
   if (lang !== 'ar') return `${n} post${n === 1 ? '' : 's'}`;

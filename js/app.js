@@ -8,7 +8,7 @@ import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI, flyToStore } from './map.js';
-import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllProducts, loadRatingsSummaries, renderFavorites, loadTrustData, openDrawer } from './stores.js';
+import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
@@ -95,7 +95,8 @@ async function submitRating() {
     await Data.setRating(ratingStoreId, getUserId(), { stars, comment: $('rating-comment').value.trim(), ts: Date.now() });
     closeSheet('rating-sheet');
     toast(t.ratingThanks);
-    loadRatingsSummaries().then(renderStoreList);
+    delete S.ratingsCache[ratingStoreId]; // force a fresh summary for the rated store
+    loadRatingsSummaries([ratingStoreId]).then(renderStoreList);
   } catch (e) { toast(saveErrText(e)); }
   finally { setBusy(btn, false); }
 }
@@ -286,6 +287,12 @@ async function boot() {
   const TABS = ['map', 'stores', 'community', 'account'];
   const currentTab = () => document.querySelector('.pill-btn.active')?.dataset.tab || 'map';
   function goTab(tab, dir = 0) {
+    // body[data-tab] drives map-chrome visibility (round 17): on the
+    // Stores tab (mobile) the map FABs/zoom/attribution hide so they
+    // never float over store cards.
+    if (tab !== 'account') document.body.dataset.tab = tab;
+    const lp = document.getElementById('layers-pop');
+    if (lp && tab !== 'map') lp.hidden = true;
     if (tab === 'map') {
       showScreen('customer'); setTab('map');
       document.getElementById('side-panel').classList.remove('open');
@@ -511,19 +518,21 @@ async function boot() {
     if (splashDone) return;
     splashDone = true;
     $('splash').classList.remove('active');
+    document.body.dataset.tab = 'map';
     showScreen('customer'); setTab('map');
     initMap();
-    setTimeout(() => { getMap()?.invalidateSize(true); renderPins(); fitStores(); }, 200);
+    setTimeout(() => { getMap()?.invalidateSize(true); renderPins(); }, 200);
     initOnboarding();
     if (localStorage.getItem('lango_welcomed_v2')) requestLocation(true);
     // Group deep link (#group/<gid>) — how private groups are reached to request joining
     const gm = location.hash.match(/^#group\/(.+)$/);
     if (gm) openGroup(decodeURIComponent(gm[1]));
     // Store deep link (#store/<id>) — target of the printed store QR.
+    // The store may be outside the loaded regions: fetch it by id.
     const sm = location.hash.match(/^#store\/(.+)$/);
     if (sm) {
       const sid = decodeURIComponent(sm[1]);
-      if (S.stores[sid]) { flyToStore(sid); openDrawer(sid); }
+      ensureStore(sid).then(s => { if (s) { flyToStore(sid); openDrawer(sid); } }).catch(() => {});
     }
   };
   let splashDone = false;
@@ -531,14 +540,17 @@ async function boot() {
   $('splash').addEventListener('click', endSplash);
   setTimeout(endSplash, 1400);
 
-  // data — cache-first paint (instant UI from last session), then live updates
+  // data — cache-first paint (instant UI from last session), then
+  // viewport loading (round 17): stores load per map region, never as
+  // one whole-tree download.
   renderCatRow();
   renderStoreList();
   const cached = loadFromCache();
   if (cached?.stores && Object.keys(cached.stores).length) {
     S.stores = cached.stores;
     S.productsCache = cached.products || {};
-    renderStoreList(); renderOffers(); renderPins(); fitStores();
+    for (const sid of Object.keys(S.productsCache)) S.productsLoadedFor.add(sid);
+    renderStoreList(); renderOffers(); renderPins();
     if (cached.isStale) toast(t.staleData, 3500);
   }
   try {
@@ -548,37 +560,23 @@ async function boot() {
     const cached = loadFromCache();
     if (cached) {
       S.stores = cached.stores; S.productsCache = cached.products || {};
+      for (const sid of Object.keys(S.productsCache)) S.productsLoadedFor.add(sid);
       renderStoreList(); renderOffers(); renderPins(); fitStores();
       showOfflineBanner();
     } else toast(t.loadErr);
     return;
   }
-  let firstLoad = true;
-  const handleStores = stores => {
-    S.stores = stores;
-    saveToCache(stores);
-    renderStoreList();
-    emit('stores:changed');
-    if (firstLoad) {
-      firstLoad = false;
-      fitStores();
-      loadAllProducts().catch(() => {});
-      loadRatingsSummaries().catch(() => {});
-      loadTrustData().catch(() => {});
-      renderGroups().catch(() => {});
-    }
+  // Initial region load once the map exists (map:ready may have fired
+  // before Data.init resolved — handle both orders).
+  let initialLoaded = false;
+  const startInitialLoad = () => {
+    if (initialLoaded || !getMap()) return;
+    initialLoaded = true;
+    loadInitialViewport().catch(() => {});
+    renderGroups().catch(() => {});
   };
-  Data.onStores(handleStores, () => {
-    const cached = loadFromCache();
-    if (cached) {
-      S.stores = cached.stores; S.productsCache = cached.products || {};
-      renderStoreList(); renderOffers(); renderPins(); fitStores();
-      showOfflineBanner();
-    }
-  });
-  on('stores:refresh', async () => {
-    try { const s = await Data.refreshStores(); if (s && typeof s === 'object') handleStores(s); } catch {}
-  });
+  on('map:ready', startInitialLoad);
+  startInitialLoad();
   if (!navigator.onLine) showOfflineBanner();
   on('auth:changed', renderAccount);
   on('favorites', () => { $('menu-fav-n').textContent = S.favorites.length || ''; });

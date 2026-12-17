@@ -107,7 +107,19 @@ function statusBadge(s) {
   if (s.status_mode === '24h') return `<span class="badge b-24h">${t.h24}</span>`;
   return storeIsOpen(s) ? `<span class="badge b-open">${t.open}</span>` : `<span class="badge b-closed">${t.closed}</span>`;
 }
-function renderSellerStores(ids) {
+let sellerStoresSeq = 0;
+async function renderSellerStores(ids) {
+  // Own stores may sit outside the loaded map regions (round 17):
+  // fetch any missing ones by id before rendering.
+  const missing = ids.filter(id => !S.stores[id]);
+  if (missing.length) {
+    const seq = ++sellerStoresSeq;
+    await Promise.all(missing.map(async id => {
+      const s = await Data.getStore(id).catch(() => null);
+      if (s) S.stores[id] = s;
+    }));
+    if (seq !== sellerStoresSeq) return;
+  }
   const el = $('my-stores-list');
   if (!ids.length) { el.innerHTML = emptyState('store', t.noStores, t.noStoresSub); $('inv-section').hidden = true; $('attention-box').hidden = true; return; }
   el.innerHTML = ids.map(id => {
@@ -255,7 +267,7 @@ function renderInventory() {
       <div class="inv-meta">
         <span class="avail-tag ${p.in_stock ? 'avail-yes' : 'avail-no'}">${p.in_stock ? t.inStock : t.outStock}</span>
         <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="${esc(t.colPrice)}">
-        <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}</span>
+        <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old"><bdi>${fmt(p.price)}</bdi></span>` : ''}</span>
         <span class="inv-views" data-views="${p.id}"></span>
         <span class="inv-acts">
           <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="${esc(t.editProduct)}" title="${esc(t.editProduct)}">${icon('pencil')}</button>
@@ -404,6 +416,8 @@ async function saveStore() {
   else data.created_at = S.stores[editingStoreId]?.created_at || Date.now();
   try {
     const sid = await Data.saveStore(data, editingStoreId);
+    S.stores[sid] = { ...(S.stores[sid] || {}), ...data }; // instant local merge; store:saved refetches canonical
+    emit('store:saved', { sid });
     closeSheet('store-form-sheet');
     toast(editingStoreId ? t.storeUpdated : t.storeAdded);
     pendingCoverData = null;
@@ -417,6 +431,7 @@ async function deleteStore(id) {
   if (!confirm(t.delStoreConfirm(s?.name || ''))) return;
   try {
     await Data.deleteStore(id, s?.owner);
+    emit('store:deleted', id);
     toast(t.storeDeleted);
     if (S.selectedSellerStoreId === id) { S.selectedSellerStoreId = null; $('inv-section').hidden = true; $('attention-box').hidden = true; $('seller-ratings').hidden = true; }
   } catch (e) { toast(saveErrText(e)); }
@@ -554,7 +569,8 @@ async function saveProduct() {
     const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, editingProductId, prev ? effPrice(prev) : null);
     sellerProducts = all;
     closeSheet('product-form-sheet');
-    toast(editingProductId ? t.prodUpdated : t.prodAdded);
+    // A barcode save teaches LanGo's index: the next scan finds it locally.
+    toast(data.barcode && !editingProductId ? t.bcSavedNext : editingProductId ? t.prodUpdated : t.prodAdded);
     renderInventory(); renderAttention();
     pendingImgData = null;
     emit('products:changed');
@@ -619,7 +635,7 @@ function exportCSV() {
 
 /* ═══════════ BARCODE (ZXing engine + multi-source lookup) ═══════════ */
 let scanner = null, torchOn = false;
-const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, upcitemdb: t.bcSourceUpc });
+const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, openbeautyfacts: t.bcSourceObf, upcitemdb: t.bcSourceUpc });
 function renderRecentScans() {
   const el = $('bc-recent'); if (!el) return;
   const rec = loadRecentScans();
@@ -628,6 +644,7 @@ function renderRecentScans() {
 }
 async function openScanner() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
+  scanBusy = false; scanHandledCode = '';
   $('barcode-modal').hidden = false;
   $('manual-barcode').value = '';
   $('bc-result').hidden = true;
@@ -649,7 +666,22 @@ async function closeScanner() {
   scanner = null; torchOn = false;
   $('barcode-modal').hidden = true;
 }
-async function handleScannedCode(code) {
+/* Single-shot result state (round 17): one decode → one lookup → a
+   result card with explicit actions. The camera holds the code (see
+   barcode.js); «مسح آخر» resumes. A busy/handled guard makes double
+   handling impossible even if an event slips through. */
+let scanBusy = false, scanHandledCode = '';
+function resumeScanning() {
+  scanHandledCode = '';
+  $('bc-result').hidden = true;
+  $('barcode-status').textContent = t.bcScanning;
+  scanner?.resume();
+}
+async function handleScannedCode(code, { force = false } = {}) {
+  if (scanBusy) return;
+  if (!force && code === scanHandledCode) return;
+  scanBusy = true;
+  scanHandledCode = code;
   $('barcode-status').textContent = t.bcFound(code);
   const res = $('bc-result');
   res.hidden = false;
@@ -659,12 +691,33 @@ async function handleScannedCode(code) {
   catch { out = { found: false, code }; }
   pushRecentScan({ code, name: out?.name || '' });
   renderRecentScans();
+  scanBusy = false;
   if (out?.found) {
-    res.innerHTML = `${icon('check-circle')} ${esc(out.name || code)}<span class="src">${esc(SRC_LABEL()[out.source] || '')}</span>`;
-    setTimeout(() => { closeScanner(); openProductFormWithBarcode(code, out); }, 900);
+    const img = safeImg(out.image_url);
+    res.innerHTML = `
+      <div class="bc-found-row">
+        ${img ? `<img class="bc-found-img" src="${esc(img)}" alt="" onerror="this.remove()">` : `<span class="bc-found-ico">${icon('package')}</span>`}
+        <span class="bc-found-txt"><b>${esc(out.name || code)}</b>
+        <span class="src">${esc(SRC_LABEL()[out.source] || '')} · <span class="num" dir="ltr">${esc(code)}</span></span></span>
+      </div>
+      ${img ? '' : `<div class="bc-hint-line">${esc(t.bcNoImageHint)}</div>`}
+      <div class="bc-actions">
+        <button class="btn-primary small" id="bc-use">${icon('plus')} ${esc(t.bcUseProduct)}</button>
+        <button class="btn-soft small" id="bc-again">${icon('scan-barcode')} ${esc(t.bcScanAnother)}</button>
+      </div>`;
+    $('bc-use').addEventListener('click', () => { closeScanner(); openProductFormWithBarcode(code, out); });
+    $('bc-again').addEventListener('click', resumeScanning);
   } else {
-    res.innerHTML = `${icon('alert-triangle')} ${esc(t.bcNotFound(code))}<br><button class="btn-primary small" id="bc-add-manual">${t.bcAddManual}</button>`;
+    res.innerHTML = `
+      <div class="bc-notfound">${icon('alert-triangle')} ${esc(t.bcNotFound(code))}</div>
+      <div class="bc-code-big num" dir="ltr">${esc(code)}</div>
+      <div class="bc-hint-line">${esc(t.bcNotFoundHint)}</div>
+      <div class="bc-actions">
+        <button class="btn-primary small" id="bc-add-manual">${icon('plus')} ${esc(t.bcAddManual)}</button>
+        <button class="btn-soft small" id="bc-again">${icon('scan-barcode')} ${esc(t.bcScanAnother)}</button>
+      </div>`;
     $('bc-add-manual').addEventListener('click', () => { closeScanner(); openProductFormWithBarcode(code, null); });
+    $('bc-again').addEventListener('click', resumeScanning);
   }
 }
 function openProductFormWithBarcode(code, info) {
@@ -676,6 +729,12 @@ function openProductFormWithBarcode(code, info) {
     $('p-name').dataset.barcode = code;
     if (info?.categoryGuess) { $('p-cat').value = info.categoryGuess; fillSubcat('p-subcat', info.categoryGuess); renderSpecs(info.categoryGuess); }
     if (info?.image_url) { $('p-img-url').value = info.image_url; applyExternalImageUrl(info.image_url); }
+    else {
+      // No database photo: invite the merchant's own — on save it
+      // becomes the barcode_index reference image for everyone.
+      const hint = $('p-img-url-err');
+      if (hint) { hint.hidden = false; hint.style.color = 'var(--muted)'; hint.textContent = t.bcNoImageHint; }
+    }
     setTimeout(() => $(display ? 'p-price' : 'p-name').focus(), 350);
   }, 300);
 }
@@ -791,6 +850,7 @@ function downloadImportSample() {
 
 /* ═══════════ RAPID SCAN (laser keyboard-wedge) ═══════════ */
 let rapidCount = 0, rapidBusy = false;
+let lastRapid = { code: '', at: 0 }; // identical code+Enter within 2s = one entry (round 17)
 function beep(ok = true) {
   try {
     const ctx = beep._ctx || (beep._ctx = new (window.AudioContext || window.webkitAudioContext)());
@@ -804,6 +864,7 @@ function beep(ok = true) {
 function openRapid() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
   rapidCount = 0;
+  lastRapid = { code: '', at: 0 };
   $('rapid-input').value = '';
   $('rapid-input').placeholder = t.rapidPlaceholder;
   $('rapid-log').innerHTML = '';
@@ -820,7 +881,19 @@ function rapidLog(html) {
   $('rapid-count').textContent = t.rapidCount(rapidCount);
 }
 async function onRapidCode(code) {
-  if (rapidBusy || !code) return;
+  if (!code) return;
+  const now = Date.now();
+  if (code === lastRapid.code && now - lastRapid.at < 2000) {
+    // Laser re-read of the same code: one entry only, with a subtle
+    // «تمت إضافته» note (no double count, no second lookup).
+    lastRapid.at = now;
+    const note = $('rapid-count');
+    if (note) { note.textContent = `${t.rapidDup} · ${t.rapidCount(rapidCount)}`; setTimeout(() => { note.textContent = t.rapidCount(rapidCount); }, 1600); }
+    beep(true);
+    return;
+  }
+  if (rapidBusy) return;
+  lastRapid = { code, at: now };
   rapidBusy = true;
   try {
     const existingId = existingByBarcode().get(code);
@@ -1004,28 +1077,32 @@ function maybeWizardDone() {
   localStorage.setItem(wizardSeenKey(), '1');
 }
 
-/* ═══════════ ADMIN (real dashboard per spec: stats, suspend/ban, VIP, delete) ═══════════ */
+/* ═══════════ ADMIN (real dashboard per spec: stats, suspend/ban, VIP, delete) ═══════════
+   Round 17: the admin list loads stores in bounded key-pages (100 per
+   query) instead of relying on a whole-tree client copy; product count
+   comes from paginated product_index counting. */
+let adminCursor = null, adminStores = {};
 async function openAdmin() {
   if (!isAdmin()) return;
   openSheet('admin-sheet');
   const list = $('admin-list');
   list.innerHTML = `<div class="spinner"></div>`;
   $('admin-stats').innerHTML = `<div class="spinner"></div>`;
-  const sorted = Object.entries(S.stores).sort((a, b) => (b[1].created_at || 0) - (a[1].created_at || 0));
-  $('admin-count').textContent = `${sorted.length}`;
-  // platform stats
-  try {
-    const [allProds, allPosts] = await Promise.all([Data.getAllProducts(), Data.getAllPosts()]);
-    const prodCount = Object.values(allProds).reduce((a, p) => a + Object.keys(p).length, 0);
-    const ratingCount = Object.values(S.ratingsCache).reduce((a, r) => a + (r.count || 0), 0);
-    const vipCount = sorted.filter(([, s]) => s.isVip || s.founder).length;
-    const suspCount = sorted.filter(([, s]) => s.suspended).length;
-    $('admin-stats').innerHTML = [
-      [sorted.length, t.statStores], [prodCount, t.statProducts], [ratingCount, t.statRatings],
-      [allPosts.length, t.statPosts], [`${vipCount}/${VIP_LIMIT}`, t.statVip], [suspCount, t.statSuspended]
-    ].map(([n, l]) => `<div class="stat-box"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
-  } catch { $('admin-stats').innerHTML = ''; }
-  list.innerHTML = sorted.length ? sorted.map(([id, s]) => `
+  adminStores = {};
+  adminCursor = null;
+  await loadAdminPage();
+  renderAdminStats().catch(() => {});
+  renderAdminReports().catch(() => {});
+}
+async function loadAdminPage() {
+  const page = await Data.getStoresPage(adminCursor, 100).catch(() => ({ stores: {}, done: true }));
+  Object.assign(adminStores, page.stores);
+  Object.assign(S.stores, page.stores); // admin actions read S.stores
+  adminCursor = page.done ? null : page.lastKey;
+  const sorted = Object.entries(adminStores).sort((a, b) => (b[1].created_at || 0) - (a[1].created_at || 0));
+  $('admin-count').textContent = `${sorted.length}${adminCursor ? '+' : ''}`;
+  const list = $('admin-list');
+  list.innerHTML = (sorted.length ? sorted.map(([id, s]) => `
     <div class="admin-row">
       <span class="info">
         <span class="nm">${esc(s.name)} ${s.isVip ? `<span class="vip-badge">${t.vipBadge}</span>` : ''}${s.founder ? `<span class="founder-badge">${t.founderBadge}</span>` : ''}${s.suspended ? `<span class="badge b-closed">${t.suspendedLbl}</span>` : ''}</span>
@@ -1038,7 +1115,24 @@ async function openAdmin() {
         <button class="btn-admin-sm ${s.verified_revoked ? 'on' : ''}" data-admin-verified="${id}">${s.verified_revoked ? t.restoreVerified : t.revokeVerified}</button>
         <button class="btn-del-sm" data-admin-del="${id}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
       </span>
-    </div>`).join('') : emptyState('store', t.noStores);
+    </div>`).join('') : emptyState('store', t.noStores))
+    + (adminCursor ? `<button class="btn-soft full" id="admin-more">${t.loadMore ?? (curLang === 'ar' ? 'تحميل المزيد' : 'Load more')}</button>` : '');
+  $('admin-more')?.addEventListener('click', loadAdminPage);
+}
+async function renderAdminStats() {
+  const sorted = Object.values(adminStores);
+  try {
+    const [{ count: prodCount, capped }, allPosts] = await Promise.all([Data.countProductIndex(), Data.getAllPosts()]);
+    const ratingCount = Object.values(S.ratingsCache).reduce((a, r) => a + (r.count || 0), 0);
+    const vipCount = sorted.filter(s => s.isVip || s.founder).length;
+    const suspCount = sorted.filter(s => s.suspended).length;
+    $('admin-stats').innerHTML = [
+      [`${sorted.length}${adminCursor ? '+' : ''}`, t.statStores], [`${prodCount}${capped ? '+' : ''}`, t.statProducts], [ratingCount, t.statRatings],
+      [allPosts.length, t.statPosts], [`${vipCount}/${VIP_LIMIT}`, t.statVip], [suspCount, t.statSuspended]
+    ].map(([n, l]) => `<div class="stat-box"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
+  } catch { $('admin-stats').innerHTML = ''; }
+}
+async function renderAdminReports() {
   try {
     const reports = await Data.getReports();
     $('admin-reports').innerHTML = reports.length ? reports.map(r => `
@@ -1175,19 +1269,19 @@ export function initSellerEvents() {
   $('btn-manual-barcode').addEventListener('click', () => {
     const code = $('manual-barcode').value.trim();
     if (!code || code.length < 6) { toast(t.barcodeFull); return; }
-    handleScannedCode(code);
+    handleScannedCode(code, { force: true }); // explicit user action always re-runs
   });
   $('manual-barcode').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-manual-barcode').click(); });
   $('btn-bc-torch').addEventListener('click', async () => { torchOn = !torchOn; await scanner?.setTorch(torchOn).catch(() => {}); });
   $('bc-photo-input').addEventListener('change', async e => {
     const f = e.target.files?.[0]; if (!f) return;
     const out = await decodeImageFile(f).catch(() => null);
-    if (out?.code) handleScannedCode(out.code);
+    if (out?.code) handleScannedCode(out.code, { force: true });
     else toast(t.bcNotFound(''));
     e.target.value = '';
   });
   $('bc-recent').addEventListener('click', e => {
-    const b = e.target.closest('[data-recent]'); if (b) handleScannedCode(b.dataset.recent);
+    const b = e.target.closest('[data-recent]'); if (b) handleScannedCode(b.dataset.recent, { force: true });
   });
   /* import / rapid / AI / wizard */
   $('btn-import').addEventListener('click', openImport);
@@ -1297,7 +1391,7 @@ export function initSellerEvents() {
     const rd2 = e.target.closest('[data-report-dismiss]');
     if (rd2) { await Data.resolveReport(rd2.dataset.reportDismiss, 'dismissed'); toast(t.reportDismissed); renderPriceReports(); }
     const avd = e.target.closest('[data-admin-verified]');
-    if (avd) { const s = S.stores[avd.dataset.adminVerified]; await Data.setStoreFlags(avd.dataset.adminVerified, { verified_revoked: !s?.verified_revoked }); if (!s?.verified_revoked) toast(t.verifiedRevoked); openAdmin(); }
+    if (avd) { const s = S.stores[avd.dataset.adminVerified]; await Data.setStoreFlags(avd.dataset.adminVerified, { verified_revoked: !s?.verified_revoked }); emit('store:flags', avd.dataset.adminVerified); if (!s?.verified_revoked) toast(t.verifiedRevoked); openAdmin(); }
     const es = e.target.closest('[data-edit-store]'); if (es) openStoreForm(es.dataset.editStore);
     const ds = e.target.closest('[data-del-store]'); if (ds) deleteStore(ds.dataset.delStore);
     const ep = e.target.closest('[data-edit-prod]'); if (ep) editProduct(S.selectedSellerStoreId, ep.dataset.editProd);
@@ -1316,13 +1410,14 @@ export function initSellerEvents() {
     const rd = e.target.closest('[data-report-del]');
     if (rd) { await Data.deleteReport(rd.dataset.reportDel); openAdmin(); }
     const av = e.target.closest('[data-admin-vip]');
-    if (av) { const s = S.stores[av.dataset.adminVip]; await Data.setStoreFlags(av.dataset.adminVip, { isVip: !s?.isVip }); openAdmin(); }
+    if (av) { const s = S.stores[av.dataset.adminVip]; await Data.setStoreFlags(av.dataset.adminVip, { isVip: !s?.isVip }); emit('store:flags', av.dataset.adminVip); openAdmin(); }
     const af = e.target.closest('[data-admin-founder]');
-    if (af) { const s = S.stores[af.dataset.adminFounder]; await Data.setStoreFlags(af.dataset.adminFounder, { founder: !s?.founder }); openAdmin(); }
+    if (af) { const s = S.stores[af.dataset.adminFounder]; await Data.setStoreFlags(af.dataset.adminFounder, { founder: !s?.founder }); emit('store:flags', af.dataset.adminFounder); openAdmin(); }
     const as2 = e.target.closest('[data-admin-suspend]');
     if (as2) {
       const s = S.stores[as2.dataset.adminSuspend];
       await Data.setStoreFlags(as2.dataset.adminSuspend, { suspended: !s?.suspended });
+      emit('store:flags', as2.dataset.adminSuspend);
       toast(s?.suspended ? t.storeRestored : t.storeSuspended);
       openAdmin();
     }

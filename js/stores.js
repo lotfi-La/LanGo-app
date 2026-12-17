@@ -1,26 +1,20 @@
 // LanGo v2 — store discovery: filters, list, offers, drawer, product detail
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites } from './state.js';
-import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId, getAlias } from './utils.js';
+import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId, getAlias, cellsForBounds, padBounds, boundsContain, geohashEncode, normSearch } from './utils.js';
 import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang, saveErrText } from './i18n.js';
 import { staggerIn, heartPop } from './motion.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
 import { icon } from './icons.js';
-import { Data, saveProdToCache, loadFromCache } from './data.js';
+import { Data, saveProdToCache, loadFromCache, saveToCache } from './data.js';
 import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap, fitStores, fitStoreIds, startNavigation, refreshMapAndRefit } from './map.js';
 import { addToBasket, isInBasket, basketQty, setBasketQty, toggleWatch, isWatching, checkWatchlist } from './compare.js';
 
 const catIcon = c => icon(CAT_ICON[c] || 'tag');
 
-/* Arabic-aware normalization: lowercase, strip Latin accents + Arabic
-   diacritics/tatweel, unify ة/ه، ى/ي، hamza forms — so «Bifa»/«بيفا»-style
-   queries and spelling variants match product names reliably. */
-const norm = s => String(s ?? '')
-  .toLowerCase()
-  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
-  .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
-  .replace(/\s+/g, ' ').trim();
+/* Arabic-aware normalization lives in utils (normSearch) so the
+   product_index writer (data.js) and every query side agree exactly. */
+const norm = normSearch;
 /* Substring match, or every query token present (word-order independent). */
 function matchesQuery(hay, nq) {
   if (!nq) return true;
@@ -51,15 +45,29 @@ const storeNameMatches = (id, nq) => {
 const matchInLabel = () =>
   t.searchMatchIn ?? (curLang === 'ar' ? 'في محل' : 'at');
 
-/* ── Filtering (single state) ── */
+/* ── Filtering (single state) ──
+   Round 17 viewport scope: without a search query, only stores inside
+   the padded map viewport are listed/pinned/counted («في هذه المنطقة»).
+   While searching, scope widens to every loaded region plus stores the
+   server product-index pulled in (S.searchExtraIds). */
+export function viewportStoreIds() {
+  const b = S.viewportBounds;
+  return Object.keys(S.stores).filter(id => {
+    const s = S.stores[id];
+    return s?.location && (!b || boundsContain(b, s.location.lat, s.location.lng));
+  });
+}
 export function storeVisible(id) {
   const s = S.stores[id]; if (!s) return false;
   if (s.suspended) return false; // admin suspension hides the store everywhere (spec)
   const f = S.filters, q = norm(f.q);
   if (q) {
-    // Global search covers store names AND product names across ALL stores
-    // (loaded product records + product_names — see matchedProductsFor).
+    // Search covers store names AND product names across loaded regions
+    // (loaded product records + product_names — see matchedProductsFor),
+    // widened server-side via product_index (ensureSearchProducts).
     if (!storeNameMatches(id, q) && !matchedProductsFor(id, q).length) return false;
+  } else if (S.viewportBounds && s.location && !boundsContain(S.viewportBounds, s.location.lat, s.location.lng)) {
+    return false; // outside the current map region
   }
   if (f.cat !== 'all' && s.category !== f.cat) return false;
   if (f.subcat) {
@@ -73,7 +81,7 @@ export function storeVisible(id) {
   if (f.radius > 0) { const d = distTo(s); if (d == null || d > f.radius) return false; }
   if (f.offersOnly || f.inStockOnly || f.minPrice > 0 || f.maxPrice > 0) {
     const prods = Object.values(S.productsCache[id] || {});
-    if (!prods.length) return !S.allProductsLoaded; // until products load, don't hide
+    if (!prods.length) return !S.productsLoadedFor.has(id); // until this store's products load, don't hide it
     if (f.offersOnly && !prods.some(hasOffer)) return false;
     if (f.inStockOnly && !prods.some(p => p.in_stock)) return false;
     if (f.minPrice > 0 || f.maxPrice > 0) {
@@ -142,19 +150,134 @@ export function activeFilterCount() {
   const f = S.filters;
   return [f.q, f.cat !== 'all', !!f.subcat, f.openOnly, f.offersOnly, f.inStockOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
 }
-let productsLoading = false; // guards the search-triggered loadAllProducts below
-export function applyFilters() {
-  renderStoreList(); renderChips(); emit('filters:changed');
-  const n = activeFilterCount();
-  for (const id of ['filter-badge', 'panel-filter-badge']) { const el = $(id); if (el) el.hidden = !n; }
-  // Product-name search needs the product records: if a query is active
-  // before they have loaded, load them now; loadAllProducts re-applies the
-  // filters (list + pins + map fit) when they arrive.
-  if (norm(S.filters.q) && !S.allProductsLoaded && !productsLoading) loadAllProducts().catch(() => {});
+/* ═══════════ VIEWPORT LOADING (round 17) ═══════════
+   Stores load only for the current map viewport (bounds + 30% pad),
+   debounced on moveend/zoomend ('map:moved' from map.js). Fetched
+   geohash cells are cached with a timestamp — returning to an area
+   within CELL_TTL_MS never refetches, but older cells revalidate so
+   newly-registered stores appear without a manual refresh. Each load
+   is bounded (≤500 stores, per-cell limitToFirst) so a dense world
+   city cannot collapse the client. */
+const CELL_TTL_MS = 45000;
+let viewportSeq = 0;
+let lastExpandKey = '';
+export async function loadViewportStores({ force = false, expand = 0 } = {}) {
+  const m = getMap(); if (!m) return 0;
+  const b = m.getBounds();
+  let bounds = padBounds({ south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() }, 0.3);
+  if (expand) bounds = padBounds(bounds, expand);
+  S.viewportBounds = bounds;
+  const cells = cellsForBounds(bounds, m.getZoom());
+  const now = Date.now();
+  const missing = force ? cells : cells.filter(c => now - (S.loadedCells.get(c) || 0) > CELL_TTL_MS);
+  if (!missing.length) { renderStoreList(); emit('stores:changed'); return 0; }
+  const seq = ++viewportSeq;
+  S.viewportLoading = true;
+  renderStoreList();
+  try {
+    const { stores } = await Data.getStoresInCells(missing, bounds);
+    if (seq !== viewportSeq) return 0; // a newer viewport superseded this load
+    for (const c of missing) S.loadedCells.set(c, Date.now());
+    let added = 0;
+    for (const [id, s] of Object.entries(stores)) { if (!S.stores[id]) added++; S.stores[id] = s; }
+    // Fetched cells are authoritative: a cached store inside a fetched
+    // cell that the server no longer returns (deleted, or stale cache
+    // paint) drops out — revalidation must be able to shrink the set,
+    // not only grow it.
+    const inFetchedCells = s => {
+      if (!s.location) return false;
+      const gh = s.geohash || geohashEncode(s.location.lat, s.location.lng, 9);
+      return missing.some(c => gh.startsWith(c));
+    };
+    for (const [id, s] of Object.entries(S.stores)) if (inFetchedCells(s) && !stores[id]) delete S.stores[id];
+    saveToCache(S.stores);
+    S.viewportLoading = false;
+    renderStoreList();
+    emit('stores:changed');
+    // Empty region (e.g. GPS landed far from any store): widen the net
+    // once for this centre so the user still lands on stores.
+    if (!viewportStoreIds().length && !expand) {
+      const c = m.getCenter();
+      const key = `${c.lat.toFixed(2)},${c.lng.toFixed(2)},${m.getZoom()}`;
+      if (key !== lastExpandKey) { lastExpandKey = key; return loadViewportStores({ expand: 2 }); }
+    }
+    // Bounded side loads for the new region (products for badges/offers,
+    // rating summaries, trust badges) — never the whole platform.
+    ensureViewportProducts().catch(() => {});
+    ensureProductsFor(S.favorites, 50).catch(() => {}); // offer alerts need favorite stores' products
+    ensureProductsFor(S.watchlist.map(w => w.storeId), 50).catch(() => {}); // price-watch checks
+    loadRatingsSummaries(viewportStoreIds()).catch(() => {});
+    loadTrustData(viewportStoreIds()).catch(() => {});
+    return added;
+  } catch {
+    S.viewportLoading = false;
+    renderStoreList();
+    return 0;
+  }
+}
+/* First load: frame the user's region; if it is empty, widen the net
+   (×~3, then ×~9) so a user far from any store still lands on stores. */
+export async function loadInitialViewport() {
+  await loadViewportStores();
+  if (!viewportStoreIds().length) await loadViewportStores({ expand: 2 });
+  if (!viewportStoreIds().length) await loadViewportStores({ expand: 6 });
+  fitStores(false);
+}
+export function mergeStore(id, store) {
+  if (!id || !store) return;
+  S.stores[id] = store;
+  saveToCache(S.stores);
+  renderStoreList();
+  emit('stores:changed');
+}
+export function removeStore(id) {
+  delete S.stores[id];
+  delete S.productsCache[id];
+  S.productsLoadedFor.delete(id);
+  saveToCache(S.stores);
+  renderStoreList();
+  emit('stores:changed');
+}
+/* Fetch one store by id when it is outside the loaded regions
+   (deep links, community mentions, favorites). */
+export async function ensureStore(id) {
+  if (!id) return null;
+  if (S.stores[id]) return S.stores[id];
+  const s = await Data.getStore(id).catch(() => null);
+  if (s) { S.stores[id] = s; saveToCache(S.stores); emit('stores:changed'); }
+  return s;
+}
+on('store:saved', async ({ sid } = {}) => {
+  const s = await Data.getStore(sid).catch(() => null);
+  if (s) mergeStore(sid, s);
+});
+on('store:deleted', sid => removeStore(sid));
+on('store:flags', async sid => {
+  const s = await Data.getStore(sid).catch(() => null);
+  if (s) mergeStore(sid, s); else removeStore(sid);
+});
+
+function fitToVisible() {
   const ids = visibleStoreIds();
   if (!getMap()) return;
   if (ids.length) fitStoreIds(ids); // fly/fit to the matching stores' pins
-  else if (Object.keys(S.stores).length) fitStores(true); // no matches: frame all stores, never a stray region view
+  else if (Object.keys(S.stores).length) fitStores(true); // no matches: frame the region, never a stray view
+}
+export function applyFilters() {
+  if (!norm(S.filters.q)) S.searchExtraIds.clear();
+  renderStoreList(); renderChips(); emit('filters:changed');
+  const n = activeFilterCount();
+  for (const id of ['filter-badge', 'panel-filter-badge']) { const el = $(id); if (el) el.hidden = !n; }
+  // Product-aware filters/search need product records for the loaded
+  // region: fetch them bounded (per-store, cached), widen search via
+  // the server product index, then re-apply list + pins + fit.
+  const f = S.filters, q = norm(f.q);
+  const needsProducts = q || f.offersOnly || f.inStockOnly || f.minPrice > 0 || f.maxPrice > 0 || f.subcat;
+  if (needsProducts) {
+    const run = q ? ensureSearchProducts(f.q) : ensureProductsFor(viewportStoreIds(), 200);
+    run.then(() => { renderStoreList(); renderOffers(); emit('filters:changed'); fitToVisible(); }).catch(() => {});
+  }
+  fitToVisible();
 }
 export function resetFilters() {
   S.filters = { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
@@ -232,10 +355,13 @@ export function freshestAgeHTML(storeId) {
   if (!stamps.length) return '';
   return `<span class="badge b-fresh">${icon('clock')} ${esc(t.freshestAgo(timeSince(Math.max(...stamps), curLang)))}</span>`;
 }
-/* Load confirmations + open-report counts (badges everywhere). */
-export async function loadTrustData() {
+/* Load confirmations + open-report counts (badges everywhere).
+   Round 17: confirmations fetch per loaded-viewport store (bounded),
+   merged into the cache; reports are a bounded newest-200 query. */
+export async function loadTrustData(ids = viewportStoreIds()) {
   try {
-    S.confirmations = await Data.getConfirmations();
+    const confs = await Data.getConfirmationsFor(ids);
+    S.confirmations = { ...S.confirmations, ...confs };
     const reports = await Data.getReports().catch(() => []);
     S.openReports = {};
     for (const r of reports) {
@@ -284,11 +410,16 @@ export function storeCardHTML(id) {
   // instead of overflowing over the distance column (round-11 defect).
   const matchLine = matches.length
     ? `<span class="search-match-row"><span class="search-match-text">${icon('search')} ${bdi(matches[0])} — ${esc(matchInLabel())} ${bdi(s.name)}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}</span>${cheapestBadge}</span>` : '';
+  // Distance + walking time on ONE clean line with icons (round 17 —
+  // the old 80px side column clipped/wrapped «47 د مشيًا» badly).
+  const routeLine = d != null
+    ? `<span class="store-route"><span class="route-dist">${icon('route')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}</span><span class="route-sep" aria-hidden="true">·</span><span class="route-eta">${icon('clock')} ${bdi(walkEta(d, curLang))}</span></span>` : '';
   return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''} ${isOpenForGrouping(s) ? '' : 'is-closed'}" data-store="${id}" role="listitem">
     <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : icon('store')}</span>
     <span class="store-info">
       <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${verifiedBadgeHTML(id)}${vipBadgesHTML(s)}${statusBadge(s)}</span>
       <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span>
+      ${routeLine}
       ${matchLine}
       <span class="store-badges">
         ${r?.count ? `<span class="badge b-rate">${icon('star-filled')} ${num(`${r.avg.toFixed(1)} (${r.count})`)}</span>` : ''}
@@ -297,9 +428,6 @@ export function storeCardHTML(id) {
         ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
         ${freshestAgeHTML(id)}
       </span>
-    </span>
-    <span class="store-side">
-      ${d != null ? `<span class="store-dist">${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}</span><span class="store-eta">${bdi(walkEta(d, curLang))}</span>` : ''}
     </span>
   </button>`;
 }
@@ -317,13 +445,14 @@ export function renderStoreList() {
     ids.reduce((a, id) => a + (S.stores[id]?.updated_at || 0), 0), prodVer].join('|');
   if (sig === lastListSig && list.children.length) return;
   lastListSig = sig;
-  if (!Object.keys(S.stores).length) { list.innerHTML = skeletonCards(4); return; }
+  if (!Object.keys(S.stores).length || (S.viewportLoading && !ids.length)) { list.innerHTML = skeletonCards(4); return; }
   if (!ids.length) {
     // Search no-match: say so plainly and point at clearing the search
     // (the «q» chip above and this button both restore the full list).
+    // Empty region (round 17): point at moving/zooming the map instead.
     const sub = norm(S.filters.q)
       ? (t.searchNoMatchSub ?? (curLang === 'ar' ? 'لا توجد محلات أو منتجات مطابقة — امسح البحث لعرض كل المحلات' : 'No matching stores or products — clear the search to see all stores'))
-      : t.noResultsSub;
+      : (activeFilterCount() ? t.noResultsSub : (t.noStoresAreaSub ?? (curLang === 'ar' ? 'لا محلات في هذه المنطقة بعد — حرّك الخريطة أو قرّبها لاستكشاف مناطق أخرى' : 'No stores in this area yet — move or zoom the map to explore other areas')));
     list.innerHTML = emptyState('search', t.noResults, sub,
       `<br><button class="btn-soft" id="btn-clear-filters">${t.clearFilters}</button>`);
     $('btn-clear-filters')?.addEventListener('click', resetFilters);
@@ -367,7 +496,9 @@ export function renderCatRow() {
 export function renderOffers() {
   const strip = $('offers-strip');
   const deals = [];
-  for (const [sid, prods] of Object.entries(S.productsCache)) {
+  // Viewport-scoped (round 17): deals come from this region's stores.
+  for (const sid of viewportStoreIds()) {
+    const prods = S.productsCache[sid] || {};
     const s = S.stores[sid]; if (!s || s.suspended) continue;
     for (const [pid, p] of Object.entries(prods)) {
       if (hasOffer(p) && p.in_stock && !p.hide_price)
@@ -380,13 +511,15 @@ export function renderOffers() {
   $('offers-count').textContent = deals.length;
   $('offers-scroll').innerHTML = deals.slice(0, 12).map(d => {
     const img = safeImg(d.p.image_url);
+    // Bidi-safe price row (round 17): current price prominent, old price
+    // muted + struck beside it, each <bdi>-isolated so «60 د.ج» never
+    // renders reversed/garbled in RTL.
     return `<button class="offer-card" data-offer-store="${d.sid}" data-offer-prod="${d.pid}">
       <span class="offer-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : catIcon(d.p.category)}</span>
       <span style="flex:1;min-width:0">
         <span class="offer-name">${esc(d.p.name)}</span>
-        <span class="offer-store">${esc(d.storeName)}</span><br>
-        <span class="offer-price">${fmt(effPrice(d.p))}</span><span class="offer-old">${fmt(d.p.price)}</span>
-        <span class="offer-pct">-${d.pct}%</span>
+        <span class="offer-store">${esc(d.storeName)}</span>
+        <span class="offer-prices"><span class="offer-price"><bdi>${fmt(effPrice(d.p))}</bdi></span><span class="offer-old"><bdi>${fmt(d.p.price)}</bdi></span><span class="offer-pct">-${d.pct}%</span></span>
       </span>
     </button>`;
   }).join('');
@@ -394,10 +527,10 @@ export function renderOffers() {
 
 /* ── Products loading ── */
 export async function ensureProducts(storeId, { force = false } = {}) {
-  if (!force && S.productsCache[storeId]) return S.productsCache[storeId];
+  if (!force && S.productsCache[storeId]) { S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
   if (!navigator.onLine) {
     const cached = loadFromCache();
-    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; return S.productsCache[storeId]; }
+    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
   }
   try {
     const prods = await Promise.race([
@@ -405,31 +538,65 @@ export async function ensureProducts(storeId, { force = false } = {}) {
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))
     ]);
     S.productsCache[storeId] = prods;
+    S.productsLoadedFor.add(storeId);
     saveProdToCache(storeId, prods);
     return prods;
   } catch {
     const cached = loadFromCache();
-    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; return S.productsCache[storeId]; }
+    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
     throw new Error('load');
   }
 }
-export async function loadAllProducts() {
-  if (productsLoading) return;
-  productsLoading = true;
-  try {
-    const all = await Data.getAllProducts();
-    S.productsCache = { ...S.productsCache, ...all };
-    S.allProductsLoaded = true;
-    for (const [sid, prods] of Object.entries(all)) saveProdToCache(sid, prods);
-    renderOffers();
-    applyFilters(); // re-run list + pins + map fit: product matches may have just become visible
-    if (S.drawerStoreId && $('store-drawer')?.classList.contains('open')) renderDrawerProducts();
-    checkWatchlist(); checkOfferAlerts();
-  } catch (e) { console.warn('[products]', e); }
-  finally { productsLoading = false; }
+/* Bounded per-store product loading (round 17 — replaces the old
+   whole-products-tree download). Concurrency-capped; already-loaded
+   stores are skipped, so repeat calls are free. */
+export async function ensureProductsFor(ids, cap = 200) {
+  const todo = (ids || []).filter(id => S.stores[id] && !S.productsLoadedFor.has(id)).slice(0, cap);
+  if (!todo.length) return;
+  let ix = 0;
+  const worker = async () => {
+    while (ix < todo.length) {
+      const id = todo[ix++];
+      await ensureProducts(id).catch(() => {});
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker));
+  renderOffers();
+  checkWatchlist(); checkOfferAlerts();
 }
-export async function loadRatingsSummaries() {
-  await Promise.all(Object.keys(S.stores).map(async id => {
+/* Products for the nearest viewport stores (badges + offers strip). */
+export async function ensureViewportProducts(cap = 80) {
+  const ids = viewportStoreIds()
+    .sort((a, b) => (distTo(S.stores[a]) ?? 1e9) - (distTo(S.stores[b]) ?? 1e9))
+    .slice(0, cap);
+  await ensureProductsFor(ids, cap);
+  renderStoreList();
+}
+/* Search widening (round 17): substring search runs over the loaded
+   region's products; the server product_index (name-prefix range
+   query, bounded) pulls in matching stores from other regions so a
+   product search never requires downloading every product. */
+let searchSeq = 0;
+export async function ensureSearchProducts(q) {
+  const nq = norm(q);
+  if (!nq) return;
+  const seq = ++searchSeq;
+  await ensureProductsFor(viewportStoreIds(), 200);
+  if (seq !== searchSeq) return;
+  let hits = [];
+  try { hits = await Data.searchProductIndex(nq, 50); } catch { /* index unavailable → loaded-region search only */ }
+  if (seq !== searchSeq || !hits.length) return;
+  const hitStoreIds = [...new Set(hits.map(h => h.storeId).filter(Boolean))];
+  for (const id of hitStoreIds.slice(0, 24)) {
+    if (S.stores[id]) { S.searchExtraIds.add(id); continue; }
+    const s = await Data.getStore(id).catch(() => null);
+    if (s && !s.suspended) { S.stores[id] = s; S.searchExtraIds.add(id); }
+  }
+  await ensureProductsFor(hitStoreIds, 50);
+}
+export async function loadRatingsSummaries(ids = viewportStoreIds()) {
+  const todo = (ids || []).filter(id => !S.ratingsCache[id]);
+  await Promise.all(todo.map(async id => {
     try {
       const r = await Data.getRatings(id);
       const vals = Object.values(r);
@@ -588,7 +755,7 @@ function prodCardHTML(p) {
       <span class="prod-name">${esc(p.name)}</span>
       <span class="prod-cat">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.specs?.year ? ' · ' + esc(p.specs.year) : ''}${p.specs?.brand ? ' · ' + esc(p.specs.brand) : ''}</span><br>
       ${p.hide_price ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
-        : `<span class="prod-price ${priceAgeMs(p) > STALE_MS ? 'stale' : ''}">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}`}
+        : `<span class="prod-price ${priceAgeMs(p) > STALE_MS ? 'stale' : ''}"><bdi>${fmt(effPrice(p))}</bdi></span>${offer ? `<span class="prod-old"><bdi>${fmt(p.price)}</bdi></span>` : ''}`}
       <span class="prod-trust"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${freshnessHTML(p)}${underReviewHTML(S.drawerStoreId, p.id)}${dropChipHTML(dropPct)}</span>
     </span>
     ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}" aria-label="${esc(t.whatsapp)}" title="${esc(t.whatsapp)}">${icon('message-circle')}</span>` : ''}
@@ -614,9 +781,10 @@ export function renderDrawerProducts() {
   const prods = Object.entries(S.drawerProducts).map(([id, p]) => ({ id, ...p }));
   const rawQ = $('d-search').value.trim();
   const q = norm(rawQ);
-  // The «found elsewhere» hint needs every store's products; load them in
-  // the background (loadAllProducts re-renders this drawer when they land).
-  if (q && !S.allProductsLoaded && !productsLoading) loadAllProducts().catch(() => {});
+  // The «found elsewhere» hint uses loaded-region products + product_names;
+  // ensure this region's products in the background, then re-render once.
+  if (q && viewportStoreIds().some(id => !S.productsLoadedFor.has(id)))
+    ensureProductsFor(viewportStoreIds(), 200).then(() => { if (S.drawerStoreId) renderDrawerProducts(); }).catch(() => {});
   const filtered = prods.filter(p => {
     if (S.drawerCat !== 'all' && p.category !== S.drawerCat) return false;
     if (q && !matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, q)) return false;
@@ -757,7 +925,7 @@ export async function openProdDetail(storeId, prodId) {
 }
 /* swipeable gallery: this product's image + same-product images from other stores */
 async function upgradeCarousel(storeId, p) {
-  if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
+  await ensureSearchProducts(p.name).catch(() => {});
   const q = norm(p.name);
   const imgs = [];
   const own = safeImg(p.image_url); if (own) imgs.push(own);
@@ -780,7 +948,7 @@ async function upgradeCarousel(storeId, p) {
   }, { passive: true });
 }
 async function renderAlsoAt(storeId, p) {
-  if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
+  await ensureSearchProducts(p.name).catch(() => {});
   const q = norm(p.name);
   const others = [];
   for (const [sid, prods] of Object.entries(S.productsCache)) {
@@ -806,8 +974,19 @@ async function renderAlsoAt(storeId, p) {
   }));
 }
 
-/* ── Favorites sheet ── */
+/* ── Favorites sheet ──
+   Favorites may live outside the loaded regions (round 17): fetch any
+   missing ones by id (bounded by the favorites count) before render. */
+let favLoadSeq = 0;
 export function renderFavorites() {
+  const missing = S.favorites.filter(id => !S.stores[id]);
+  if (missing.length) {
+    const seq = ++favLoadSeq;
+    Promise.all(missing.map(async id => {
+      const s = await Data.getStore(id).catch(() => null);
+      if (s) S.stores[id] = s;
+    })).then(() => { if (seq === favLoadSeq) renderFavorites(); }).catch(() => {});
+  }
   const favs = S.favorites.filter(id => S.stores[id]);
   $('fav-title').textContent = `${t.favorites} (${favs.length})`;
   const badge = $('fav-badge');
@@ -967,6 +1146,24 @@ export function initStoreEvents() {
     setTimeout(() => $('ptr')?.classList.remove('show'), 700);
   });
   on('store:open', openDrawer);
+  /* Viewport loading (round 17): map pans/zooms load the new region
+     (debounced; cached cells skip the network), pull-to-refresh
+     refetches the current region, and seller product saves refresh
+     the customer caches for that store. */
+  const onMapMoved = debounce(() => { loadViewportStores().catch(() => {}); }, 350);
+  on('map:moved', onMapMoved);
+  on('stores:refresh', () => { loadViewportStores({ force: true }).catch(() => {}); });
+  on('products:changed', async () => {
+    const sid = S.selectedSellerStoreId;
+    if (!sid) return;
+    try {
+      S.productsCache[sid] = await Data.getProducts(sid);
+      S.productsLoadedFor.add(sid);
+      const st = S.stores[sid];
+      if (st) st.product_names = Object.values(S.productsCache[sid] || {}).map(p => p.name).filter(Boolean);
+      renderStoreList(); renderOffers(); emit('filters:changed');
+    } catch { /* next viewport load reconciles */ }
+  });
   on('sheet:close', id => { if (id === 'store-drawer') { S.selectedStoreId = null; emit('filters:changed'); renderStoreList(); } });
   on('favorites', renderFavorites);
   on('lang:changed', () => { renderCatRow(); renderStoreList(); renderOffers(); renderFavorites(); renderRecentSearches(); syncFilterUI(); if (S.drawerStoreId && S.stores[S.drawerStoreId]) { renderDrawerHeader(S.stores[S.drawerStoreId]); renderDrawerProducts(); if ($('store-drawer').classList.contains('open')) loadDrawerRating(S.drawerStoreId); } if (!$('prod-sheet').classList.contains('open')) $('prod-sheet-body').innerHTML = ''; });

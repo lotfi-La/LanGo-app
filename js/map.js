@@ -4,7 +4,7 @@
 // never presented as real when location is a fallback.
 import { TILE_LAYERS, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
 import { S, emit, on, storeIsOpen } from './state.js';
-import { $, esc, calcDist, fmtDist, toast, safeImg } from './utils.js';
+import { $, esc, calcDist, fmtDist, toast, safeImg, boundsContain } from './utils.js';
 import { openSheet, closeSheet } from './ui.js';
 import { pinDrop } from './motion.js';
 import { t, curLang } from './i18n.js';
@@ -46,7 +46,9 @@ function noteTileError() {
 }
 function makeTileLayer(cfg) {
   const layer = L.tileLayer(cfg.url, {
-    attribution: cfg.attribution, noWrap: true,
+    // Round 17: tiles wrap with the world (worldCopyJump) so panning
+    // past the antimeridian is seamless instead of hitting a grey wall.
+    attribution: cfg.attribution, noWrap: false,
     maxZoom: 20, maxNativeZoom: cfg.maxNativeZoom ?? 19,
     updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 3
   });
@@ -56,9 +58,12 @@ function makeTileLayer(cfg) {
     noteTileError();
     const tries = Number(img.dataset.retry || 0);
     const c = e.coords;
+    // Wrapped copies report x outside [0, 2^z): normalize before building URLs.
+    const n = 2 ** c.z;
+    const wx = ((c.x % n) + n) % n, wy = Math.max(0, Math.min(n - 1, c.y));
     if (tries < 3) {
       img.dataset.retry = String(tries + 1);
-      const base = cfg.url.replace('{z}', c.z).replace('{x}', c.x).replace('{y}', c.y);
+      const base = cfg.url.replace('{z}', c.z).replace('{x}', wx).replace('{y}', wy);
       setTimeout(() => { if (img.isConnected) img.src = `${base}${base.includes('?') ? '&' : '?'}r=${tries + 1}`; }, [400, 1200, 3000][tries]);
       return;
     }
@@ -66,7 +71,7 @@ function makeTileLayer(cfg) {
     img.dataset.fb = '1';
     const z2 = Math.min(c.z, cfg.fallback.maxZ);
     const s = 2 ** (c.z - z2);
-    const x2 = Math.floor(c.x / s), y2 = Math.floor(c.y / s);
+    const x2 = Math.floor(wx / s), y2 = Math.floor(wy / s);
     img.src = cfg.fallback.url.replace('{z}', z2).replace('{x}', x2).replace('{y}', y2);
   });
   return layer;
@@ -112,9 +117,15 @@ export function initMap() {
   if (map) { refreshMapAndRefit(false); return; }
   map = L.map('map', {
     zoomControl: false, preferCanvas: true, attributionControl: false,
-    minZoom: 5, maxZoom: 20, worldCopyJump: false,
+    // Round 17 (Lotfi: «ليش الخريطة تقاومني وحاصرتني في الجزائر»): the
+    // old maxBounds box [[15,-12],[40,35]] + minZoom 5 confined panning
+    // to Algeria/Africa/Spain. The map is worldwide now: z2 shows the
+    // whole world, panning wraps seamlessly (worldCopyJump), and the
+    // only bound is the world itself. Initial framing still fits the
+    // loaded region's stores.
+    minZoom: 2, maxZoom: 20, worldCopyJump: true,
     zoomAnimation: true, fadeAnimation: true, markerZoomAnimation: true,
-    maxBounds: [[15, -12], [40, 35]], maxBoundsViscosity: 0.6
+    maxBounds: [[-85, -180], [85, 180]], maxBoundsViscosity: 1.0
   }).setView([S.loc.lat, S.loc.lng], 12);
   paintAttr = addAttrPill(map, $('map'));
   for (const [k, cfg] of Object.entries(TILE_LAYERS)) {
@@ -122,7 +133,9 @@ export function initMap() {
     wireTileLoading(baseLayers[k]);
   }
   baseLayers.streets.addTo(map);
-  map.on('zoomend', () => renderPins());
+  map.on('zoomend', () => { renderPins(); emit('map:moved'); });
+  map.on('moveend', () => { renderPins(); emit('map:moved'); });
+  map.on('click', () => { if (spiderfyState) { spiderfyState = null; renderPins(); } });
   // A manual drag takes ownership of the view: pending settle refits and
   // resize refits must not yank the map back.
   map.on('dragstart', () => { userMoved = true; cancelSettle(); });
@@ -150,6 +163,7 @@ export function initMap() {
   setTimeout(() => map.invalidateSize(), 250);
   renderPins();
   fitStores(false);
+  emit('map:ready'); // stores.js runs the initial viewport load + framing
   requestLocation({ silent: true });
 }
 
@@ -294,14 +308,21 @@ function recoverMapNow() {
     }
   }, 1500);
 }
-/* Default view (no GPS fix): frame every visible store's pin — never a
-   zoomed-out region with the stores off-screen (round-10 defect). */
+/* Default view (no GPS fix): frame the loaded region's stores — never a
+   zoomed-out view with the stores off-screen (round-10 defect), and
+   never stores from other loaded regions (round 17 viewport scope). */
 export function fitStores(animate = true) {
   if (!map) return;
-  const pts = Object.values(S.stores).filter(s => s.location?.lat && !s.suspended).map(s => [s.location.lat, s.location.lng]);
+  const inRegion = Object.values(S.stores).filter(s => s.location?.lat && !s.suspended &&
+    (!S.viewportBounds || boundsContain(S.viewportBounds, s.location.lat, s.location.lng)));
+  const pool = inRegion.length ? inRegion : Object.values(S.stores).filter(s => s.location?.lat && !s.suspended);
+  const pts = pool.map(s => [s.location.lat, s.location.lng]);
   if (!pts.length) return;
-  fitPoints(pts, animate);
+  // Set BEFORE fitting: fitBounds(animate:false) fires moveend
+  // synchronously → renderPins → auto-fit check; setting it after
+  // recursed until the stack blew (round 17).
   fittedOnce = true;
+  fitPoints(pts, animate);
 }
 /* Frame a specific set of stores (search/filter matches). */
 export function fitStoreIds(ids, animate = true) {
@@ -319,14 +340,17 @@ export function fitStoreIds(ids, animate = true) {
    - zoom ≥ 15: labels on, still de-overlapped by priority:
      selected > nav destination > product-match > name-match > VIP >
      open > nearest. A hidden label keeps its tooltip.
-   Clustering now also applies below zoom 13 (any store count) so pins
-   themselves do not pile up — but never while search/filters are active
-   (matches must stay individually visible) and never for the selected
-   or navigation-destination store. */
-const filtersActive = () => {
-  const f = S.filters;
-  return !!(f.q || f.cat !== 'all' || f.subcat || f.openOnly || f.offersOnly || f.inStockOnly || f.delivery || f.cod || f.radius > 0 || f.minPrice > 0 || f.maxPrice > 0);
-};
+   Clustering (round 17 — Lotfi: «في مدن تكون زحمة كثير وكثير محلات جنب
+   بعض»): grid clustering over the FILTERED visible set at zoom < 16
+   (filters/search respected — clusters count only visible stores),
+   brand count bubbles that break apart as zoom rises, individual
+   photo pins at zoom ≥ 16, and spiderfy (fan-out with leader lines)
+   when stores share nearly identical coordinates. The selected and
+   navigation-destination pins are never clustered. Tap a cluster →
+   smooth zoom to its bounds; tap again at street level → spiderfy. */
+let spiderfyState = null; // {ids, center:[lat,lng], zoom}
+let spiderLines = [];
+const clusterSize = n => n < 10 ? 40 : n < 50 ? 48 : n < 200 ? 56 : 64;
 let labelCtx = null;
 function labelWidthPx(name) {
   if (!labelCtx) labelCtx = document.createElement('canvas').getContext('2d');
@@ -366,11 +390,24 @@ export function renderPins() {
   const prevPinIds = new Set(Object.keys(markers));
   Object.values(markers).forEach(m => map.removeLayer(m));
   markers = {};
-  const visible = Object.entries(S.stores).filter(([id, s]) => s.location?.lat && storeVisible(id));
+  spiderLines.forEach(l => map.removeLayer(l));
+  spiderLines = [];
   const zoom = map.getZoom();
   const navDestId = (nav.coords.length && nav.destStoreId) ? nav.destStoreId : null;
-  const labelIds = decideLabels(visible, zoom, navDestId);
-  const addPin = (id, s) => {
+  const pinned = id => id === S.selectedStoreId || id === navDestId;
+  // Visible = passes filters/search + viewport scope (storeVisible).
+  // The selected / navigation pins stay even if the user panned away.
+  const visibleMap = new Map(Object.entries(S.stores).filter(([id, s]) => s.location?.lat && storeVisible(id)));
+  for (const id of [S.selectedStoreId, navDestId]) {
+    const s = id && S.stores[id];
+    if (s?.location?.lat && !s.suspended && !visibleMap.has(id)) visibleMap.set(id, s);
+  }
+  const visible = [...visibleMap.entries()];
+  if (spiderfyState && spiderfyState.zoom !== zoom) spiderfyState = null;
+  const spiderIds = new Set(spiderfyState ? spiderfyState.ids.filter(id => visibleMap.has(id)) : []);
+  if (spiderfyState && spiderIds.size < 2) spiderfyState = null;
+
+  const addPin = (id, s, latlng = null) => {
     const open = storeIsOpen(s), sel = id === S.selectedStoreId;
     const cls = sel ? 'selected' : open ? 'open' : 'closed';
     const withLabel = labelIds.has(id);
@@ -384,7 +421,7 @@ export function renderPins() {
       ? `<img class="pin-photo" src="${esc(cover)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
       : icon('store');
     const verifiedMark = storeVerified(id) ? `<span class="pin-verified" title="${esc(t.verifiedMerchant)}">${icon('badge-check')}</span>` : '';
-    const m = L.marker([s.location.lat, s.location.lng], {
+    const m = L.marker(latlng || [s.location.lat, s.location.lng], {
       zIndexOffset: zOff,
       icon: L.divIcon({
         className: '',
@@ -399,35 +436,79 @@ export function renderPins() {
     m.on('click', () => emit('store:open', id));
     markers[id] = m;
   };
-  const pinned = ([id]) => id === S.selectedStoreId || id === navDestId;
-  if (zoom >= 13 || filtersActive() || visible.length <= 1) {
-    visible.forEach(([id, s]) => addPin(id, s));
-  } else {
-    // lightweight grid clustering (world-class pattern): group pins sharing a
-    // 72px screen cell; tapping a cluster flies in two zoom levels.
-    const cells = new Map();
-    for (const [id, s] of visible) {
-      if (pinned([id, s])) { addPin(id, s); continue; }
-      const pt = map.latLngToContainerPoint([s.location.lat, s.location.lng]);
-      const key = `${Math.floor(pt.x / 72)}:${Math.floor(pt.y / 72)}`;
-      if (!cells.has(key)) cells.set(key, []);
-      cells.get(key).push([id, s]);
-    }
-    for (const [key, group] of cells) {
-      if (group.length === 1) { addPin(group[0][0], group[0][1]); continue; }
-      const lat = group.reduce((a, [, s]) => a + s.location.lat, 0) / group.length;
-      const lng = group.reduce((a, [, s]) => a + s.location.lng, 0) / group.length;
-      const m = L.marker([lat, lng], {
-        icon: L.divIcon({
-          className: '',
-          html: `<div class="pin-cluster">${group.length}</div>`,
-          iconSize: [44, 44], iconAnchor: [22, 22]
-        })
-      }).addTo(map);
-      m.on('click', () => map.flyTo([lat, lng], Math.min(20, map.getZoom() + 2), { animate: true, duration: 0.7 }));
-      markers['cluster:' + key] = m;
-    }
+
+  /* Grid clustering (O(n), screen-space cells; re-runs on zoom/move/
+     data change only — no per-frame cost). Below z16 cells are 64px;
+     at z16+ only near-identical points (<28px) group, as spiderfy
+     candidates, so street zoom shows individual photo pins. */
+  const cellPx = zoom >= 16 ? 28 : 64;
+  const singles = [];
+  const cells = new Map();
+  for (const [id, s] of visible) {
+    if (pinned(id) || spiderIds.has(id)) { singles.push([id, s]); continue; }
+    const pt = map.latLngToContainerPoint([s.location.lat, s.location.lng]);
+    const key = `${Math.floor(pt.x / cellPx)}:${Math.floor(pt.y / cellPx)}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push([id, s]);
   }
+  const clusters = [];
+  for (const group of cells.values()) {
+    if (group.length === 1) singles.push(group[0]);
+    else clusters.push(group);
+  }
+  const labelIds = decideLabels(singles, zoom, navDestId);
+  // Spiderfied pins are added by the fan-out loop below at offset
+  // positions — adding them here too would double-render (and leak
+  // the first marker layer, since markers[id] keeps only the last).
+  singles.forEach(([id, s]) => { if (!spiderIds.has(id)) addPin(id, s); });
+
+  for (const group of clusters) {
+    const n = group.length;
+    const lat = group.reduce((a, [, s]) => a + s.location.lat, 0) / n;
+    const lng = group.reduce((a, [, s]) => a + s.location.lng, 0) / n;
+    const size = clusterSize(n);
+    const m = L.marker([lat, lng], {
+      zIndexOffset: 500,
+      icon: L.divIcon({
+        className: '',
+        html: `<div class="pin-cluster" style="width:${size}px;height:${size}px" data-cluster-count="${n}">${n}</div>`,
+        iconSize: [size, size], iconAnchor: [size / 2, size / 2]
+      })
+    }).addTo(map);
+    m.on('click', () => {
+      const bounds = L.latLngBounds(group.map(([, s]) => [s.location.lat, s.location.lng]));
+      const diagM = bounds.getSouthWest().distanceTo(bounds.getNorthEast());
+      // Nearly identical coordinates (or already at street zoom):
+      // zooming further cannot separate them — spiderfy instead.
+      if (diagM < 25 || map.getZoom() >= 17) {
+        spiderfyState = { ids: group.map(([id]) => id), center: [lat, lng], zoom: map.getZoom() };
+        renderPins();
+        return;
+      }
+      spiderfyState = null;
+      cancelSettle(); lastFit = null;
+      map.flyToBounds(bounds.pad(0.18), { animate: true, duration: 0.7, maxZoom: 17, ...mapViewportPadding() });
+    });
+    markers[`cluster:${group[0][0]}:${n}`] = m;
+  }
+
+  /* Spiderfy: fan the grouped pins in a circle around their shared
+     point with leader lines back to the true location. */
+  if (spiderfyState) {
+    const ids = [...spiderIds];
+    const center = L.latLng(spiderfyState.center);
+    const cPt = map.latLngToContainerPoint(center);
+    ids.forEach((id, i) => {
+      const ang = (i / ids.length) * Math.PI * 2 - Math.PI / 2;
+      const radius = 46 + (ids.length > 8 ? (i % 2) * 26 : 0);
+      const pt = L.point(cPt.x + Math.cos(ang) * radius, cPt.y + Math.sin(ang) * radius);
+      const ll = map.containerPointToLatLng(pt);
+      const line = L.polyline([center, ll], { color: '#C94727', weight: 2, opacity: 0.75, dashArray: '3 4', interactive: false }).addTo(map);
+      spiderLines.push(line);
+      addPin(id, S.stores[id], ll);
+    });
+  }
+
   if (!fittedOnce) fitStores(false);
   // Pin drop for newly-appearing pins only (WAAPI — shows at ×0 too).
   for (const [id, m] of Object.entries(markers)) {
@@ -457,13 +538,11 @@ export function requestLocation({ silent = false } = {}) {
       S.loc = { state: 'granted', lat: pos.coords.latitude, lng: pos.coords.longitude, label: '', accuracy: pos.coords.accuracy };
       placeUserMarker();
       if (map) {
-        // Fly to the user only when a store is reasonably near; a fix far
-        // from every store (round-10: Aïn Defla, stores in Tiaret) must not
-        // strand the map away from the pins — frame the stores instead.
-        const nearest = Object.values(S.stores).filter(s => s.location?.lat && !s.suspended)
-          .reduce((m, s) => Math.min(m, calcDist(S.loc.lat, S.loc.lng, s.location.lat, s.location.lng)), Infinity);
-        if (nearest <= 75) { cancelSettle(); lastFit = null; map.flyTo([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 14), { animate: true, duration: 1 }); }
-        else fitStores(true);
+        // Fly to the user: the move loads that region's stores
+        // (round 17 viewport loading), expanding the net if the area
+        // is empty — the map is never stranded away from the pins.
+        cancelSettle(); lastFit = null;
+        map.flyTo([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 13), { animate: true, duration: 1 });
       }
       // Success toast once per session — repeated fixes must not spam
       // (or stack over) the UI (r14).

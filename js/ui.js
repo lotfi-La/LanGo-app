@@ -29,6 +29,9 @@ export function openSheet(id) {
   el.hidden = false;
   requestAnimationFrame(() => { el.classList.add('open'); sheetIn(el); });
   if (!openStack.includes(id)) openStack.push(id);
+  // Map chrome (FABs, zoom, attribution) hides while a sheet covers the
+  // map — CSS keys off body.sheet-open (round 17).
+  document.body.classList.add('sheet-open');
   const bd = $('sheet-backdrop');
   bd.hidden = false; requestAnimationFrame(() => bd.classList.add('show'));
   document.body.style.overflow = 'hidden';
@@ -43,6 +46,7 @@ export function closeSheet(id) {
   const i = openStack.indexOf(id); if (i >= 0) openStack.splice(i, 1);
   setTimeout(() => { if (!el.classList.contains('open')) el.hidden = true; }, 360);
   if (!openStack.length) {
+    document.body.classList.remove('sheet-open');
     const bd = $('sheet-backdrop');
     bd.classList.remove('show');
     setTimeout(() => { if (!openStack.length) bd.hidden = true; }, 260);

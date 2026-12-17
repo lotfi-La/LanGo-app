@@ -107,9 +107,9 @@ html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
   #side-panel{left:0;right:0;bottom:0;max-height:72dvh;border-radius:var(--r-xl) var(--r-xl) 0 0;box-shadow:var(--shadow-2);transform:translateY(calc(100% - 0px));transition:transform .35s cubic-bezier(.32,.72,0,1);visibility:hidden}
   #side-panel.open{transform:translateY(0);visibility:visible}
 }
-.panel-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 6px}
-.panel-title{font-size:17px;font-weight:900}
-.panel-sub{font-size:12px;color:var(--muted)}
+.panel-head{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 8px}
+.panel-title{font-size:18px;font-weight:900}
+.panel-sub{font-size:12.5px;color:var(--muted);margin-top:2px}
 .panel-search{display:flex;align-items:center;gap:8px;margin:8px 14px 4px;background:var(--surface-2);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:0 12px;height:44px;color:var(--muted)}
 .panel-search:focus-within{border-color:var(--primary)}
 .panel-search input{flex:1;border:none;background:none;outline:none;font-size:14px;height:100%}
@@ -123,40 +123,51 @@ html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
 .active-chip{display:inline-flex;align-items:center;gap:5px;background:var(--primary-soft);color:var(--primary-d);border:1px solid rgba(235,91,56,.3);border-radius:99px;padding:3px 6px 3px 10px;font-size:11px;font-weight:700}
 html[data-theme="dark"] .active-chip{color:#FF9B7E}
 .active-chip button{background:none;border:none;color:inherit;font-size:12px;padding:2px 4px;line-height:1}
-.offers-strip{margin:4px 14px 8px;background:linear-gradient(135deg,var(--red-bg),var(--surface));border:1px solid var(--border);border-radius:var(--r-md);padding:10px}
+.offers-strip{margin:6px 14px 10px;background:linear-gradient(135deg,var(--red-bg),var(--surface));border:1px solid var(--border);border-radius:var(--r-md);padding:12px}
 .offers-head{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:800;color:var(--red);margin-bottom:8px}
 .offers-count{background:var(--red);color:#fff;border-radius:99px;font-size:10px;padding:1px 8px}
 .offers-scroll{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
 .offers-scroll::-webkit-scrollbar{display:none}
-.offer-card{flex-shrink:0;width:168px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:8px;display:flex;gap:8px;align-items:center;text-align:start}
-.offer-thumb{width:44px;height:44px;border-radius:9px;background:var(--red-bg);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;overflow:hidden}
+.offer-card{flex-shrink:0;width:184px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:10px;display:flex;gap:9px;align-items:center;text-align:start;min-height:64px}
+.offer-thumb{width:46px;height:46px;border-radius:9px;background:var(--red-bg);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;overflow:hidden}
 .offer-thumb img{width:100%;height:100%;object-fit:cover}
-.offer-name{font-size:12px;font-weight:700;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.offer-store{font-size:10.5px;color:var(--muted)}
-.offer-price{font-size:12.5px;font-weight:900;color:var(--primary)}
-.offer-old{font-size:10.5px;color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px;margin-inline-start:4px}
+.offer-name{display:block;font-size:12px;font-weight:700;line-height:1.35;max-height:2.7em;overflow:hidden}
+.offer-store{display:block;font-size:10.5px;color:var(--muted);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Price row (round 17): current price prominent, old price muted +
+   cleanly struck beside it; <bdi> isolation keeps «60 د.ج» ordered. */
+.offer-prices{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin-top:3px}
+.offer-price{font-size:14px;font-weight:900;color:var(--primary-d)}
+.offer-old{font-size:11px;color:var(--muted);text-decoration:line-through;text-decoration-thickness:1.5px}
 .offer-pct{background:var(--red);color:#fff;font-size:9.5px;font-weight:800;border-radius:6px;padding:1px 5px}
-.store-list{flex:1;overflow-y:auto;padding:4px 14px calc(var(--nav-h) + 30px);display:flex;flex-direction:column;gap:9px}
-@media (min-width:1024px){.store-list{padding-bottom:16px}}
-.store-card{display:grid;grid-template-columns:56px minmax(0,1fr) auto;column-gap:11px;background:var(--surface);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:11px;text-align:start;width:100%;transition:.15s;align-items:start;flex:none;content-visibility:auto;contain-intrinsic-size:auto 96px}
+.store-list{flex:1;overflow-y:auto;padding:6px 14px 16px;display:flex;flex-direction:column;gap:10px}
+/* Bottom-nav clearance (round 17): a flex spacer guarantees the last
+   card scrolls fully clear of the floating nav — padding on a flex
+   scroll container alone can be clipped from the scrollable overflow
+   (the «3.0 (1)» half-hidden defect). */
+.store-list::after{content:'';flex:none;height:calc(var(--nav-h) + env(safe-area-inset-bottom,0px) + 16px)}
+.store-card{display:grid;grid-template-columns:56px minmax(0,1fr);column-gap:12px;background:var(--surface);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:12px;text-align:start;width:100%;transition:.15s;align-items:start;flex:none;min-height:80px;content-visibility:auto;contain-intrinsic-size:auto 96px}
 .store-card:hover{border-color:var(--primary);box-shadow:var(--shadow-1)}
 .store-card.selected{border-color:var(--primary);background:var(--primary-soft)}
 .store-thumb{width:56px;height:56px;border-radius:12px;background:var(--primary-soft);display:flex;align-items:center;justify-content:center;font-size:24px;flex-shrink:0;overflow:hidden}
 .store-thumb img{width:100%;height:100%;object-fit:cover}
 .store-info{min-width:0;display:flex;flex-direction:column}
 .store-name-row{display:flex;align-items:center;gap:6px}
-.store-name{font-size:14px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.store-name{font-size:15px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .store-name-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.store-meta{display:block;font-size:11.5px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
-.store-badges{display:flex;gap:4px;margin-top:5px;flex-wrap:wrap}
+.store-meta{display:block;font-size:12px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
+/* Distance + walking time on one clean line (round 17): icons lead,
+   segments never clip — the row wraps gracefully at 320px. */
+.store-route{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;font-size:12px;color:var(--muted);min-width:0}
+.store-route .ic{flex:none}
+.route-dist{display:inline-flex;align-items:center;gap:4px;font-weight:800;color:var(--primary-d);white-space:nowrap}
+.route-eta{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.route-sep{color:var(--faint)}
+.store-badges{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}
 .badge{font-size:9.5px;padding:2px 7px;border-radius:99px;font-weight:700;display:inline-flex;align-items:center;gap:3px}
 .b-open{background:var(--green-bg);color:var(--green)} .b-closed{background:var(--red-bg);color:var(--red)}
 .b-24h{background:var(--blue-bg);color:var(--blue)} .b-dist{background:var(--blue-bg);color:var(--blue)}
 .b-offers{background:var(--red-bg);color:var(--red)} .b-del{background:var(--blue-bg);color:var(--blue)}
 .b-cod{background:var(--green-bg);color:var(--green)} .b-rate{background:var(--amber-bg);color:var(--amber)}
-.store-side{display:flex;flex-direction:column;align-items:flex-end;gap:2px;text-align:end;flex:none;max-width:80px;min-width:0}
-.store-dist{display:block;max-width:100%;font-size:12px;font-weight:800;color:var(--primary)}
-.store-eta{display:block;max-width:100%;font-size:10.5px;color:var(--muted)}
 .list-empty{text-align:center;padding:34px 18px;color:var(--muted)}
 .list-empty .big{font-size:42px;margin-bottom:8px}
 .list-empty .ttl{font-size:15px;font-weight:800;color:var(--text)}
@@ -203,6 +214,24 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 
 /* Map controls + pins */
 .map-controls{position:absolute;z-index:440;bottom:calc(var(--nav-h) + 112px);inset-inline-end:12px;display:flex;flex-direction:column;gap:8px}
+/* Map-only chrome never overlays list content (round 17): on the
+   Stores tab (mobile, where the panel covers the map) and whenever a
+   sheet is open, the FABs / layers pop / zoom+scale / attribution /
+   loading pill / nav HUD hide. Desktop keeps them on the Stores tab —
+   the side card and the inline-end FABs never overlap there. */
+@media (max-width:1023.5px){
+  body[data-tab="stores"] .map-controls,
+  body[data-tab="stores"] .layers-pop,
+  body[data-tab="stores"] .map-loading,
+  body[data-tab="stores"] .attr-pill,
+  body[data-tab="stores"] .nav-hud,
+  body[data-tab="stores"] #map .leaflet-control-container{display:none!important}
+}
+body.sheet-open .map-controls,
+body.sheet-open .layers-pop,
+body.sheet-open .map-loading,
+body.sheet-open .attr-pill,
+body.sheet-open #map .leaflet-control-container{display:none!important}
 .fab{width:46px;height:46px;border-radius:50%;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-1);color:var(--text);display:flex;align-items:center;justify-content:center}
 .fab:active{transform:scale(.93)}
 .layers-pop{position:absolute;z-index:445;bottom:calc(var(--nav-h) + 88px);inset-inline-end:66px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-2);padding:6px;display:flex;flex-direction:column;gap:2px}
@@ -707,7 +736,7 @@ body.tab-swiping,body.tab-swiping *{user-select:none!important;-webkit-user-sele
 .bidi{unicode-bidi:isolate;white-space:nowrap}
 .offer-pct,.badge-offer{direction:ltr;unicode-bidi:isolate;white-space:nowrap}
 .pd-price,.prod-old,.offer-price,.offer-old,.prod-price,.comp-price .main,.comp-price .old,.comp-price .total,.basket-sum,.watch-price{unicode-bidi:isolate;white-space:nowrap}
-.b-dist,.store-dist,.store-eta{unicode-bidi:isolate;white-space:nowrap}
+.b-dist,.route-dist,.route-eta{unicode-bidi:isolate}
 .drawer-meta{unicode-bidi:isolate}
 .inv-sub{white-space:nowrap}
 .comp-go{margin-inline-start:2px}
@@ -782,11 +811,11 @@ html[dir="rtl"] .pass-meter span::after{transform-origin:100% 50%}
 .toast{pointer-events:none}
 .toast.show{pointer-events:auto}
 /* map cluster pins */
-.pin-cluster{border-radius:50%;background:var(--primary);color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 4px 14px rgba(0,0,0,.35);font-family:var(--font);cursor:pointer}
-.pin-cluster{width:42px;height:42px;font-size:15px}
-.pin-cluster.lg{width:50px;height:50px;font-size:16px}
+/* Cluster count bubble (round 17): brand accent circle, white count,
+   size scales with the member count (inline width/height from map.js). */
+.pin-cluster{border-radius:50%;background:linear-gradient(135deg,#EB5B38,#C94727);color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 4px 14px rgba(0,0,0,.35),0 0 0 5px rgba(235,91,56,.22);font-family:var(--font);cursor:pointer;font-size:15px;line-height:1}
 /* filters: single labeled entry */
-.btn-filters-labeled{display:inline-flex;align-items:center;gap:6px;background:var(--primary-soft);border:1.5px solid rgba(235,91,56,.35);color:var(--primary-d);border-radius:11px;padding:8px 13px;font-size:12.5px;font-weight:800;position:relative;flex-shrink:0}
+.btn-filters-labeled{display:inline-flex;align-items:center;gap:6px;background:var(--primary-soft);border:1.5px solid rgba(235,91,56,.35);color:var(--primary-d);border-radius:11px;padding:8px 13px;font-size:12.5px;font-weight:800;position:relative;flex-shrink:0;min-height:44px}
 html[data-theme="dark"] .btn-filters-labeled{color:#FF9B7E}
 .panel-tools{display:flex;gap:7px;align-items:center;margin:8px 0 10px}
 .panel-chips{flex:1;min-width:0}
@@ -846,9 +875,21 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 .bc-recent .rc-title{color:#B9BFC5;font-size:11px;font-weight:800;text-align:center}
 .bc-recent button{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);color:#fff;border-radius:10px;padding:8px 11px;font-size:12px;font-weight:700;text-align:start}
 .bc-tools{display:flex;gap:8px;justify-content:center}
-.bc-result{background:rgba(20,22,24,.85);color:#fff;border-radius:13px;padding:12px 14px;font-size:13px;font-weight:700;text-align:center;max-width:520px;margin:0 auto}
+.bc-result{background:rgba(20,22,24,.88);color:#fff;border-radius:16px;padding:14px;font-size:13px;font-weight:700;text-align:center;max-width:520px;margin:0 auto;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 .bc-result .src{display:block;font-size:11px;color:#FFB59D;margin-top:3px}
 .bc-result button{margin-top:9px}
+/* Scanner result state (round 17): found card + not-found card with
+   explicit actions — the decode loop holds until «مسح آخر». */
+.bc-found-row{display:flex;align-items:center;gap:11px;text-align:start}
+.bc-found-img{width:52px;height:52px;border-radius:11px;object-fit:cover;flex:none;background:#fff}
+.bc-found-ico{width:52px;height:52px;border-radius:11px;flex:none;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.12)}
+.bc-found-txt{flex:1;min-width:0}
+.bc-found-txt b{display:block;font-size:14.5px;line-height:1.4}
+.bc-code-big{font-size:22px;font-weight:900;letter-spacing:2px;margin:6px 0 2px}
+.bc-hint-line{font-size:11.5px;color:#FFD9CC;font-weight:600;margin-top:6px;line-height:1.6}
+.bc-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.bc-actions .btn-soft{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.25)}
+.bc-notfound{display:flex;align-items:center;justify-content:center;gap:7px}
 .bc-recent{display:flex;flex-direction:column;gap:5px;max-width:520px;margin:0 auto}
 .spec-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .spec-chip{background:var(--surface-2);border:1px solid var(--border-2);border-radius:9px;padding:5px 9px;font-size:11.5px;font-weight:700}

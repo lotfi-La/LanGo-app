@@ -2,9 +2,13 @@
 import { FALLBACK_POS, DEFAULT_TRAVEL_COST } from './config.js';
 
 export const S = {
-  stores: {},            // id -> store
+  stores: {},            // id -> store (loaded regions only — round 17 viewport loading)
   productsCache: {},     // storeId -> {pid: product}
-  allProductsLoaded: false,
+  productsLoadedFor: new Set(), // storeIds whose products were fetched (per-store, on demand)
+  viewportBounds: null,  // padded map bounds {south,north,west,east} — list/counts/pins scope
+  loadedCells: new Map(), // geohash cell → fetched-at ms (45s revalidation, round 17)
+  searchExtraIds: new Set(), // stores pulled in by server product-index widening during search
+  viewportLoading: false,
   ratingsCache: {},      // storeId -> {avg, count}
   user: null,
   isAdmin: false,        // resolved async after sign-in from RTDB admins/<uid> (Data.isAdmin)
