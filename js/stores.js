@@ -47,8 +47,8 @@ const storeNameMatches = (id, nq) => {
   const s = S.stores[id]; if (!s) return false;
   return matchesQuery(s.name, nq) || matchesQuery(s.location?.address_name, nq);
 };
-const matchAtLabel = (product, storeName) =>
-  t.searchMatchAt?.(product, storeName) ?? (curLang === 'ar' ? `${product} — في محل ${storeName}` : `${product} — at ${storeName}`);
+const matchInLabel = () =>
+  t.searchMatchIn ?? (curLang === 'ar' ? 'في محل' : 'at');
 
 /* ── Filtering (single state) ── */
 export function storeVisible(id) {
@@ -221,9 +221,12 @@ export function storeCardHTML(id) {
   // product hit is never mistaken for a store-name hit.
   const matches = norm(S.filters.q) ? matchedProductsFor(id) : [];
   const cheapestBadge = id === cheapestMatchId
-    ? ` <span class="badge b-open">${icon('trophy')} ${esc(t.cheapestBadge ?? (curLang === 'ar' ? 'الأرخص' : 'Cheapest'))}</span>` : '';
+    ? `<span class="badge b-open cheapest-badge">${icon('trophy')} ${esc(t.cheapestBadge ?? (curLang === 'ar' ? 'الأرخص' : 'Cheapest'))}</span>` : '';
+  // Own row, bidi-segmented («<bdi>product</bdi> — في محل <bdi>store</bdi>»):
+  // the text wraps/clamps inside the card and the badge wraps below it
+  // instead of overflowing over the distance column (round-11 defect).
   const matchLine = matches.length
-    ? `<span class="store-meta search-match" style="color:var(--primary-d);font-weight:800">${icon('search')} ${bdi(matchAtLabel(matches[0], s.name))}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}${cheapestBadge}</span>` : '';
+    ? `<span class="search-match-row"><span class="search-match-text">${icon('search')} ${bdi(matches[0])} — ${esc(matchInLabel())} ${bdi(s.name)}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}</span>${cheapestBadge}</span>` : '';
   return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''} ${isOpenForGrouping(s) ? '' : 'is-closed'}" data-store="${id}" role="listitem">
     <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : icon('store')}</span>
     <span class="store-info">
@@ -238,7 +241,7 @@ export function storeCardHTML(id) {
       </span>
     </span>
     <span class="store-side">
-      ${d != null ? `<span class="store-dist">${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}</span><br><span class="store-eta">${bdi(walkEta(d, curLang))}</span>` : ''}
+      ${d != null ? `<span class="store-dist">${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}</span><span class="store-eta">${bdi(walkEta(d, curLang))}</span>` : ''}
     </span>
   </button>`;
 }
