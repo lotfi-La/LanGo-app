@@ -6,11 +6,21 @@ import { TILE_LAYERS, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
 import { S, emit, on, storeIsOpen } from './state.js';
 import { $, esc, calcDist, fmtDist, toast } from './utils.js';
 import { t, curLang } from './i18n.js';
-import { storeVisible } from './stores.js';
+import { storeVisible, matchedProductsFor } from './stores.js';
+import { icon } from './icons.js';
 
 let map = null, markers = {}, userMarker = null, accCircle = null;
 let baseLayers = {}, currentLayer = 'streets';
 let fittedOnce = false;
+/* Last fit request (points + mode) so tab switches / resizes / panel
+   transitions can re-apply the exact same framing once the container has
+   settled — the round-10 grey-void defect came from fitting against a
+   stale Leaflet size and never re-fitting. Cleared when the user takes
+   manual control of the view (drag, fly-to, navigation, GPS fly). */
+let lastFit = null; // { pts: [[lat,lng],…] }
+let settleTimers = [];
+let userMoved = false;
+let lastMapSize = null;
 let nav = { watchId: null, line: null, done: null, dest: null, arrow: null, arrowEl: null, coords: [], latlngs: [], cumM: [], totalM: 0, idx: 0, last: 0, lastFix: null, offSince: 0, offCount: 0, lastReroute: 0, rerouting: false, heading: null, destStoreId: null };
 
 export const getMap = () => map;
@@ -47,8 +57,8 @@ function addAttrPill(mapInstance, containerEl) {
   const paint = () => {
     const cfg = TILE_LAYERS[currentLayer] || TILE_LAYERS.streets;
     pill.innerHTML = pill.classList.contains('open')
-      ? `ⓘ <span class="attr-full">${cfg.attribution}</span>`
-      : `ⓘ ${ATTR_SHORT[currentLayer] || '©'}`;
+      ? `${icon('info')} <span class="attr-full">${cfg.attribution}</span>`
+      : `${icon('info')} ${ATTR_SHORT[currentLayer] || '©'}`;
   };
   pill.addEventListener('click', e => { e.stopPropagation(); pill.classList.toggle('open'); paint(); });
   containerEl.appendChild(pill);
@@ -58,7 +68,10 @@ function addAttrPill(mapInstance, containerEl) {
 let paintAttr = null;
 
 export function initMap() {
-  if (map) { setTimeout(() => map.invalidateSize(), 200); return; }
+  // Tab switch back to the map: the container may have been display:none
+  // (community screen) or newly occluded (stores side panel sliding in).
+  // Re-measure, then re-apply the last framing with fresh padding.
+  if (map) { refreshMapAndRefit(false); return; }
   map = L.map('map', {
     zoomControl: false, preferCanvas: true, attributionControl: false,
     minZoom: 5, maxZoom: 20, worldCopyJump: false,
@@ -71,8 +84,28 @@ export function initMap() {
   }
   baseLayers.streets.addTo(map);
   map.on('zoomend', () => renderPins());
+  // A manual drag takes ownership of the view: pending settle refits and
+  // resize refits must not yank the map back.
+  map.on('dragstart', () => { userMoved = true; cancelSettle(); });
   L.control.zoom({ position: 'bottomright' }).addTo(map);
   L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+  // Container resizes Leaflet cannot see by itself: mobile keyboard
+  // (visualViewport), rotation, browser chrome show/hide. Re-measure and
+  // re-frame; without this the tile pane keeps the old size (grey void).
+  let resizeT = null;
+  const onResize = () => {
+    clearTimeout(resizeT);
+    resizeT = setTimeout(() => {
+      if (!map) return;
+      const size = map.getContainer().getBoundingClientRect();
+      const key = `${Math.round(size.width)}x${Math.round(size.height)}`;
+      map.invalidateSize({ pan: false });
+      if (key !== lastMapSize) { lastMapSize = key; if (lastFit && !userMoved) applyFit(lastFit.pts, false); }
+    }, 150);
+  };
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', onResize);
+  window.visualViewport?.addEventListener('resize', onResize);
   setTimeout(() => map.invalidateSize(), 250);
   renderPins();
   fitStores(false);
@@ -88,41 +121,205 @@ export function setLayer(name) {
   document.querySelectorAll('.layer-opt').forEach(b => b.classList.toggle('active', b.dataset.layer === name));
 }
 
+/* Padding that matches what actually covers the map right now: the
+   floating header card (grows when filter chips appear), the pill nav,
+   the navigation HUD while navigating, and the stores side panel (a
+   bottom sheet on mobile, a side card on desktop). Measured from live
+   DOM rects so framing never hides pins under chrome. */
+function mapViewportPadding() {
+  const c = map.getContainer().getBoundingClientRect();
+  // Lateral base 72: pin elements (bubble + label) extend ~65px from the
+  // anchor point, so 16px padding clipped labels at the screen edge.
+  let top = 140, bottom = 90, left = 72, right = 72;
+  // Whole floating header (card + loc/offline banners + recent-search
+  // chips all live inside it), not just the card.
+  const header = document.querySelector('.float-header')?.getBoundingClientRect();
+  if (header && header.height) top = Math.max(60, header.bottom - c.top + 12);
+  const pill = $('pill-nav')?.getBoundingClientRect();
+  if (pill && pill.height) bottom = Math.max(bottom, c.bottom - pill.top + 12);
+  const hud = $('nav-hud');
+  if (hud && !hud.hidden) {
+    const r = hud.getBoundingClientRect();
+    if (r.height) bottom = Math.max(bottom, c.bottom - r.top + 12);
+  }
+  const panel = $('side-panel');
+  if (panel) {
+    const r = panel.getBoundingClientRect();
+    const overlaps = r.width > 0 && r.height > 0 && r.left < c.right && r.right > c.left && r.top < c.bottom && r.bottom > c.top
+      && getComputedStyle(panel).visibility !== 'hidden';
+    if (overlaps) {
+      if (r.width < c.width * 0.62 && r.height > c.height * 0.6) {
+        // desktop side card: pad the side it sits on (RTL-aware via rects)
+        if ((r.left + r.right) / 2 < (c.left + c.right) / 2) left = Math.max(left, r.right - c.left + 12);
+        else right = Math.max(right, c.right - r.left + 12);
+      } else {
+        bottom = Math.max(bottom, c.bottom - r.top + 12);
+      }
+    }
+  }
+  // Keep a usable window even when chrome covers most of the screen:
+  // shrink bottom first, then top, but never below 60px of clear height.
+  const maxPad = Math.max(60, c.height - 60);
+  if (top + bottom > maxPad) { bottom = Math.max(40, maxPad - top); if (top + bottom > maxPad) top = Math.max(40, maxPad - bottom); }
+  return { paddingTopLeft: [left, top], paddingBottomRight: [right, bottom] };
+}
+function cancelSettle() { settleTimers.forEach(clearTimeout); settleTimers = []; }
+/* Re-apply the current fit once the container has settled (tab switch,
+   panel slide, keyboard). Timers, not rAF-only: Lotfi's phone runs with
+   system animation scale 0, so anything keyed to animation frames or
+   transitionend is unreliable there. */
+function scheduleSettle() {
+  cancelSettle();
+  const settle = () => {
+    if (!map || !lastFit || userMoved) return;
+    map.invalidateSize({ pan: false });
+    applyFit(lastFit.pts, false);
+  };
+  if (window.requestAnimationFrame) requestAnimationFrame(() => setTimeout(settle, 60));
+  settleTimers.push(setTimeout(settle, 160));
+  settleTimers.push(setTimeout(settle, 430)); // after the 350ms side-panel slide
+}
+/* One framing pass. Assumes Leaflet's size is current (callers
+   invalidateSize first); records the request as lastFit. */
+function applyFit(pts, animate) {
+  if (!map || !pts.length) return;
+  lastFit = { pts };
+  const bounds = L.latLngBounds(pts);
+  const diagM = bounds.getSouthWest().distanceTo(bounds.getNorthEast());
+  if (pts.length === 1 || diagM < 60) {
+    // One store, or several at (nearly) the same spot: street-level view
+    // on the point itself — never a far-away leftover centre. Fit a small
+    // box around the point (instead of a centred flyTo) so the dynamic
+    // padding keeps the pin clear of the header / side panel.
+    const c = bounds.getCenter();
+    const box = L.latLngBounds([c.lat - 0.0012, c.lng - 0.0012], [c.lat + 0.0012, c.lng + 0.0012]);
+    map.fitBounds(box, { animate, maxZoom: 16, ...mapViewportPadding() });
+    return;
+  }
+  map.fitBounds(bounds.pad(0.08), { animate, maxZoom: 16, ...mapViewportPadding() });
+}
+function fitPoints(pts, animate = true) {
+  if (!map || !pts.length) return;
+  userMoved = false;
+  lastFit = { pts }; // remembered even if the container is hidden right now
+  const size = map.getContainer().getBoundingClientRect();
+  if (!size.width || !size.height) return; // hidden screen: refreshMapAndRefit replays this on return
+  map.invalidateSize({ pan: false });
+  applyFit(pts, animate);
+  scheduleSettle();
+}
+/* Re-measure the container and replay the last framing (tab switches,
+   sheet closes, navigation end). Exported for stores.js search flows. */
+export function refreshMapAndRefit(animate = false) {
+  if (!map) return;
+  map.invalidateSize({ pan: false });
+  if (lastFit && !userMoved) { applyFit(lastFit.pts, animate); scheduleSettle(); }
+  else scheduleSettle();
+}
+/* Default view (no GPS fix): frame every visible store's pin — never a
+   zoomed-out region with the stores off-screen (round-10 defect). */
 export function fitStores(animate = true) {
   if (!map) return;
-  const pts = Object.values(S.stores).filter(s => s.location?.lat).map(s => [s.location.lat, s.location.lng]);
+  const pts = Object.values(S.stores).filter(s => s.location?.lat && !s.suspended).map(s => [s.location.lat, s.location.lng]);
   if (!pts.length) return;
-  const b = L.latLngBounds(pts);
-  map.fitBounds(b.pad(0.18), { animate, maxZoom: 15, paddingTopLeft: [10, 130], paddingBottomRight: [10, 90] });
+  fitPoints(pts, animate);
   fittedOnce = true;
 }
+/* Frame a specific set of stores (search/filter matches). */
+export function fitStoreIds(ids, animate = true) {
+  if (!map) return;
+  const pts = (ids || []).map(id => S.stores[id]?.location).filter(l => l?.lat).map(l => [l.lat, l.lng]);
+  fitPoints(pts, animate);
+}
 
+/* Pin label collision handling (round-10 defect 13: «Mud» / «عجلات ارزو»
+   labels overlapped at region zoom). Rules:
+   - zoom < 13: no permanent labels (pin only; name on hover tooltip,
+     tap opens the store) — except the selected store and, during
+     navigation, the destination, whose labels always show.
+   - zoom 13–14: labels only where they do not collide (de-overlap).
+   - zoom ≥ 15: labels on, still de-overlapped by priority:
+     selected > nav destination > product-match > name-match > VIP >
+     open > nearest. A hidden label keeps its tooltip.
+   Clustering now also applies below zoom 13 (any store count) so pins
+   themselves do not pile up — but never while search/filters are active
+   (matches must stay individually visible) and never for the selected
+   or navigation-destination store. */
+const filtersActive = () => {
+  const f = S.filters;
+  return !!(f.q || f.cat !== 'all' || f.subcat || f.openOnly || f.offersOnly || f.inStockOnly || f.delivery || f.cod || f.radius > 0 || f.minPrice > 0 || f.maxPrice > 0);
+};
+let labelCtx = null;
+function labelWidthPx(name) {
+  if (!labelCtx) labelCtx = document.createElement('canvas').getContext('2d');
+  labelCtx.font = '800 9.5px system-ui, sans-serif';
+  return Math.min(120, Math.max(28, labelCtx.measureText(name).width + 16));
+}
+function decideLabels(visible, zoom, navDestId) {
+  const show = new Set();
+  const q = S.filters.q;
+  const prio = ([id, s]) => {
+    let p = 0;
+    if (id === S.selectedStoreId) p += 1000;
+    if (id === navDestId) p += 900;
+    if (q) p += matchedProductsFor(id, q).length ? 500 : 400;
+    if (s.isVip || s.founder) p += 200;
+    if (storeIsOpen(s)) p += 50;
+    const d = distTo(s);
+    if (d != null) p += Math.max(0, 40 - d);
+    return p;
+  };
+  const forced = ([id]) => id === S.selectedStoreId || id === navDestId;
+  const candidates = visible.filter(e => forced(e) || zoom >= 13)
+    .sort((a, b) => prio(b) - prio(a));
+  const boxes = [];
+  for (const [id, s] of candidates) {
+    const pt = map.latLngToContainerPoint([s.location.lat, s.location.lng]);
+    const w = labelWidthPx(s.name);
+    const box = { x1: pt.x - w / 2 - 2, x2: pt.x + w / 2 + 2, y1: pt.y - 22, y2: pt.y };
+    const hit = boxes.some(b => box.x1 < b.x2 && box.x2 > b.x1 && box.y1 < b.y2 && box.y2 > b.y1);
+    if (hit && !forced([id, s])) continue;
+    boxes.push(box); show.add(id);
+  }
+  return show;
+}
 export function renderPins() {
   if (!map) return;
   Object.values(markers).forEach(m => map.removeLayer(m));
   markers = {};
   const visible = Object.entries(S.stores).filter(([id, s]) => s.location?.lat && storeVisible(id));
   const zoom = map.getZoom();
+  const navDestId = (nav.coords.length && nav.destStoreId) ? nav.destStoreId : null;
+  const labelIds = decideLabels(visible, zoom, navDestId);
   const addPin = (id, s) => {
     const open = storeIsOpen(s), sel = id === S.selectedStoreId;
     const cls = sel ? 'selected' : open ? 'open' : 'closed';
+    const withLabel = labelIds.has(id);
+    const zOff = sel ? 1000 : id === navDestId ? 900 : (s.isVip || s.founder) ? 200 : 0;
     const m = L.marker([s.location.lat, s.location.lng], {
+      zIndexOffset: zOff,
       icon: L.divIcon({
         className: '',
-        html: `<div class="map-pin"><div class="pin-bubble ${cls}">🏪</div><div class="pin-tip ${cls}"></div><div class="pin-label ${cls}">${esc(s.name)}</div></div>`,
-        iconSize: [130, 72], iconAnchor: [65, 72]
+        html: withLabel
+          ? `<div class="map-pin"><div class="pin-bubble ${cls}">${icon('store')}</div><div class="pin-tip ${cls}"></div><div class="pin-label ${cls}">${esc(s.name)}</div></div>`
+          : `<div class="map-pin"><div class="pin-bubble ${cls}">${icon('store')}</div><div class="pin-tip ${cls}"></div></div>`,
+        iconSize: withLabel ? [130, 72] : [44, 47],
+        iconAnchor: withLabel ? [65, 72] : [22, 47]
       })
     }).addTo(map);
+    if (!withLabel) m.bindTooltip(esc(s.name), { direction: 'bottom', offset: [0, 2], opacity: 0.95 });
     m.on('click', () => emit('store:open', id));
     markers[id] = m;
   };
-  if (zoom >= 14 || visible.length <= 8) {
+  const pinned = ([id]) => id === S.selectedStoreId || id === navDestId;
+  if (zoom >= 13 || filtersActive() || visible.length <= 1) {
     visible.forEach(([id, s]) => addPin(id, s));
   } else {
     // lightweight grid clustering (world-class pattern): group pins sharing a
     // 72px screen cell; tapping a cluster flies in two zoom levels.
     const cells = new Map();
     for (const [id, s] of visible) {
+      if (pinned([id, s])) { addPin(id, s); continue; }
       const pt = map.latLngToContainerPoint([s.location.lat, s.location.lng]);
       const key = `${Math.floor(pt.x / 72)}:${Math.floor(pt.y / 72)}`;
       if (!cells.has(key)) cells.set(key, []);
@@ -149,13 +346,15 @@ export function renderPins() {
 export function flyToStore(id, zoom = 16) {
   const s = S.stores[id];
   if (!s?.location?.lat || !map) return;
+  cancelSettle(); lastFit = null; // explicit destination wins over pending refits
+  map.invalidateSize({ pan: false });
   map.flyTo([s.location.lat, s.location.lng], zoom, { animate: true, duration: 0.9 });
 }
 
 /* ── Geolocation ── */
 export function requestLocation({ silent = false } = {}) {
   if (!navigator.geolocation) {
-    S.loc.state = 'unavailable'; updateLocUI();
+    S.loc.state = 'unavailable'; fitStores(true); updateLocUI();
     if (!silent) toast(t.gpsOff);
     return;
   }
@@ -164,12 +363,21 @@ export function requestLocation({ silent = false } = {}) {
     pos => {
       S.loc = { state: 'granted', lat: pos.coords.latitude, lng: pos.coords.longitude, label: '', accuracy: pos.coords.accuracy };
       placeUserMarker();
-      if (map) map.flyTo([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 14), { animate: true, duration: 1 });
+      if (map) {
+        // Fly to the user only when a store is reasonably near; a fix far
+        // from every store (round-10: Aïn Defla, stores in Tiaret) must not
+        // strand the map away from the pins — frame the stores instead.
+        const nearest = Object.values(S.stores).filter(s => s.location?.lat && !s.suspended)
+          .reduce((m, s) => Math.min(m, calcDist(S.loc.lat, S.loc.lng, s.location.lat, s.location.lng)), Infinity);
+        if (nearest <= 75) { cancelSettle(); lastFit = null; map.flyTo([S.loc.lat, S.loc.lng], Math.max(map.getZoom(), 14), { animate: true, duration: 1 }); }
+        else fitStores(true);
+      }
       if (!silent) toast(t.located);
       updateLocUI(); emit('loc:changed');
     },
     err => {
       S.loc.state = err.code === 1 ? 'denied' : 'unavailable';
+      fitStores(true); // no GPS: default view frames all stores
       updateLocUI(); emit('loc:changed');
       if (!silent) toast(err.code === 1 ? t.gpsDenied : err.code === 3 ? t.gpsTimeout : t.gpsFail);
     },
@@ -179,7 +387,7 @@ export function requestLocation({ silent = false } = {}) {
 export function setManualCity(city) {
   S.loc = { state: 'manual', lat: city.lat, lng: city.lng, label: city.name, accuracy: null };
   placeUserMarker(true);
-  if (map) map.flyTo([city.lat, city.lng], 12, { animate: true, duration: 1 });
+  if (map) { cancelSettle(); lastFit = null; map.flyTo([city.lat, city.lng], 12, { animate: true, duration: 1 }); }
   updateLocUI(); emit('loc:changed');
 }
 function placeUserMarker(approx = false) {
@@ -197,7 +405,7 @@ export function updateLocUI() {
   const banner = $('loc-banner');
   const denied = S.loc.state === 'denied' || S.loc.state === 'unavailable';
   banner.hidden = !denied;
-  if (denied) $('loc-banner-text').textContent = `📍 ${t.locOff}`;
+  if (denied) $('loc-banner-text').innerHTML = `${icon('map-pin')} <span>${esc(t.locOff)}</span>`;
 }
 export const distTo = s => (s?.location?.lat) ? calcDist(S.loc.lat, S.loc.lng, s.location.lat, s.location.lng) : null;
 export const locIsReal = () => S.loc.state === 'granted';
@@ -257,12 +465,16 @@ function drawRoute(route, store) {
   nav.line = L.polyline(nav.latlngs, { color: '#EB5B38', weight: 6, opacity: .92, lineCap: 'round', lineJoin: 'round' }).addTo(map);
   nav.done = L.polyline([], { color: '#8B9299', weight: 6, opacity: .55, lineCap: 'round', lineJoin: 'round' }).addTo(map);
   nav.dest = L.marker([store.location.lat, store.location.lng], {
-    icon: L.divIcon({ className: '', html: '<div style="width:32px;height:32px;border-radius:50%;background:#EB5B38;border:4px solid #fff;box-shadow:0 3px 12px rgba(235,91,56,.5);display:flex;align-items:center;justify-content:center;font-size:14px">🏪</div>', iconSize: [32, 32], iconAnchor: [16, 16] })
+    icon: L.divIcon({ className: '', html: `<div style="width:32px;height:32px;border-radius:50%;background:#EB5B38;border:4px solid #fff;box-shadow:0 3px 12px rgba(235,91,56,.5);display:flex;align-items:center;justify-content:center;color:#fff">${icon('store')}</div>`, iconSize: [32, 32], iconAnchor: [16, 16] })
   }).addTo(map);
   $('nav-dist').textContent = fmtDist(route.distance / 1000, curLang);
   $('nav-time').textContent = `~${Math.ceil(route.duration / 60)} ${t.minUnit}`;
-  $('nav-store').textContent = `📍 ${store.name}`;
+  $('nav-store').textContent = store.name;
   $('nav-hud').hidden = false;
+  // Lets CSS lift the bottom-left scale control above the HUD (it was
+  // clipped under it — round-10 defect 13). CSS rule reported to parent.
+  map.getContainer().classList.add('nav-active');
+  renderPins(); // destination pin label is forced on during navigation
 }
 export async function startNavigation(storeId) {
   const store = S.stores[storeId];
@@ -274,7 +486,12 @@ export async function startNavigation(storeId) {
     const route = await fetchRoute(store.location.lat, store.location.lng);
     if (!route) { toast(t.navNoRoute); return; }
     drawRoute(route, store);
-    map.fitBounds(nav.line.getBounds(), { padding: [70, 60], animate: true });
+    // Frame the whole route in the space actually visible: below the
+    // header card and above the nav HUD + pill nav (dynamic padding —
+    // the old fixed [70,60] left the route ends under the chrome).
+    cancelSettle(); lastFit = null; userMoved = false;
+    map.invalidateSize({ pan: false });
+    map.fitBounds(nav.line.getBounds().pad(0.05), { animate: true, maxZoom: 16, ...mapViewportPadding() });
     startWatch();
     emit('nav:started');
   } catch (e) {
@@ -380,10 +597,13 @@ function clearRoute() {
 }
 export function stopNavigation(silent = false) {
   if (nav.watchId !== null) { navigator.geolocation.clearWatch(nav.watchId); nav.watchId = null; }
-  clearRoute(); nav.coords = [];
+  clearRoute(); nav.coords = []; nav.destStoreId = null;
   $('nav-hud').hidden = true;
+  map?.getContainer().classList.remove('nav-active');
   if (!silent) toast(t.navStopped);
-  setTimeout(() => map?.invalidateSize(), 250);
+  renderPins(); // destination label returns to the normal zoom rules
+  refreshMapAndRefit(false);
+  if (!lastFit) fitStores(true); // back to framing the stores, not the route view
 }
 
 /* mini map for the store form */

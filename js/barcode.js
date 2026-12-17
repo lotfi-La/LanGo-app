@@ -6,6 +6,20 @@
 // uses the full-frame TRY_HARDER decode path, high-res camera constraints, continuous
 // autofocus + torch where available, a photo-upload fallback, and a 4-source lookup
 // chain (local index → Open Food Facts → Open Products Facts → UPCitemdb).
+//
+// Round 10 live-decode fix: we deliberately do NOT use ZXing's BrowserMultiFormatReader
+// live loop. In @zxing/library 0.21.3 that loop is broken for normal barcodes:
+// HTMLCanvasElementLuminanceSource inverts luminance on alternate video frames
+// (static FRAME_INDEX toggle), and OneDReader with TRY_HARDER rotates the luminance
+// source on failure — which mutates BrowserCodeReader's cached capture canvas (dims
+// swap, content rotated) and toggles FRAME_INDEX again. The parity locks so every
+// upright attempt sees an inverted frame, and alternate frames are clipped by the
+// swapped canvas size: live decode never succeeds while the preview looks perfect.
+// It also reschedules only on miss exceptions (any canvas/draw throw kills scanning
+// silently) and sizes its capture canvas once at the first frame. So this module runs
+// its own getUserMedia + setTimeout decode loop over MultiFormatReader.decodeWithState,
+// redrawing/resizing canvases per attempt, with a fast 1D reader for the stream loop
+// and a full reader (QR/DataMatrix included) for periodic snapshot attempts.
 
 const RECENT_KEY = 'lango_recent_scans';
 const RECENT_MAX = 10;
@@ -31,18 +45,31 @@ export function loadZXing() {
   return zxingPromise;
 }
 
-function buildHints(ZXing) {
+const FORMATS_1D = ['EAN_13', 'EAN_8', 'UPC_A', 'UPC_E', 'CODE_128', 'CODE_39', 'ITF'];
+const FORMATS_2D = ['QR_CODE', 'DATA_MATRIX'];
+
+function buildHints(ZXing, { oneDOnly = false, tryHarder = true } = {}) {
   const F = ZXing.BarcodeFormat;
-  const formats = [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE, F.DATA_MATRIX];
+  const names = oneDOnly ? FORMATS_1D : [...FORMATS_1D, ...FORMATS_2D];
   const hints = new Map();
-  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, formats);
-  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, names.map(n => F[n]));
+  // TRY_HARDER makes OneDReader scan every row + a rotated rescan: ~500ms per
+  // miss at 1080p vs ~40ms for the middle-row scan. The stream loop therefore
+  // runs fast (no TRY_HARDER) attempts every tick and TRY_HARDER attempts on a
+  // slower cadence; still/snapshot decodes always use TRY_HARDER.
+  if (tryHarder) hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
   // ALSO_INVERTED exists in newer ZXing builds; @zxing/library 0.21.3 does not expose it.
-  // Guard it, and rely on the manual inverted retry in decodeImageFile() instead.
+  // Guard it, and rely on explicit inverted attempts instead.
   if (ZXing.DecodeHintType.ALSO_INVERTED !== undefined) {
     hints.set(ZXing.DecodeHintType.ALSO_INVERTED, true);
   }
   return hints;
+}
+
+function makeReader(ZXing, opts) {
+  const reader = new ZXing.MultiFormatReader();
+  reader.setHints(buildHints(ZXing, opts));
+  return reader;
 }
 
 function formatName(ZXing, result) {
@@ -50,17 +77,132 @@ function formatName(ZXing, result) {
   catch { return 'UNKNOWN'; }
 }
 
-function isFrameMiss(ZXing, err) {
-  return err instanceof ZXing.NotFoundException
-    || err instanceof ZXing.ChecksumException
-    || err instanceof ZXing.FormatException;
+/** Classify a decode throw: 'checksum' = a candidate code was seen but unreadable. */
+function errKind(ZXing, err) {
+  if (err instanceof ZXing.ChecksumException || err instanceof ZXing.FormatException) return 'checksum';
+  if (err instanceof ZXing.NotFoundException) return 'notfound';
+  return 'other';
+}
+
+/**
+ * One decode attempt on a canvas. Uses decodeWithState so the hints set on the
+ * reader survive (MultiFormatReader.decode(bitmap) would reset them), and builds
+ * the luminance source with isVideoFrame=false so ZXing's FRAME_INDEX inversion
+ * roulette never applies — inversion is an explicit attempt option instead.
+ * Returns {code, format}; throws the ZXing exception on a miss.
+ */
+function attemptDecode(ZXing, reader, canvas, { invert = false, binarizer = 'hybrid' } = {}) {
+  let source = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+  if (invert && typeof source.invert === 'function') source = source.invert();
+  const bin = binarizer === 'global' ? new ZXing.GlobalHistogramBinarizer(source) : new ZXing.HybridBinarizer(source);
+  const result = reader.decodeWithState(new ZXing.BinaryBitmap(bin));
+  return { code: result.getText(), format: formatName(ZXing, result) };
+}
+
+function ensureCanvasSize(canvas, w, h) {
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  return canvas;
+}
+
+function rotatedCopy(src, deg, dst) {
+  const swap = deg === 90 || deg === 270;
+  ensureCanvasSize(dst, swap ? src.height : src.width, swap ? src.width : src.height);
+  const ctx = dst.getContext('2d');
+  ctx.save();
+  ctx.translate(dst.width / 2, dst.height / 2);
+  ctx.rotate(deg * Math.PI / 180);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  ctx.restore();
+  return dst;
+}
+
+/**
+ * Hardened still-image decode over a canvas: hybrid → global-histogram → inverted
+ * → rotated 90° → rotated 270°. `redraw` (optional) restores the canvas before
+ * each attempt, because ZXing's OneDReader rotation fallback mutates the canvas
+ * behind HTMLCanvasElementLuminanceSource. Returns {code, format} or null.
+ */
+function decodeStill(ZXing, reader, canvas, redraw) {
+  const rot = document.createElement('canvas');
+  const attempts = [
+    () => attemptDecode(ZXing, reader, canvas),
+    () => attemptDecode(ZXing, reader, canvas, { binarizer: 'global' }),
+    () => attemptDecode(ZXing, reader, canvas, { invert: true }),
+    () => attemptDecode(ZXing, reader, rotatedCopy(canvas, 90, rot)),
+    () => attemptDecode(ZXing, reader, rotatedCopy(canvas, 270, rot)),
+  ];
+  for (const run of attempts) {
+    try { redraw?.(); return run(); }
+    catch { /* miss → next attempt */ }
+  }
+  return null;
+}
+
+/**
+ * Decode a barcode from a canvas element (same hardened path as photo decode).
+ * @param {HTMLCanvasElement} canvas
+ * @returns {Promise<{code: string, format: string}|null>}
+ */
+export async function decodeCanvas(canvas) {
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const ZXing = await loadZXing();
+  // Work on a copy: ZXing rotation fallbacks mutate the source canvas.
+  const copy = document.createElement('canvas');
+  ensureCanvasSize(copy, canvas.width, canvas.height);
+  copy.getContext('2d').drawImage(canvas, 0, 0);
+  const redraw = () => { ensureCanvasSize(copy, canvas.width, canvas.height); copy.getContext('2d').drawImage(canvas, 0, 0); };
+  return decodeStill(ZXing, makeReader(ZXing), copy, redraw);
+}
+
+/* ═══════════ LIVE SCANNER ═══════════ */
+
+let audioCtx = null;
+function successFeedback() {
+  try { navigator.vibrate?.(70); } catch { /* ignore */ }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    const t0 = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.12, t0 + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.1);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.11);
+  } catch { /* audio is best-effort */ }
+}
+
+const CAMERA_LADDER = [
+  { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+  { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+  { video: { facingMode: { ideal: 'environment' } }, audio: false },
+  { video: true, audio: false },
+];
+
+async function acquireStream() {
+  let lastErr = null;
+  for (const constraints of CAMERA_LADDER) {
+    try { return await navigator.mediaDevices.getUserMedia(constraints); }
+    catch (err) { lastErr = err; }
+  }
+  throw lastErr || new Error('getUserMedia failed');
 }
 
 /**
  * Start continuous camera scanning into `videoEl`.
  * @param {{videoEl: HTMLVideoElement,
  *          onResult: (code: string, format: string) => void,
- *          onState?: (state: 'scanning'|'found'|'error', detail?: any) => void}} opts
+ *          onState?: (state: 'scanning'|'found'|'error'|'hint', detail?: any) => void}} opts
+ *   onState 'hint' detail is {level: 'searching'|'closer'}: 'closer' fires after 6s
+ *   without a decode, or sooner when ZXing repeatedly sees a candidate it cannot
+ *   checksum. The hint DOM inside the scanner modal is also toggled directly
+ *   (#barcode-hint / #barcode-hint-closer / .barcode-frame.scan-stalled).
  * @returns {{stop: () => void, setTorch: (on: boolean) => Promise<boolean>, isTorchSupported: () => boolean}}
  *   The controller is returned synchronously; camera start is async (watch onState).
  *   The same code is re-reported at most once per 2s so the caller may keep scanning
@@ -68,25 +210,226 @@ function isFrameMiss(ZXing, err) {
  */
 export function createScanner({ videoEl, onResult, onState } = {}) {
   if (!videoEl) throw new Error('createScanner: videoEl is required');
-  let reader = null;
   let stopped = false;
+  let stream = null;
+  let track = null;
+  let frameTimer = null;
+  let snapTimer = null;
+  let imageCapture = null;
+  let snapCount = 0;
   let lastCode = '';
   let lastAt = 0;
+  let tick = 0;
+  let checksumStreak = 0;
+  let hintLevel = 'searching';
+  let hintClockStart = 0; // ms timestamp of last success (or loop start)
 
   const state = (s, d) => { try { onState?.(s, d); } catch { /* listener errors must not kill scanning */ } };
+  const getTrack = () => track || stream?.getVideoTracks?.()[0] || videoEl.srcObject?.getVideoTracks?.()[0] || null;
 
-  const getTrack = () => {
-    const stream = videoEl.srcObject;
-    return stream?.getVideoTracks?.()[0] || null;
+  const frameCanvas = document.createElement('canvas');
+  const roiCanvas = document.createElement('canvas');
+  const snapCanvas = document.createElement('canvas');
+  const rotCanvas = document.createElement('canvas');
+
+  function setHint(level) {
+    if (level === hintLevel) return;
+    hintLevel = level;
+    try {
+      const modal = videoEl.closest?.('.barcode-modal') || document.getElementById('barcode-modal');
+      const closer = level === 'closer';
+      modal?.querySelector('#barcode-frame, .barcode-frame')?.classList.toggle('scan-stalled', closer);
+      const main = modal?.querySelector('#barcode-hint');
+      const hintCloser = modal?.querySelector('#barcode-hint-closer');
+      if (main && hintCloser) { main.hidden = closer; hintCloser.hidden = !closer; }
+    } catch { /* hint DOM is decorative; never break scanning */ }
+    state('hint', { level });
+  }
+
+  function maybeHint() {
+    if (hintLevel === 'closer' || stopped) return;
+    if (checksumStreak >= 3 || Date.now() - hintClockStart >= 6000) setHint('closer');
+  }
+
+  function handleSuccess(code, format) {
+    if (stopped) return;
+    const now = Date.now();
+    if (code === lastCode && now - lastAt < 2000) return; // dedupe repeats
+    lastCode = code; lastAt = now;
+    checksumStreak = 0;
+    hintClockStart = now;
+    setHint('searching');
+    successFeedback();
+    // Success flash on the frame (animations.css); removed by timer, never by animationend.
+    const frameEl = videoEl?.closest?.('#barcode-modal')?.querySelector('#barcode-frame, .barcode-frame')
+      || document.querySelector('#barcode-frame, .barcode-frame');
+    if (frameEl) {
+      frameEl.classList.add('scan-success-flash');
+      setTimeout(() => frameEl.classList.remove('scan-success-flash'), 600);
+    }
+    state('found', { code, format });
+    try { onResult?.(code, format); } catch { /* ignore */ }
+    // Snapshot fallback stops on success; resume after the dedupe window so
+    // rapid multi-product scanning keeps working.
+    if (snapTimer) { clearTimeout(snapTimer); snapTimer = setTimeout(scheduleSnap, 2600); }
+  }
+
+  function noteMiss(ZXing, err) {
+    // MultiFormatReader misses carry no checksum information, so they must not
+    // reset the streak — only the EAN probe's own notfound does that.
+    if (errKind(ZXing, err) === 'checksum') checksumStreak++;
+    maybeHint();
+  }
+
+  // MultiFormatReader (and OneDReader's row loop) collapse checksum failures into
+  // NotFoundException. Calling EAN13Reader.decodeRow directly on a few rows
+  // surfaces ChecksumException ("a code is visible but unreadable") for the hint
+  // machine. Throws ChecksumException if any probed row checksum-fails.
+  function eanProbe(ZXing, probe, hints, canvas) {
+    const source = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
+    const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(source));
+    const h = bitmap.getHeight();
+    let checksum = false;
+    for (const frac of [0.5, 0.4, 0.6]) {
+      const row = Math.max(0, Math.min(h - 1, Math.floor(h * frac)));
+      let bits;
+      try { bits = bitmap.getBlackRow(row, null); } catch { continue; }
+      try {
+        const result = probe.decodeRow(row, bits, hints);
+        return { code: result.getText(), format: formatName(ZXing, result) };
+      } catch (err) { if (errKind(ZXing, err) === 'checksum') checksum = true; }
+    }
+    if (checksum) throw ZXing.ChecksumException.getChecksumInstance();
+    throw ZXing.NotFoundException.getNotFoundInstance();
+  }
+
+  function drawVideoFrame(canvas) {
+    const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+    const scale = Math.min(1, 1920 / Math.max(vw, vh));
+    ensureCanvasSize(canvas, Math.round(vw * scale), Math.round(vh * scale));
+    canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  function drawVideoROI(canvas) {
+    const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
+    const sw = Math.round(vw * 0.7), sh = Math.round(vh * 0.5);
+    const sx = Math.round((vw - sw) / 2), sy = Math.round((vh - sh) / 2);
+    const dw = Math.min(1600, Math.round(sw * 1.6)), dh = Math.round(sh * (dw / sw));
+    ensureCanvasSize(canvas, dw, dh);
+    canvas.getContext('2d').drawImage(videoEl, sx, sy, sw, sh, 0, 0, dw, dh);
+    return canvas;
+  }
+
+  function frameTick(ZXing, readerFast, readerHard) {
+    if (stopped) return;
+    try {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        tick++;
+        let hit = null;
+        // 1) Full frame at native resolution (capped at 1920 long edge), fast
+        //    middle-row scan — catches well-framed codes within one tick.
+        try { hit = attemptDecode(ZXing, readerFast, drawVideoFrame(frameCanvas)); }
+        catch (err) { noteMiss(ZXing, err); }
+        // 2) EAN-13 checksum probe on the ROI (cheap; also decodes EAN/UPC
+        //    directly). Fresh ROI draw: a previous attempt may have rotated it.
+        if (!hit) {
+          try { hit = eanProbe(ZXing, probeEAN, probeHints, drawVideoROI(roiCanvas)); }
+          catch (errP) {
+            if (errKind(ZXing, errP) === 'checksum') { checksumStreak++; maybeHint(); }
+            else checksumStreak = 0; // probe saw no candidate → streak broken
+          }
+        }
+        // 3) Center ROI upscaled — helps small/far codes. TRY_HARDER (all rows +
+        //    rotation) every 3rd tick, fast scan otherwise.
+        if (!hit) {
+          try { hit = attemptDecode(ZXing, tick % 3 === 2 ? readerHard : readerFast, drawVideoROI(roiCanvas)); }
+          catch (err2) { noteMiss(ZXing, err2); }
+        }
+        // 4) Inverted full frame every 4th tick (white-on-black codes).
+        if (!hit && tick % 4 === 3) {
+          try { hit = attemptDecode(ZXing, readerFast, drawVideoFrame(frameCanvas), { invert: true }); }
+          catch (err3) { noteMiss(ZXing, err3); }
+        }
+        if (hit) handleSuccess(hit.code, hit.format);
+        maybeHint();
+      }
+    } catch { /* a bad tick must never kill the loop */ }
+    // setTimeout loop (not rAF): immune to animation×0 / rAF throttling.
+    if (!stopped) frameTimer = setTimeout(() => frameTick(ZXing, readerFast, readerHard), 150);
+  }
+
+  async function snapshotTick(ZXing, readerFull) {
+    if (stopped) return;
+    try {
+      if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+        snapCount++;
+        let source = null; // ImageBitmap from ImageCapture, else null → draw video
+        if (imageCapture) {
+          try {
+            // Every 6th snapshot, try a full-resolution photo still (helps tiny codes);
+            // grabFrame otherwise. Both guarded — failures fall back to the video frame.
+            if (snapCount % 6 === 0 && typeof imageCapture.takePhoto === 'function') {
+              const blob = await Promise.race([
+                imageCapture.takePhoto(),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('takePhoto timeout')), 1500)),
+              ]);
+              source = await createImageBitmap(blob);
+            } else {
+              source = await imageCapture.grabFrame();
+            }
+          } catch { source = null; }
+        }
+        const drawSnap = () => {
+          if (source) {
+            ensureCanvasSize(snapCanvas, source.width, source.height);
+            snapCanvas.getContext('2d').drawImage(source, 0, 0);
+          } else drawVideoFrame(snapCanvas);
+          return snapCanvas;
+        };
+        drawSnap();
+        const hit = decodeStill(ZXing, readerFull, snapCanvas, drawSnap)
+          || (() => { try { return attemptDecode(ZXing, readerFull, drawVideoROI(roiCanvas)); } catch { return null; } })();
+        if (hit) handleSuccess(hit.code, hit.format);
+        else maybeHint();
+        try { source?.close?.(); } catch { /* ignore */ }
+      }
+    } catch { /* snapshot failures are non-fatal */ }
+    scheduleSnap();
+  }
+
+  function scheduleSnap() {
+    if (stopped || !snapZXing) return;
+    if (snapTimer) clearTimeout(snapTimer);
+    snapTimer = setTimeout(() => snapshotTick(snapZXing, snapReader), 800);
+  }
+  let snapZXing = null;
+  let snapReader = null;
+  let probeEAN = null;
+  let probeHints = null;
+
+  const onTrackEnded = () => {
+    if (stopped) return;
+    state('error', { name: 'TrackEnded', message: 'Camera track ended' });
+    controller.stop();
   };
+
+  function cleanup() {
+    if (frameTimer) clearTimeout(frameTimer);
+    if (snapTimer) clearTimeout(snapTimer);
+    frameTimer = snapTimer = null;
+    try { track?.removeEventListener?.('ended', onTrackEnded); } catch { /* ignore */ }
+    try { stream?.getTracks?.().forEach(t => t.stop()); } catch { /* ignore */ }
+    stream = null; track = null; imageCapture = null;
+    try { videoEl.srcObject = null; } catch { /* ignore */ }
+    setHint('searching');
+  }
 
   const controller = {
     stop() {
+      if (stopped) return;
       stopped = true;
-      try { reader?.reset(); } catch { /* ignore */ }
-      reader = null;
-      try { getTrack()?.stop(); } catch { /* ignore */ }
-      try { videoEl.srcObject = null; } catch { /* ignore */ }
+      cleanup();
     },
     isTorchSupported() {
       try {
@@ -95,10 +438,10 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
       } catch { return false; }
     },
     async setTorch(on) {
-      const track = getTrack();
-      if (!track || !controller.isTorchSupported()) return false;
+      const t = getTrack();
+      if (!t || !controller.isTorchSupported()) return false;
       try {
-        await track.applyConstraints({ advanced: [{ torch: !!on }] });
+        await t.applyConstraints({ advanced: [{ torch: !!on }] });
         return true;
       } catch { return false; }
     },
@@ -111,34 +454,45 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
       videoEl.setAttribute('playsinline', '');
       videoEl.muted = true;
       videoEl.autoplay = true;
-      reader = new ZXing.BrowserMultiFormatReader(buildHints(ZXing), 120);
-      const constraints = {
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-          advanced: [{ focusMode: 'continuous' }],
-        },
-        audio: false,
-      };
-      await reader.decodeFromConstraints(constraints, videoEl, (result, err) => {
-        if (stopped) return;
-        if (result) {
-          const code = result.getText();
-          const now = Date.now();
-          if (code === lastCode && now - lastAt < 2000) return; // dedupe repeats
-          lastCode = code; lastAt = now;
-          const format = formatName(ZXing, result);
-          state('found', { code, format });
-          try { onResult?.(code, format); } catch { /* ignore */ }
-        } else if (err && !isFrameMiss(ZXing, err)) {
-          state('error', { name: err.name || 'DecodeError', message: err.message || String(err) });
+      stream = await acquireStream();
+      if (stopped) { cleanup(); return; }
+      track = stream.getVideoTracks()[0] || null;
+      videoEl.srcObject = stream;
+      // Play, with one retry after canplay; a video that never plays is fatal.
+      try { await videoEl.play(); }
+      catch {
+        await new Promise(res => {
+          const done = () => res();
+          videoEl.addEventListener('canplay', done, { once: true });
+          setTimeout(done, 2500);
+        });
+        await videoEl.play();
+      }
+      if (stopped) { cleanup(); return; }
+      // Wait briefly for real frame dimensions before starting the loops.
+      for (let i = 0; i < 30 && !(videoEl.videoWidth > 0); i++) {
+        await new Promise(r => setTimeout(r, 100));
+        if (stopped) { cleanup(); return; }
+      }
+      // Best-effort continuous autofocus (non-fatal if unsupported).
+      try {
+        const caps = track?.getCapabilities?.();
+        if (!caps?.focusMode || caps.focusMode.includes('continuous')) {
+          await track?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
         }
-      });
-      if (stopped) { controller.stop(); return; }
-      // Best-effort continuous autofocus (advanced constraints are non-fatal if unsupported).
-      try { await getTrack()?.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* ignore */ }
+      } catch { /* ignore */ }
+      try { track?.addEventListener?.('ended', onTrackEnded); } catch { /* ignore */ }
+      try { if (typeof ImageCapture !== 'undefined' && track) imageCapture = new ImageCapture(track); } catch { imageCapture = null; }
+      hintClockStart = Date.now();
       state('scanning', { torch: controller.isTorchSupported() });
+      probeEAN = new ZXing.EAN13Reader();
+      probeHints = buildHints(ZXing, { oneDOnly: true });
+      frameTick(ZXing,
+        makeReader(ZXing, { oneDOnly: true, tryHarder: false }),
+        makeReader(ZXing, { oneDOnly: true, tryHarder: true }));
+      snapZXing = ZXing;
+      snapReader = makeReader(ZXing);
+      scheduleSnap();
     } catch (err) {
       if (!stopped) state('error', { name: err?.name || 'Error', message: err?.message || String(err) });
     }
@@ -169,20 +523,11 @@ async function loadImageSource(fileOrUrl) {
   throw new Error('decodeImageFile: expected File, Blob, URL string, or image element');
 }
 
-function tryDecodeCanvas(ZXing, canvas, invert) {
-  const reader = new ZXing.MultiFormatReader();
-  reader.setHints(buildHints(ZXing));
-  let source = new ZXing.HTMLCanvasElementLuminanceSource(canvas);
-  if (invert && typeof source.invert === 'function') source = source.invert();
-  const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(source));
-  const result = reader.decode(bitmap);
-  return { code: result.getText(), format: formatName(ZXing, result) };
-}
-
 /**
  * Decode a barcode from a photo (file picker / gallery fallback).
- * Tries: full-res → inverted → half-scale → half-scale inverted.
- * @param {File|Blob|string|HTMLImageElement} fileOrUrl
+ * Same hardened hints/attempts as the live path: full-res still attempts
+ * (hybrid → global → inverted → rotated), then a center-crop upscale, then
+ * half-scale. @param {File|Blob|string|HTMLImageElement|HTMLCanvasElement} fileOrUrl
  * @returns {Promise<{code: string, format: string}|null>}
  */
 export async function decodeImageFile(fileOrUrl) {
@@ -191,8 +536,8 @@ export async function decodeImageFile(fileOrUrl) {
   const w = src.naturalWidth || src.width;
   const h = src.naturalHeight || src.height;
   if (!w || !h) return null;
+  const reader = makeReader(ZXing);
 
-  const attempts = [];
   const draw = scale => {
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(w * scale));
@@ -200,15 +545,29 @@ export async function decodeImageFile(fileOrUrl) {
     c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
     return c;
   };
-  const full = draw(Math.min(1, 2400 / Math.max(w, h)));
-  attempts.push([full, false], [full, true]);
+  const fullScale = Math.min(1, 2400 / Math.max(w, h));
+  const full = draw(fullScale);
+  const redrawFull = () => { ensureCanvasSize(full, Math.round(w * fullScale), Math.round(h * fullScale)); full.getContext('2d').drawImage(src, 0, 0, full.width, full.height); };
+  let hit = decodeStill(ZXing, reader, full, redrawFull);
+  if (hit) return hit;
+
+  // Center-crop upscale (code small in a wide photo).
+  const crop = document.createElement('canvas');
+  const sw = Math.round(w * 0.7), sh = Math.round(h * 0.6);
+  const sx = Math.round((w - sw) / 2), sy = Math.round((h - sh) / 2);
+  const drawCrop = () => {
+    ensureCanvasSize(crop, Math.min(1800, Math.round(sw * 1.6)), Math.round(sh * 1.6));
+    crop.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, crop.width, crop.height);
+    return crop;
+  };
+  hit = decodeStill(ZXing, reader, drawCrop(), drawCrop);
+  if (hit) return hit;
+
   if (Math.max(w, h) > 900) {
     const half = draw(Math.min(0.5, 1200 / Math.max(w, h)));
-    attempts.push([half, false], [half, true]);
-  }
-  for (const [canvas, invert] of attempts) {
-    try { return tryDecodeCanvas(ZXing, canvas, invert); }
-    catch { /* NotFound etc. → next attempt */ }
+    const redrawHalf = () => { const s = Math.min(0.5, 1200 / Math.max(w, h)); ensureCanvasSize(half, Math.round(w * s), Math.round(h * s)); half.getContext('2d').drawImage(src, 0, 0, half.width, half.height); };
+    hit = decodeStill(ZXing, reader, half, redrawHalf);
+    if (hit) return hit;
   }
   return null;
 }

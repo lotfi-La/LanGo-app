@@ -16,8 +16,11 @@
 <link rel="stylesheet" href="vendor/cairo.css">
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/animations.css">
 </head>
 <body>
+<!-- Icon sprite (round 10 F): Lucide-style symbols; source of truth js/icons.js -->
+<svg id="lango-icons" aria-hidden="true" focusable="false" width="0" height="0" style="position:absolute"><symbol id="ic-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/></symbol><symbol id="ic-x" viewBox="0 0 24 24"><path d="M18 6 6 18m0-12 12 12"/></symbol><symbol id="ic-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol><symbol id="ic-plus" viewBox="0 0 24 24"><path d="M12 5v14m-7-7h14"/></symbol><symbol id="ic-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol><symbol id="ic-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol><symbol id="ic-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol><symbol id="ic-arrow-up-down" viewBox="0 0 24 24"><path d="M7 4v16m0-16L3 8m4-4 4 4M17 20V4m0 16 4-4m-4 4-4-4"/></symbol><symbol id="ic-map-pin" viewBox="0 0 24 24"><path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11Z"/><circle cx="12" cy="10" r="3"/></symbol><symbol id="ic-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Zm0 0v14m6-12v14"/></symbol><symbol id="ic-map-filled" viewBox="0 0 24 24"><use href="#ic-map" fill="currentColor" stroke="none"/></symbol><symbol id="ic-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2 6-6 2 2-6Z"/></symbol><symbol id="ic-store" viewBox="0 0 24 24"><path d="M4 4h16l1 5H3ZM3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0M5 12v8h14v-8m-10 8v-5h6v5"/></symbol><symbol id="ic-store-filled" viewBox="0 0 24 24"><use href="#ic-store" fill="currentColor" stroke="none"/></symbol><symbol id="ic-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c.6-3.4 3-5.5 6-5.5s5.4 2.1 6 5.5M16 5a3.5 3.5 0 0 1 0 6.5M21 20c-.4-2.9-2-4.7-4.6-5.2"/></symbol><symbol id="ic-users-filled" viewBox="0 0 24 24"><use href="#ic-users" fill="currentColor" stroke="none"/></symbol><symbol id="ic-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c.6-3.8 4-6.5 8-6.5s7.4 2.7 8 6.5"/></symbol><symbol id="ic-user-filled" viewBox="0 0 24 24"><use href="#ic-user" fill="currentColor" stroke="none"/></symbol><symbol id="ic-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></symbol><symbol id="ic-sliders" viewBox="0 0 24 24"><path d="M3 6h10m6 0h2M3 12h3m6 0h9M3 18h11m6 0h1"/><circle cx="16" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol><symbol id="ic-basket" viewBox="0 0 24 24"><path d="M2 11h20m-18 0 2 8h12l2-8M6.5 11 9.5 4h5l3 7M9.5 11l1 8m4-8-1 8"/></symbol><symbol id="ic-chart" viewBox="0 0 24 24"><path d="M3 20h18M6 20v-9m5 9V4m5 16v-6"/></symbol><symbol id="ic-trending-up" viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 8-8m-6 0h6v6"/></symbol><symbol id="ic-heart" viewBox="0 0 24 24"><path d="M12 21c-5-4.5-9-8-9-12a5 5 0 0 1 9-3 5 5 0 0 1 9 3c0 4-4 7.5-9 12Z"/></symbol><symbol id="ic-heart-filled" viewBox="0 0 24 24"><use href="#ic-heart" fill="currentColor" stroke="none"/></symbol><symbol id="ic-star" viewBox="0 0 24 24"><path d="M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8l-5.9 3.2 1.2-6.5L2.5 9.9l6.6-.9Z"/></symbol><symbol id="ic-star-filled" viewBox="0 0 24 24"><use href="#ic-star" fill="currentColor" stroke="none"/></symbol><symbol id="ic-phone" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></symbol><symbol id="ic-message-circle" viewBox="0 0 24 24"><path d="M8 20A9 9 0 1 0 4 16L2 22Z"/></symbol><symbol id="ic-send" viewBox="0 0 24 24"><path d="M22 2 11 13m11-11-7 20-4-9-9-4Z"/></symbol><symbol id="ic-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 3h-15Zm4 5a2 2 0 0 0 4 0"/></symbol><symbol id="ic-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol><symbol id="ic-tag" viewBox="0 0 24 24"><path d="M3 3h7l11 11-7 7L3 10Zm4.5 4.5h.01"/></symbol><symbol id="ic-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 8-7 9.5c-4-1.5-7-5-7-9.5V6Z"/></symbol><symbol id="ic-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18"/></symbol><symbol id="ic-moon" viewBox="0 0 24 24"><path d="M20 13A8.5 8.5 0 1 1 11 3.5a7 7 0 0 0 9 9.5Z"/></symbol><symbol id="ic-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 14v2M2 12h2m14 0h2M5 5l1.5 1.5m10 10 1.5 1.5M19 5l-1.5 1.5M7 17l-1.5 1.5"/></symbol><symbol id="ic-contrast" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/></symbol><symbol id="ic-alert-triangle" viewBox="0 0 24 24"><path d="M12 3 2 20h20ZM12 10v4m0 3.5h.01"/></symbol><symbol id="ic-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></symbol><symbol id="ic-x-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></symbol><symbol id="ic-trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 11v6m4-6v6"/></symbol><symbol id="ic-pencil" viewBox="0 0 24 24"><path d="M16.5 3.5a3 3 0 1 1 4 4L7 20.5l-5 1.5L3.5 17Z"/></symbol><symbol id="ic-camera" viewBox="0 0 24 24"><path d="M3 8h3l2-3h8l2 3h3v11H3Z"/><circle cx="12" cy="13" r="3"/></symbol><symbol id="ic-image" viewBox="0 0 24 24"><path d="M3 5h18v14H3zm18 11-5-5L5 19"/><circle cx="9" cy="10" r="2"/></symbol><symbol id="ic-scan-barcode" viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5M7 8v8m3.5-8v8m3.5-8v8m3-8v8"/></symbol><symbol id="ic-flashlight" viewBox="0 0 24 24"><path d="M9 2h6l1 6H8ZM8 8v12a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V8M12 12v3"/></symbol><symbol id="ic-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Zm7 13 .7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7Z"/></symbol><symbol id="ic-upload" viewBox="0 0 24 24"><path d="M12 16V4m0 0 4 4m-4-4L8 8M3 17v3h18v-3"/></symbol><symbol id="ic-download" viewBox="0 0 24 24"><path d="M12 4v12m0 0 4-4m-4 4-4-4M3 17v3h18v-3"/></symbol><symbol id="ic-file-text" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H6Zm8 0v5h5M9 12h6m-6 4h6"/></symbol><symbol id="ic-zap" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6Z"/></symbol><symbol id="ic-megaphone" viewBox="0 0 24 24"><path d="m3 11 18-5v12L3 14Zm8.6 5.8a3 3 0 1 1-5.8-1.6"/></symbol><symbol id="ic-hand" viewBox="0 0 24 24"><path d="M8 13V6c0-2 3-2 3 0v4.5M12.5 10.5V5c0-2 3-2 3 0v5.5M17 11V6c0-2 3-2 3 0v6a7 7 0 0 1-7 7c-2.4 0-4-1-5.2-2.5L3 13.5A2 2 0 0 1 5.8 12L8 13.5"/></symbol><symbol id="ic-trophy" viewBox="0 0 24 24"><path d="M7 4h10v6a5 5 0 0 1-10 0ZM7 5H4v4h3m10-4h3v4h-3M12 15v6m-4 0h8"/></symbol><symbol id="ic-wallet" viewBox="0 0 24 24"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4m-16-2v14a2 2 0 0 0 2 2h16v-9H5a2 2 0 0 1-2-2Z"/></symbol><symbol id="ic-banknote" viewBox="0 0 24 24"><path d="M2 7h20v10H2zm4 5h.01m12 0h.01"/><circle cx="12" cy="12" r="2.5"/></symbol><symbol id="ic-truck" viewBox="0 0 24 24"><path d="M2 5h12v12H2zm12 4h4l3 3v5h-7m-6 0h7"/><circle cx="6" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></symbol><symbol id="ic-calculator" viewBox="0 0 24 24"><path d="M5 2h14v20H5zM8 6h8M5 10h14m-14 4h14m-14 4h14M10 10v12m4-12v12"/></symbol><symbol id="ic-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol><symbol id="ic-lock" viewBox="0 0 24 24"><path d="M5 11h14v10H5zm3 0V7a4 4 0 0 1 8 0v4"/></symbol><symbol id="ic-log-out" viewBox="0 0 24 24"><path d="M10 4H5v16h5m5-4 5-4-5-4M20 12H9"/></symbol><symbol id="ic-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V21H5V10.5m4.5 10.5v-6h5v6"/></symbol><symbol id="ic-scale" viewBox="0 0 24 24"><path d="M12 3v18M7 21h10M4 5h16m-16 0L1.5 11a3 3 0 0 0 5 0Zm16 0-2.5 6a3 3 0 0 0 5 0Z"/></symbol><symbol id="ic-thumbs-up" viewBox="0 0 24 24"><path d="M3 11h4v9H3zm4 0 4-7c1.5 0 2.5 1 2.5 2.5L13 10h6a2 2 0 0 1 2 2.4l-1.2 6A2 2 0 0 1 17.8 20H7"/></symbol><symbol id="ic-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M20 4 8.5 15.5m11.5 4.5L8.5 8.5"/></symbol><symbol id="ic-rotate-cw" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8m0-5v5h-5"/></symbol><symbol id="ic-refresh-cw" viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 0-14.5-4.5L4 9m0-5v5h5M4 12a8 8 0 0 0 14.5 4.5L20 15m0 5v-5h-5"/></symbol><symbol id="ic-stop" viewBox="0 0 24 24"><path d="M6 6h12v12H6z" fill="currentColor" stroke="none"/></symbol><symbol id="ic-mail" viewBox="0 0 24 24"><path d="M2 5h20v14H2zm0 1 10 7L22 6"/></symbol><symbol id="ic-package" viewBox="0 0 24 24"><path d="M12 3 4 7v10l8 4 8-4V7Zm-8 4 8 4 8-4m-8 4v10"/></symbol><symbol id="ic-share" viewBox="0 0 24 24"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7m-4-6-4-4-4 4m4-4v13"/></symbol><symbol id="ic-link" viewBox="0 0 24 24"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 6m2 4a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></symbol><symbol id="ic-flag" viewBox="0 0 24 24"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Zm0 7v-7"/></symbol><symbol id="ic-crown" viewBox="0 0 24 24"><path d="m3 7 4 4 5-6 5 6 4-4-1.5 10h-15Zm2 14h14"/></symbol><symbol id="ic-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.2A9.5 9.5 0 0 1 22 12c-1 1.9-2.7 3.5-4.7 4.5m-10.9-10.1C4.4 7.6 2.9 9.5 2 12a9.5 9.5 0 0 0 15.4 5.5"/></symbol><symbol id="ic-wifi-off" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 6-3M10.7 5A15 15 0 0 1 22 9M5 13a10 10 0 0 1 5-3M8.5 16.4a5 5 0 0 1 7 0M12 20h.01m-10-18 20 20"/></symbol><symbol id="ic-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4m0-4h.01"/></symbol><symbol id="ic-percent" viewBox="0 0 24 24"><path d="M19 5 5 19"/><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/></symbol><symbol id="ic-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5 5 14 14"/></symbol><symbol id="ic-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol><symbol id="ic-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="ic-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol><symbol id="ic-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5Zm-9 10 9 5 9-5m-18 5 9 5 9-5"/></symbol><symbol id="ic-crosshair" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M22 12h-4m-12 0H2M12 6V2m0 20v-4"/></symbol><symbol id="ic-flame" viewBox="0 0 24 24"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-4-3-5.5c-2-1.8-3.4-4.5-4-7.5c-2.6 2.2-4 4.8-4 7.5-.9-.6-1.6-1.6-2-3c-1.2 1.5-2 3.9-2 8.5a7 7 0 0 0 8 7Z"/></symbol><symbol id="ic-languages" viewBox="0 0 24 24"><path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></symbol><symbol id="ic-smartphone" viewBox="0 0 24 24"><path d="M7 2h10v20H7zm5 16h.01"/></symbol><symbol id="ic-cart" viewBox="0 0 24 24"><path d="M3 3h2l2.5 12h10L20 7H6"/><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/></symbol><symbol id="ic-rocket" viewBox="0 0 24 24"><path d="M12 15c5-3 7.6-7.6 8-13-5.4.4-10 3-13 8l-3 3 5 5Zm-3-3H4s.6-3 2-4c1.6-1.1 5 0 5 0M12 15v5s3-.6 4-2c1.1-1.6 0-5 0-5"/></symbol><symbol id="ic-shirt" viewBox="0 0 24 24"><path d="M9 3a3 3 0 0 0 6 0l5 2-1.5 4L16 8v12H8V8L5.5 9 4 5Z"/></symbol><symbol id="ic-gem" viewBox="0 0 24 24"><path d="M6 3h12l4 6-10 13L2 9Zm-4 6h20m-10 13L8 9l3-6m1 19 4-13-3-6"/></symbol><symbol id="ic-pill" viewBox="0 0 24 24"><path d="m10.5 20.5 10-10a5 5 0 1 0-7-7l-10 10a5 5 0 1 0 7 7Zm-2-12 7 7"/></symbol><symbol id="ic-monitor" viewBox="0 0 24 24"><path d="M3 4h18v13H3zm5 17h8m-4-4v4"/></symbol><symbol id="ic-plug" viewBox="0 0 24 24"><path d="M9 2v6m6-6v6M6 8h12v4a6 6 0 0 1-12 0Zm6 10v4"/></symbol><symbol id="ic-armchair" viewBox="0 0 24 24"><path d="M6 11V5h12v6M3 13a2 2 0 0 1 4 0v1h10v-1a2 2 0 0 1 4 0v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm2 5v2m14-2v2"/></symbol><symbol id="ic-car" viewBox="0 0 24 24"><path d="M4 16v-3l2-5a2 2 0 0 1 2-1.3h8a2 2 0 0 1 2 1.3l2 5v3m-16 0h2m12 0h2m-11 0h6"/><circle cx="7" cy="16" r="2"/><circle cx="17" cy="16" r="2"/></symbol><symbol id="ic-brick-wall" viewBox="0 0 24 24"><path d="M3 4h18v16H3zm0 5.3h18m-18 5.4h18m-12-10.7v5.3m6 0v5.4m-6 0V20"/></symbol><symbol id="ic-dumbbell" viewBox="0 0 24 24"><path d="M6.5 6.5v11m-3-8.5v6m14-8.5v11m3-8.5v6m-14-3h11"/></symbol><symbol id="ic-blocks" viewBox="0 0 24 24"><path d="M3 12h8v8H3zm10 0h8v8h-8zm-5-9h8v8H8z"/></symbol><symbol id="ic-book-open" viewBox="0 0 24 24"><path d="M12 6v14m0-14c-2-1.5-4.5-2-9-2v14c4.5 0 7 .5 9 2 2-1.5 4.5-2 9-2V4c-4.5 0-7 .5-9 2Z"/></symbol><symbol id="ic-paw-print" viewBox="0 0 24 24"><path d="M12 12c2.6 0 5 2 5 4.3 0 1.5-1.2 2.7-2.8 2.7-1 0-1.3-.3-2.2-.3s-1.2.3-2.2.3C8.2 19 7 17.8 7 16.3 7 14 9.4 12 12 12Z"/><circle cx="5" cy="10" r="2"/><circle cx="9" cy="5" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="19" cy="10" r="2"/></symbol><symbol id="ic-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5a4.5 4.5 0 0 0-6 6L3 18a2 2 0 0 0 3 3l5.7-5.7a4.5 4.5 0 0 0 6-6L14 13l-3-3Z"/></symbol><symbol id="ic-shapes" viewBox="0 0 24 24"><circle cx="7" cy="7" r="3.5"/><path d="M17 3.5 21 11h-8Zm-8.5 10.5h7v7h-7z"/></symbol><symbol id="ic-coffee" viewBox="0 0 24 24"><path d="M17 8h1a4 4 0 1 1 0 8h-1M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Zm5-6v2m4-2v2"/></symbol><symbol id="ic-gamepad" viewBox="0 0 24 24"><path d="M6 6h12a4 4 0 0 1 4 4v3a3 3 0 0 1-5 2.2L15.4 14H8.6L7 15.2A3 3 0 0 1 2 13v-3a4 4 0 0 1 4-4Zm1 4h4m-2-2v4m6.5-1h.01m2.5-1.5h.01"/></symbol><symbol id="ic-building" viewBox="0 0 24 24"><path d="M4 22V4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v18M2 22h20M9 22v-4h6v4M8 6h.01m8 0h.01m-8 4h.01m8 0h.01"/></symbol><symbol id="ic-utensils" viewBox="0 0 24 24"><path d="M3 2v6a3 3 0 0 0 6 0V2m-3 0v20m13-20v20M19 2c-2.5 1.5-4 4.5-4 8 0 2 1.5 3 4 3"/></symbol><symbol id="ic-croissant" viewBox="0 0 24 24"><path d="M4 17a4.5 4.5 0 0 1 0-6C6 9.3 9 8 12 8s6 1.3 8 3a4.5 4.5 0 0 1 0 6c-1.2 1.2-3 1.5-4.5.8L12 16l-3.5 1.8C7 18.5 5.2 18.2 4 17Zm4-7-1 5m5-6v6m4-5 1 5"/></symbol></svg>
 
 <!-- ═══════════ SPLASH ═══════════ -->
 <div id="splash" class="screen active" role="status" aria-label="LanGo">
@@ -44,17 +47,17 @@
         <div class="panel-sub" id="panel-count">…</div>
       </div>
       <button class="btn-filters-labeled" id="btn-panel-filters">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sliders"/></svg>
         <span data-i18n="filterTitle">الفلاتر</span>
         <span class="badge-dot" id="panel-filter-badge" hidden></span>
       </button>
     </div>
     <div class="chips-row" id="active-chips"></div>
     <div class="offers-strip" id="offers-strip" hidden>
-      <div class="offers-head"><span data-i18n="topDeals">أكبر تخفيضات اليوم</span><span class="offers-count" id="offers-count"></span></div>
+      <div class="offers-head"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="topDeals">أكبر تخفيضات اليوم</span></span><span class="offers-count" id="offers-count"></span></div>
       <div class="offers-scroll" id="offers-scroll"></div>
     </div>
-    <div class="ptr" id="ptr" aria-hidden="true"><span class="spin">↻</span> <span data-i18n="refreshing">جارٍ التحديث…</span></div>
+    <div class="ptr" id="ptr" aria-hidden="true"><span class="spin"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg></span> <span data-i18n="refreshing">جارٍ التحديث…</span></div>
     <div class="store-list" id="store-list" role="list"></div>
   </aside>
 
@@ -62,7 +65,7 @@
   <header class="float-header">
     <div class="header-card">
       <div class="header-row">
-        <button class="btn-seller" id="btn-seller-login" data-i18n="sellerLogin">دخول التجار</button>
+        <button class="btn-seller" id="btn-seller-login"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="sellerLogin">دخول التجار</span></button>
         <div class="brand">
           <span class="brand-mark">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
@@ -70,23 +73,23 @@
           <span class="brand-text"><span class="brand-name">LanGo</span><span class="brand-count" id="store-count">…</span></span>
         </div>
         <div class="header-actions">
-          <button class="icon-btn" id="btn-compare" aria-label="Compare prices" title="Compare">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <button class="icon-btn" id="btn-compare" aria-label="مقارنة الأسعار" title="مقارنة الأسعار">
+            <svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg>
           </button>
-          <button class="icon-btn" id="btn-basket" aria-label="Basket">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h15l-1.5 9h-12z"/><path d="M6 7 5 3H2"/><circle cx="9" cy="20" r="1.6"/><circle cx="17" cy="20" r="1.6"/></svg>
+          <button class="icon-btn" id="btn-basket" aria-label="سلة المقارنة" title="سلة المقارنة">
+            <svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-basket"/></svg>
             <span class="badge-num" id="basket-badge" hidden>0</span>
           </button>
-          <button class="icon-btn" id="btn-settings" aria-label="Settings">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.07-.4.1-.8.1-1.2z"/></svg>
+          <button class="icon-btn" id="btn-settings" aria-label="الإعدادات" title="الإعدادات">
+            <svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-settings"/></svg>
           </button>
         </div>
       </div>
       <div class="header-search">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg>
         <input id="header-search-input" type="search" autocomplete="off">
-        <button class="icon-btn small" id="btn-filters" aria-label="Filters">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <button class="icon-btn small" id="btn-filters" aria-label="الفلاتر" title="الفلاتر">
+          <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sliders"/></svg>
           <span class="badge-dot" id="filter-badge" hidden></span>
         </button>
       </div>
@@ -94,22 +97,22 @@
     </div>
     <div class="loc-banner" id="loc-banner" hidden>
       <span id="loc-banner-text"></span>
-      <button class="loc-banner-btn" id="loc-banner-retry" data-i18n="retry">إعادة المحاولة</button>
-      <button class="loc-banner-btn ghost" id="loc-banner-manual" data-i18n="chooseCity">اختيار مدينة</button>
+      <button class="loc-banner-btn" id="loc-banner-retry"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="retry">إعادة المحاولة</span></button>
+      <button class="loc-banner-btn ghost" id="loc-banner-manual"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="chooseCity">اختيار مدينة</span></button>
     </div>
     <div class="offline-banner" id="offline-banner" hidden>
       <span id="offline-text"></span>
-      <button class="loc-banner-btn" id="offline-retry" data-i18n="reconnect">إعادة الاتصال</button>
+      <button class="loc-banner-btn" id="offline-retry"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="reconnect">إعادة الاتصال</span></button>
     </div>
   </header>
 
   <!-- Map controls -->
   <div class="map-controls">
-    <button class="fab" id="btn-layers" aria-label="Map layers">
-      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/></svg>
+    <button class="fab" id="btn-layers" aria-label="طبقات الخريطة" title="طبقات الخريطة">
+      <svg class="ic" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-layers"/></svg>
     </button>
-    <button class="fab" id="btn-locate" aria-label="My location">
-      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round"/></svg>
+    <button class="fab" id="btn-locate" aria-label="موقعي" title="موقعي">
+      <svg class="ic" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-crosshair"/></svg>
     </button>
   </div>
   <div class="layers-pop" id="layers-pop" hidden>
@@ -121,13 +124,13 @@
   <!-- Navigation HUD -->
   <div class="nav-hud" id="nav-hud" hidden>
     <div class="nav-card">
-      <div class="nav-ico">🧭</div>
+      <div class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-compass"/></svg></div>
       <div class="nav-info">
         <div class="nav-dist" id="nav-dist">–</div>
         <div class="nav-time" id="nav-time">…</div>
         <div class="nav-store" id="nav-store"></div>
       </div>
-      <button class="nav-stop" id="btn-nav-stop"><span>⏹</span><small data-i18n="stop">إيقاف</small></button>
+      <button class="nav-stop" id="btn-nav-stop"><span><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-stop"/></svg></span><small data-i18n="stop">إيقاف</small></button>
     </div>
   </div>
 </div>
@@ -136,19 +139,19 @@
 <div id="community" class="screen">
   <header class="page-header">
     <div style="flex:1;min-width:0">
-      <div class="page-title" data-i18n="community">مجتمع LanGo</div>
+      <div class="page-title"><svg class="ic" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><span data-i18n="community">مجتمع LanGo</span></div>
       <div class="page-sub" data-i18n="communitySub">اختر مجموعة وشارك تجربتك</div>
     </div>
-    <button class="btn-primary small" id="btn-create-group">➕ <span data-i18n="createGroup">إنشاء مجموعة</span></button>
+    <button class="btn-primary small" id="btn-create-group"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-plus"/></svg><span data-i18n="createGroup">إنشاء مجموعة</span></button>
   </header>
   <div class="page-body">
     <section id="most-mentioned" hidden>
-      <div class="sec-head"><span data-i18n="mostMentioned">🏆 أكثر المحلات ذكرًا هذا الأسبوع</span></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trophy"/></svg><span data-i18n="mostMentioned">أكثر المحلات ذكرًا هذا الأسبوع</span></span></div>
       <div class="mentioned-row" id="mentioned-list"></div>
     </section>
     <div class="seg comm-seg" role="tablist">
-      <button class="seg-btn active" id="tab-explore" data-i18n="exploreGroups">استكشاف المجموعات</button>
-      <button class="seg-btn" id="tab-mine" data-i18n="myGroups">مجموعاتي</button>
+      <button class="seg-btn active" id="tab-explore"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg><span data-i18n="exploreGroups">استكشاف المجموعات</span></button>
+      <button class="seg-btn" id="tab-mine"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><span data-i18n="myGroups">مجموعاتي</span></button>
     </div>
     <div class="groups-grid" id="groups-grid"></div>
   </div>
@@ -157,8 +160,8 @@
 <!-- ═══════════ GROUP POSTS ═══════════ -->
 <div id="group-posts" class="screen">
   <header class="page-header">
-    <button class="icon-btn back-btn" id="btn-posts-back" aria-label="Back">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>
+    <button class="icon-btn back-btn" id="btn-posts-back" aria-label="رجوع" title="رجوع">
+      <svg class="ic ic-flip" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-left"/></svg>
     </button>
     <span class="posts-group-ico" id="posts-group-ico"></span>
     <div style="flex:1;min-width:0">
@@ -166,8 +169,8 @@
       <div class="page-sub" id="posts-group-sub"></div>
     </div>
     <button class="btn-soft" id="btn-join-group" hidden></button>
-    <button class="btn-soft" id="btn-edit-group" hidden>✏️</button>
-    <button class="btn-primary small" id="btn-new-post">✏️ <span data-i18n="post">منشور</span></button>
+    <button class="btn-soft" id="btn-edit-group" hidden aria-label="تعديل المجموعة" title="تعديل المجموعة"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg></button>
+    <button class="btn-primary small" id="btn-new-post"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="post">منشور</span></button>
   </header>
   <div class="page-body">
     <img class="group-cover" id="group-cover" alt="" hidden>
@@ -189,37 +192,37 @@
         <div class="auth-sub" data-i18n="sellerGate">بوابة التجار</div>
       </div>
       <div class="seg" role="tablist">
-        <button class="seg-btn active" id="tab-login" data-i18n="loginTab">تسجيل الدخول</button>
-        <button class="seg-btn" id="tab-register" data-i18n="registerTab">إنشاء حساب</button>
+        <button class="seg-btn active" id="tab-login"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="loginTab">تسجيل الدخول</span></button>
+        <button class="seg-btn" id="tab-register"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-plus"/></svg><span data-i18n="registerTab">إنشاء حساب</span></button>
       </div>
       <div class="alert err" id="auth-err" hidden></div>
       <div class="alert ok" id="auth-ok" hidden></div>
       <form id="auth-form" novalidate>
         <div id="register-fields" hidden>
-          <label class="f-label" data-i18n="ownerName">اسمك (اختياري)</label>
+          <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="ownerName">اسمك (اختياري)</span></label>
           <input class="f-input" id="auth-owner" type="text" autocomplete="name">
-          <label class="f-label" data-i18n="firstStoreName">اسم محلك الأول (اختياري)</label>
+          <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="firstStoreName">اسم محلك الأول (اختياري)</span></label>
           <input class="f-input" id="auth-store-name" type="text">
-          <label class="f-label" data-i18n="phoneLbl">رقم الهاتف (اختياري)</label>
+          <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-phone"/></svg><span data-i18n="phoneLbl">رقم الهاتف (اختياري)</span></label>
           <input class="f-input" id="auth-phone" type="tel" autocomplete="tel">
         </div>
-        <label class="f-label" data-i18n="emailLbl">البريد الإلكتروني</label>
+        <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-mail"/></svg><span data-i18n="emailLbl">البريد الإلكتروني</span></label>
         <input class="f-input" id="auth-email" type="email" autocomplete="email" placeholder="seller@lango.com">
-        <label class="f-label" data-i18n="passLbl">كلمة المرور</label>
+        <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-lock"/></svg><span data-i18n="passLbl">كلمة المرور</span></label>
         <div class="pass-wrap">
           <input class="f-input" id="auth-pass" type="password" autocomplete="current-password" placeholder="••••••••">
-          <button type="button" class="pass-eye" id="btn-pass-eye" aria-label="Show password">👁️</button>
+          <button type="button" class="pass-eye" id="btn-pass-eye" aria-label="إظهار كلمة المرور" title="إظهار كلمة المرور"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-eye"/></svg></button>
         </div>
         <div class="pass-meter" id="pass-meter" hidden><span></span><small id="pass-meter-lbl"></small></div>
         <div id="confirm-wrap" hidden>
-          <label class="f-label" data-i18n="confirmLbl">تأكيد كلمة المرور</label>
+          <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-lock"/></svg><span data-i18n="confirmLbl">تأكيد كلمة المرور</span></label>
           <input class="f-input" id="auth-confirm" type="password" autocomplete="new-password">
         </div>
         <button type="button" class="link-btn" id="btn-forgot" data-i18n="forgotPass">نسيت كلمة المرور؟</button>
-        <button class="btn-primary big" id="btn-login" type="submit"><span data-i18n="loginBtn">دخول</span></button>
+        <button class="btn-primary big" id="btn-login" type="submit"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="loginBtn">دخول</span></button>
       </form>
-      <div class="auth-note" id="auth-note" data-i18n="authNote">بعد إنشاء الحساب ستضيف محلك ومنتجاتك وتظهر فورًا على الخريطة.</div>
-      <button class="btn-ghost" id="btn-auth-back"><span class="back-arrow">←</span> <span data-i18n="backHome">العودة للرئيسية</span></button>
+      <div class="auth-note" id="auth-note" data-i18n="authNote">أضف محلك ومنتجاتك لتظهر فورًا على الخريطة.</div>
+      <button class="btn-ghost" id="btn-auth-back"><span class="back-arrow"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-home"/></svg></span> <span data-i18n="backHome">العودة للرئيسية</span></button>
     </div>
   </div>
 </div>
@@ -232,54 +235,54 @@
       <div class="page-title" style="font-size:17px">LanGo</div>
       <div class="page-sub" id="seller-email"></div>
     </div>
-    <button class="btn-admin" id="btn-admin" hidden>🛡️ Admin</button>
-    <button class="btn-sm" id="btn-logout" data-i18n="logoutBtn">🚪 خروج</button>
+    <button class="btn-admin" id="btn-admin" hidden><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-shield"/></svg>Admin</button>
+    <button class="btn-sm" id="btn-logout"><svg class="ic ic-flip" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-log-out"/></svg><span data-i18n="logoutBtn">خروج</span></button>
   </header>
   <div class="page-body seller-body">
     <section>
-      <div class="sec-head"><span data-i18n="myStores">محلاتي</span><button class="btn-primary small" id="btn-add-store" data-i18n="addStore">+ إضافة محل</button></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="myStores">محلاتي</span></span><button class="btn-primary small" id="btn-add-store"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-plus"/></svg><span data-i18n="addStore">إضافة محل</span></button></div>
       <div id="my-stores-list"></div>
     </section>
     <section id="attention-box" hidden>
-      <div class="sec-head"><span data-i18n="needsAttention">يحتاج انتباهك</span></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-alert-triangle"/></svg><span data-i18n="needsAttention">يحتاج انتباهك</span></span></div>
       <div class="attention-card" id="attention-list"></div>
     </section>
     <section id="inv-section" class="card" hidden>
       <div class="inv-head">
         <div><div class="inv-title" id="inv-ttl"></div><div class="inv-sub" id="inv-sub"></div></div>
         <div class="inv-actions">
-          <button class="btn-soft" id="btn-scan">📷 <span data-i18n="barcode">باركود</span></button>
-          <button class="btn-soft" id="btn-import">⬆ <span data-i18n="importBtn">استيراد</span></button>
-          <button class="btn-soft" id="btn-rapid">⚡ <span data-i18n="rapidBtn">مسح سريع</span></button>
-          <button class="btn-soft" id="btn-ai-photo">🤖 <span data-i18n="aiBtn">صورة رف</span></button>
-          <button class="btn-soft" id="btn-bulk" data-i18n="bulkEdit">تعديل جماعي</button>
-          <button class="btn-soft" id="btn-export">⬇ CSV</button>
-          <button class="btn-primary small" id="btn-add-prod" data-i18n="addProd">+ منتج</button>
+          <button class="btn-soft" id="btn-scan"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-scan-barcode"/></svg><span data-i18n="barcode">باركود</span></button>
+          <button class="btn-soft" id="btn-import"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-upload"/></svg><span data-i18n="importBtn">استيراد</span></button>
+          <button class="btn-soft" id="btn-rapid"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-zap"/></svg><span data-i18n="rapidBtn">مسح سريع</span></button>
+          <button class="btn-soft" id="btn-ai-photo"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sparkles"/></svg><span data-i18n="aiBtn">صورة رف</span></button>
+          <button class="btn-soft" id="btn-bulk"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="bulkEdit">تعديل جماعي</span></button>
+          <button class="btn-soft" id="btn-export"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg>CSV</button>
+          <button class="btn-primary small" id="btn-add-prod"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-plus"/></svg><span data-i18n="addProd">منتج</span></button>
         </div>
       </div>
       <div class="bulk-bar" id="bulk-bar" hidden>
         <label class="check-all"><input type="checkbox" id="bulk-all"> <span data-i18n="selectAll">الكل</span></label>
         <span id="bulk-count"></span>
         <input type="number" id="bulk-pct" placeholder="%" class="bulk-input">
-        <button class="btn-soft" id="btn-bulk-apply" data-i18n="applyPct">تطبيق النسبة</button>
-        <button class="btn-soft" id="btn-bulk-stock" data-i18n="toggleStock">تبديل التوفر</button>
+        <button class="btn-soft" id="btn-bulk-apply"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="applyPct">تطبيق النسبة</span></button>
+        <button class="btn-soft" id="btn-bulk-stock"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="toggleStock">تبديل التوفر</span></button>
       </div>
       <div class="inv-list" id="inv-list"></div>
     </section>
     <section id="seller-ratings" class="card" hidden>
-      <div class="sec-head"><span data-i18n="customerReviews">آراء الزبائن</span></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="customerReviews">آراء الزبائن</span></span></div>
       <div id="seller-ratings-list"></div>
     </section>
     <section id="seller-mentions" class="card" hidden>
-      <div class="sec-head"><span data-i18n="mentionsTitle">📣 منشورات تذكر محلك</span></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-megaphone"/></svg><span data-i18n="mentionsTitle">منشورات تذكر محلك</span></span></div>
       <div id="seller-mentions-list"></div>
     </section>
     <section id="seller-requests" class="card" hidden>
-      <div class="sec-head"><span data-i18n="requestsTitle">🙋 طلبات منتجات من الزبائن</span></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-hand"/></svg><span data-i18n="requestsTitle">طلبات منتجات من الزبائن</span></span></div>
       <div id="seller-requests-list"></div>
     </section>
     <section id="seller-analytics" class="card" hidden>
-      <div class="sec-head"><span data-i18n="analyticsTitle">📈 أداء منتجاتك</span><button class="btn-soft" id="btn-catalog">📄 <span data-i18n="catalogBtn">كتالوج PDF</span></button></div>
+      <div class="sec-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trending-up"/></svg><span data-i18n="analyticsTitle">أداء منتجاتك</span></span><button class="btn-soft" id="btn-catalog"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-file-text"/></svg><span data-i18n="catalogBtn">كتالوج PDF</span></button></div>
       <div id="analytics-body"></div>
     </section>
   </div>
@@ -287,10 +290,10 @@
 
 <!-- ═══════════ BOTTOM PILL NAV ═══════════ -->
 <nav class="pill-nav" id="pill-nav" hidden aria-label="Main">
-  <button class="pill-btn active" data-tab="map"><span class="pill-ico">🗺️</span><span data-i18n="tabMap">الخريطة</span></button>
-  <button class="pill-btn" data-tab="stores"><span class="pill-ico">🏪</span><span data-i18n="tabStores">المحلات</span></button>
-  <button class="pill-btn" data-tab="community"><span class="pill-ico">👥</span><span data-i18n="tabCommunity">المجتمع</span></button>
-  <button class="pill-btn" data-tab="account"><span class="pill-ico">👤</span><span data-i18n="tabAccount">حسابي</span><span class="badge-num nav" id="account-badge" hidden>0</span></button>
+  <button class="pill-btn active" data-tab="map"><span class="pill-ico"><svg class="ic ic-outline" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map"/></svg><svg class="ic ic-filled" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><use href="#ic-map-filled"/></svg></span><span data-i18n="tabMap">الخريطة</span></button>
+  <button class="pill-btn" data-tab="stores"><span class="pill-ico"><svg class="ic ic-outline" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><svg class="ic ic-filled" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><use href="#ic-store-filled"/></svg></span><span data-i18n="tabStores">المحلات</span></button>
+  <button class="pill-btn" data-tab="community"><span class="pill-ico"><svg class="ic ic-outline" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><svg class="ic ic-filled" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><use href="#ic-users-filled"/></svg></span><span data-i18n="tabCommunity">المجتمع</span></button>
+  <button class="pill-btn" data-tab="account"><span class="pill-ico"><svg class="ic ic-outline" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><svg class="ic ic-filled" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><use href="#ic-user-filled"/></svg></span><span data-i18n="tabAccount">حسابي</span><span class="badge-num nav" id="account-badge" hidden>0</span></button>
 </nav>
 
 <!-- ═══════════ SHEETS ═══════════ -->
@@ -308,10 +311,10 @@
     </div>
     <div class="drawer-tools">
       <div class="search-box grow">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg>
         <input id="d-search" type="search" autocomplete="off">
       </div>
-      <button class="chip-toggle" id="d-offers-toggle">🏷️ <span data-i18n="offersLbl">عروض</span></button>
+      <button class="chip-toggle" id="d-offers-toggle"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="offersLbl">عروض</span></button>
     </div>
     <div class="cat-row" id="d-cats"></div>
     <div id="d-products"></div>
@@ -328,36 +331,36 @@
 <section class="sheet" id="filter-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="filterTitle">الفلاتر</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sliders"/></svg><span data-i18n="filterTitle">الفلاتر</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="f-section" data-i18n="categories">الفئات</div>
     <div class="cat-grid" id="f-cat-grid"></div>
     <div class="chip-row" id="f-subcat-row" hidden></div>
-    <div class="f-section" data-i18n="sortBy">الترتيب</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-arrow-up-down"/></svg><span data-i18n="sortBy">الترتيب</span></span></div>
     <div class="seg" id="f-sort-seg">
-      <button class="seg-btn active" data-sort="nearest" data-i18n="sortNearest">الأقرب</button>
-      <button class="seg-btn" data-sort="rated" data-i18n="sortRated">الأعلى تقييمًا</button>
-      <button class="seg-btn" data-sort="offers" data-i18n="sortOffers">أكثر عروضًا</button>
+      <button class="seg-btn active" data-sort="nearest"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="sortNearest">الأقرب</span></button>
+      <button class="seg-btn" data-sort="rated"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="sortRated">الأعلى تقييمًا</span></button>
+      <button class="seg-btn" data-sort="offers"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="sortOffers">أكثر عروضًا</span></button>
     </div>
-    <label class="switch-row"><span data-i18n="openOnlyLbl">🟢 المفتوحة الآن فقط</span><button class="switch" id="f-open" role="switch" aria-checked="false"></button></label>
-    <label class="switch-row"><span data-i18n="offersOnlyLbl">🏷️ العروض الخاصة فقط</span><button class="switch" id="f-offers" role="switch" aria-checked="false"></button></label>
-    <label class="switch-row"><span data-i18n="inStockOnlyLbl">✅ المتوفر فقط</span><button class="switch" id="f-stock" role="switch" aria-checked="false"></button></label>
-    <label class="switch-row"><span data-i18n="fDeliveryLbl">🚚 يتوفر توصيل للمنزل</span><button class="switch" id="f-delivery" role="switch" aria-checked="false"></button></label>
-    <label class="switch-row"><span data-i18n="fCODLbl">💵 الدفع عند الاستلام</span><button class="switch" id="f-cod" role="switch" aria-checked="false"></button></label>
-    <div class="f-section" data-i18n="radiusLbl">📍 المسافة القصوى</div>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-clock"/></svg><span data-i18n="openOnlyLbl">المفتوحة الآن فقط</span></span><button class="switch" id="f-open" role="switch" aria-checked="false"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="offersOnlyLbl">العروض الخاصة فقط</span></span><button class="switch" id="f-offers" role="switch" aria-checked="false"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check-circle"/></svg><span data-i18n="inStockOnlyLbl">المتوفر فقط</span></span><button class="switch" id="f-stock" role="switch" aria-checked="false"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-truck"/></svg><span data-i18n="fDeliveryLbl">يتوفر توصيل للمنزل</span></span><button class="switch" id="f-delivery" role="switch" aria-checked="false"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-banknote"/></svg><span data-i18n="fCODLbl">الدفع عند الاستلام</span></span><button class="switch" id="f-cod" role="switch" aria-checked="false"></button></label>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="radiusLbl">المسافة القصوى</span></span></div>
     <div class="chip-row" id="f-radius-row">
       <button class="chip active" data-km="0" data-i18n="allRadius">الكل</button>
       <button class="chip" data-km="1">1 كم</button><button class="chip" data-km="5">5 كم</button>
       <button class="chip" data-km="10">10 كم</button><button class="chip" data-km="20">20 كم</button>
     </div>
-    <div class="f-section" data-i18n="priceLbl">💰 نطاق السعر (د.ج)</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-wallet"/></svg><span data-i18n="priceLbl">نطاق السعر (د.ج)</span></span></div>
     <div class="price-row">
       <input class="f-input center" id="f-min-price" type="number" min="0">
       <span class="dash">—</span>
       <input class="f-input center" id="f-max-price" type="number" min="0">
     </div>
     <div class="sheet-actions">
-      <button class="btn-ghost grow" id="btn-f-reset" data-i18n="resetFilters">إعادة ضبط</button>
-      <button class="btn-primary grow2" id="btn-f-apply" data-i18n="applyBtn">تطبيق</button>
+      <button class="btn-ghost grow" id="btn-f-reset"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="resetFilters">إعادة ضبط</span></button>
+      <button class="btn-primary grow2" id="btn-f-apply"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="applyBtn">تطبيق</span></button>
     </div>
   </div>
 </section>
@@ -366,20 +369,20 @@
 <section class="sheet tall" id="comp-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="compTitle">📊 مقارنة الأسعار</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="compHint">ابحث عن أي منتج لمقارنة أسعاره بين المحلات</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="compTitle">مقارنة الأسعار</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="compHint">قارن أسعار أي منتج بين المحلات</div>
     <div class="search-box big">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg>
       <input id="comp-search" type="search" autocomplete="off">
-      <button class="icon-btn small" id="btn-comp-share" aria-label="Share">
-        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/></svg>
+      <button class="icon-btn small" id="btn-comp-share" aria-label="مشاركة" title="مشاركة">
+        <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-share"/></svg>
       </button>
     </div>
     <div class="seg" id="comp-sort-seg">
-      <button class="seg-btn active" data-sort="price" data-i18n="sortCheapest">💰 الأرخص</button>
-      <button class="seg-btn" data-sort="total" data-i18n="sortTotal">🧮 الأرخص إجمالًا</button>
-      <button class="seg-btn" data-sort="dist" data-i18n="sortNearest2">📍 الأقرب</button>
-      <button class="seg-btn" data-sort="open" data-i18n="sortOpen">🟢 المفتوح</button>
+      <button class="seg-btn active" data-sort="price"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-wallet"/></svg><span data-i18n="sortCheapest">الأرخص</span></button>
+      <button class="seg-btn" data-sort="total"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-calculator"/></svg><span data-i18n="sortTotal">الأرخص إجمالًا</span></button>
+      <button class="seg-btn" data-sort="dist"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="sortNearest2">الأقرب</span></button>
+      <button class="seg-btn" data-sort="open"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-clock"/></svg><span data-i18n="sortOpen">المفتوح</span></button>
     </div>
     <div class="comp-note" id="comp-total-note" hidden></div>
     <div class="comp-summary" id="comp-summary"></div>
@@ -391,16 +394,16 @@
 <section class="sheet tall" id="basket-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="basketTitle">🧺 سلة المقارنة</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="basketHint">ابنِ قائمة تسوقك وشاهد مجموعها في كل محل</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-basket"/></svg><span data-i18n="basketTitle">سلة المقارنة</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="basketHint">مجموع قائمتك في كل محل</div>
     <div class="search-box">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg>
       <input id="basket-search" type="search" autocomplete="off">
     </div>
     <div id="basket-suggest"></div>
-    <div class="f-section" data-i18n="yourBasket">سلتك</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-basket"/></svg><span data-i18n="yourBasket">سلتك</span></span></div>
     <div id="basket-items"></div>
-    <div class="f-section" data-i18n="basketTotals">المجموع حسب المحل</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="basketTotals">المجموع حسب المحل</span></span></div>
     <div id="basket-results"></div>
   </div>
 </section>
@@ -409,7 +412,7 @@
 <section class="sheet" id="fav-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="fav-title">🧡</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-heart"/></svg><span id="fav-title">المفضلة</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div id="fav-list"></div>
   </div>
 </section>
@@ -418,8 +421,8 @@
 <section class="sheet" id="watch-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="watchTitle">🔔 قائمة مراقبة الأسعار</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="watchHint">ننبهك داخل التطبيق عند نزول سعر منتج تراقبه</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-bell"/></svg><span data-i18n="watchTitle">قائمة مراقبة الأسعار</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="watchHint">تنبيه عند نزول السعر</div>
     <div id="watch-list"></div>
   </div>
 </section>
@@ -428,16 +431,16 @@
 <section class="sheet" id="account-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="tabAccount">حسابي</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="tabAccount">حسابي</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="account-user" id="account-user"></div>
-    <button class="menu-row" id="menu-favs"><span>🧡</span><span data-i18n="favorites">المحلات المفضلة</span><span class="menu-badge" id="menu-fav-n"></span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-watch"><span>🔔</span><span data-i18n="watchTitle2">مراقبة الأسعار</span><span class="menu-badge alert" id="menu-watch-n"></span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-basket"><span>🧺</span><span data-i18n="basketTitle2">سلة المقارنة</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-compare"><span>📊</span><span data-i18n="compTitle2">مقارنة الأسعار</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-request"><span>🙋</span><span data-i18n="requestProduct">اطلب منتجًا غير موجود</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-seller"><span>🏪</span><span data-i18n="sellerArea">منطقة التجار</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-settings"><span>⚙️</span><span data-i18n="settings">الإعدادات</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="menu-install" hidden><span>📲</span><span data-i18n="installApp">تثبيت التطبيق</span><span class="menu-arrow">›</span></button>
+    <button class="menu-row" id="menu-favs"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-heart"/></svg><span data-i18n="favorites">المحلات المفضلة</span><span class="menu-badge" id="menu-fav-n"></span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-watch"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-bell"/></svg><span data-i18n="watchTitle2">مراقبة الأسعار</span><span class="menu-badge alert" id="menu-watch-n"></span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-basket"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-basket"/></svg><span data-i18n="basketTitle2">سلة المقارنة</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-compare"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="compTitle2">مقارنة الأسعار</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-request"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-hand"/></svg><span data-i18n="requestProduct">اطلب منتجًا غير موجود</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-seller"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="sellerArea">منطقة التجار</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-settings"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-settings"/></svg><span data-i18n="settings">الإعدادات</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="menu-install" hidden><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg><span data-i18n="installApp">تثبيت التطبيق</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
   </div>
 </section>
 
@@ -445,7 +448,7 @@
 <section class="sheet" id="settings-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="settings">الإعدادات</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-settings"/></svg><span data-i18n="settings">الإعدادات</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="f-section" data-i18n="language">اللغة</div>
     <div class="seg" id="lang-seg">
       <button class="seg-btn" data-lang="ar">العربية</button>
@@ -453,26 +456,26 @@
     </div>
     <div class="f-section" data-i18n="theme">المظهر</div>
     <div class="seg" id="theme-seg">
-      <button class="seg-btn" data-theme="light" data-i18n="themeLight">فاتح</button>
-      <button class="seg-btn" data-theme="dark" data-i18n="themeDark">داكن</button>
-      <button class="seg-btn" data-theme="auto" data-i18n="themeAuto">تلقائي</button>
+      <button class="seg-btn" data-theme="light"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sun"/></svg><span data-i18n="themeLight">فاتح</span></button>
+      <button class="seg-btn" data-theme="dark"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-moon"/></svg><span data-i18n="themeDark">داكن</span></button>
+      <button class="seg-btn" data-theme="auto"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-contrast"/></svg><span data-i18n="themeAuto">تلقائي</span></button>
     </div>
-    <div class="f-section" data-i18n="travelCost">تكلفة التنقل التقديرية (د.ج/كم)</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-calculator"/></svg><span data-i18n="travelCost">تكلفة التنقل التقديرية (د.ج/كم)</span></span></div>
     <input class="f-input" id="travel-cost" type="number" min="0" step="1">
-    <div class="sheet-sub" data-i18n="travelCostHint">تُستعمل في ترتيب «الأرخص إجمالًا» (السعر + التنقل ذهابًا وإيابًا)</div>
-    <div class="f-section" data-i18n="locSection">📍 الموقع</div>
+    <div class="sheet-sub" data-i18n="travelCostHint">لترتيب «الأرخص إجمالًا» (السعر + التنقل)</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="locSection">الموقع</span></span></div>
     <div class="set-row"><span class="set-row-lbl" id="set-loc-state">…</span></div>
     <div class="set-btn-row">
-      <button class="btn-soft grow" id="btn-set-loc-gps" data-i18n="locUseGps">تحديد موقعي الآن</button>
-      <button class="btn-soft grow" id="btn-set-loc-city" data-i18n="chooseCity">اختيار مدينة</button>
+      <button class="btn-soft grow" id="btn-set-loc-gps"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-compass"/></svg><span data-i18n="locUseGps">تحديد موقعي الآن</span></button>
+      <button class="btn-soft grow" id="btn-set-loc-city"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="chooseCity">اختيار مدينة</span></button>
     </div>
-    <div class="f-section" data-i18n="notifSection">🔔 التنبيهات</div>
-    <label class="switch-row"><span data-i18n="offerAlertsLbl">تنبيهات عروض المحلات المفضلة</span><button class="switch" id="set-offer-alerts" role="switch" aria-checked="true"></button></label>
-    <div class="f-section" data-i18n="accountSection">الحساب</div>
-    <button class="menu-row" id="btn-set-seller"><span>🏪</span><span data-i18n="sellerArea">منطقة التجار</span><span class="menu-arrow">›</span></button>
-    <button class="menu-row" id="btn-set-import"><span>⬆</span><span data-i18n="importTitle">استيراد المنتجات</span><span class="menu-arrow">›</span></button>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-bell"/></svg><span data-i18n="notifSection">التنبيهات</span></span></div>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-bell"/></svg><span data-i18n="offerAlertsLbl">تنبيهات عروض المحلات المفضلة</span></span><button class="switch" id="set-offer-alerts" role="switch" aria-checked="true"></button></label>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="accountSection">الحساب</span></span></div>
+    <button class="menu-row" id="btn-set-seller"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="sellerArea">منطقة التجار</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
+    <button class="menu-row" id="btn-set-import"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-upload"/></svg><span data-i18n="importTitle">استيراد المنتجات</span><span class="menu-arrow"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chevron-right"/></svg></span></button>
     <div class="f-section" data-i18n="dataSection">البيانات</div>
-    <button class="btn-ghost full" id="btn-clear-cache" data-i18n="clearCache">مسح البيانات المحفوظة</button>
+    <button class="btn-ghost full" id="btn-clear-cache"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trash"/></svg><span data-i18n="clearCache">مسح البيانات المحفوظة</span></button>
     <div class="f-section" data-i18n="about">عن LanGo</div>
     <div class="about-box">
       <p data-i18n="aboutText">LanGo رفيقك اليومي للتسوق الذكي: اكتشف أسعار المحلات القريبة منك على خريطة واحدة، قارن بينها في ثوانٍ، واختر الأرخص والأقرب دائمًا. تابع العروض، ابنِ سلة مقارنتك، وشارك تجاربك مع مجتمع مدينتك. الأسعار والتوفر يعرضهما التجار أنفسهم ويحدّثونهما باستمرار.</p>
@@ -485,22 +488,22 @@
 <section class="sheet tall" id="import-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="importTitle">استيراد المنتجات</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="importHint">ارفع ملف CSV أو Excel مُصدَّرًا من نظام الكاشير/نقاط البيع (الاسم، الباركود، السعر).</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-upload"/></svg><span data-i18n="importTitle">استيراد المنتجات</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="importHint">ملف CSV أو Excel من الكاشير (الاسم، الباركود، السعر).</div>
     <div id="import-step1">
-      <label class="upload-box" for="import-file-input"><span class="upload-ico">⬆</span><span data-i18n="importPick">اختيار ملف (CSV / Excel)</span></label>
+      <label class="upload-box" for="import-file-input"><span class="upload-ico"><svg class="ic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-upload"/></svg></span><span data-i18n="importPick">اختيار ملف (CSV / Excel)</span></label>
       <input type="file" id="import-file-input" accept=".csv,.txt,.tsv,.xlsx,.xlsm" hidden>
-      <button class="btn-ghost full" id="btn-import-sample">⬇ <span data-i18n="importSample">تنزيل ملف مثال</span></button>
+      <button class="btn-ghost full" id="btn-import-sample"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg><span data-i18n="importSample">تنزيل ملف مثال</span></button>
       <div class="sheet-sub" id="import-file-name"></div>
     </div>
     <div id="import-step2" hidden>
-      <div class="f-section" data-i18n="importMapping">ربط الأعمدة</div>
+      <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sliders"/></svg><span data-i18n="importMapping">ربط الأعمدة</span></span></div>
       <div id="import-mapping"></div>
-      <div class="f-section" data-i18n="importPreview">معاينة الاستيراد</div>
+      <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-eye"/></svg><span data-i18n="importPreview">معاينة الاستيراد</span></span></div>
       <div class="sheet-sub" id="import-stats"></div>
       <div class="seg" id="import-mode-seg">
-        <button class="seg-btn active" data-imode="update" data-i18n="importModeUpdate">تحديث الأسعار للموجود</button>
-        <button class="seg-btn" data-imode="skip" data-i18n="importModeSkip">تخطي الموجود</button>
+        <button class="seg-btn active" data-imode="update"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="importModeUpdate">تحديث الأسعار للموجود</span></button>
+        <button class="seg-btn" data-imode="skip"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg><span data-i18n="importModeSkip">تخطي الموجود</span></button>
       </div>
       <div class="import-table-wrap"><table class="import-table" id="import-table"></table></div>
       <div class="sheet-actions">
@@ -514,8 +517,8 @@
 <section class="sheet" id="rapid-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="rapidTitle">المسح السريع بالليزر</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="rapidHint">وصّل قارئ الباركود (USB/بلوتوث) وامسح — كل مسحة تضيف أو تحدّث منتجًا. انقر الحقل أولًا.</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-zap"/></svg><span data-i18n="rapidTitle">المسح السريع بالليزر</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="rapidHint">وصّل القارئ وامسح — انقر الحقل أولًا.</div>
     <input class="f-input rapid-input" id="rapid-input" type="text" inputmode="numeric" autocomplete="off">
     <div class="sheet-sub" id="rapid-count"></div>
     <div id="rapid-pending"></div>
@@ -527,10 +530,10 @@
 <section class="sheet tall" id="ai-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="aiTitle">استخراج المنتجات من صورة رف</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="aiHint">صوّر رفًّا في محلك وسيقرأ الذكاء الاصطناعي أسماء المنتجات وأسعارها لتراجعها قبل الحفظ.</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sparkles"/></svg><span data-i18n="aiTitle">استخراج المنتجات من صورة رف</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="aiHint">صوّر الرف — راجع المنتجات قبل الحفظ.</div>
     <div id="ai-step1">
-      <label class="upload-box" for="ai-file-input"><span class="upload-ico">🤖📷</span><span data-i18n="aiPick">اختيار صورة الرف</span></label>
+      <label class="upload-box" for="ai-file-input"><span class="upload-ico"><svg class="ic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sparkles"/></svg></span><span data-i18n="aiPick">اختيار صورة الرف</span></label>
       <input type="file" id="ai-file-input" accept="image/*" hidden>
       <img id="ai-preview" class="upload-preview wide" alt="" hidden>
     </div>
@@ -539,10 +542,10 @@
       <div class="ai-error-title" data-i18n="aiErrTitle">تعذّر الاستخراج</div>
       <div class="ai-error-msg" id="ai-error-msg"></div>
       <div class="ai-error-detail" id="ai-error-detail" dir="ltr" hidden></div>
-      <button class="btn-soft" id="btn-ai-retry" data-i18n="aiRetry">إعادة المحاولة</button>
+      <button class="btn-soft" id="btn-ai-retry"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg><span data-i18n="aiRetry">إعادة المحاولة</span></button>
     </div>
     <div id="ai-step2" hidden>
-      <div class="f-section" data-i18n="aiReview">راجع المنتجات المستخرجة</div>
+      <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="aiReview">راجع المنتجات المستخرجة</span></span></div>
       <div class="sheet-sub" data-i18n="aiPriceHint">الأسعار غير الظاهرة في الصورة تُترك فارغة — املأها بنفسك</div>
       <div class="import-table-wrap"><table class="import-table" id="ai-table"></table></div>
       <div class="sheet-actions">
@@ -556,13 +559,13 @@
 <section class="sheet" id="wizard-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="wiz-head"></span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span id="wiz-head"></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="sheet-sub" id="wiz-sub"></div>
     <div class="wiz-choices">
-      <button class="wiz-choice" id="wiz-import"><span class="wiz-ico">⬆</span><span class="wiz-txt"><b data-i18n="wizImport">استيراد ملف نقاط البيع</b><small data-i18n="wizImportSub">CSV أو Excel من نظام الكاشير</small></span></button>
-      <button class="wiz-choice" id="wiz-rapid"><span class="wiz-ico">⚡</span><span class="wiz-txt"><b data-i18n="wizRapid">المسح السريع بالليزر</b><small data-i18n="wizRapidSub">قارئ باركود USB/بلوتوث</small></span></button>
-      <button class="wiz-choice" id="wiz-ai"><span class="wiz-ico">🤖</span><span class="wiz-txt"><b data-i18n="wizAi">صورة رف بالذكاء الاصطناعي</b><small data-i18n="wizAiSub">صوّر الرف واستخرج الأسعار</small></span></button>
-      <button class="wiz-choice" id="wiz-manual"><span class="wiz-ico">✏️</span><span class="wiz-txt"><b data-i18n="wizManual">إضافة يدوية</b><small data-i18n="wizManualSub">منتجًا منتجًا بنفسك</small></span></button>
+      <button class="wiz-choice" id="wiz-import"><span class="wiz-ico"><svg class="ic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-upload"/></svg></span><span class="wiz-txt"><b data-i18n="wizImport">استيراد ملف نقاط البيع</b><small data-i18n="wizImportSub">CSV أو Excel من نظام الكاشير</small></span></button>
+      <button class="wiz-choice" id="wiz-rapid"><span class="wiz-ico"><svg class="ic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-zap"/></svg></span><span class="wiz-txt"><b data-i18n="wizRapid">المسح السريع بالليزر</b><small data-i18n="wizRapidSub">قارئ باركود USB/بلوتوث</small></span></button>
+      <button class="wiz-choice" id="wiz-ai"><span class="wiz-ico"><svg class="ic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-sparkles"/></svg></span><span class="wiz-txt"><b data-i18n="wizAi">صورة رف بالذكاء الاصطناعي</b><small data-i18n="wizAiSub">صوّر الرف واستخرج الأسعار</small></span></button>
+      <button class="wiz-choice" id="wiz-manual"><span class="wiz-ico"><svg class="ic" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg></span><span class="wiz-txt"><b data-i18n="wizManual">إضافة يدوية</b><small data-i18n="wizManualSub">منتجًا منتجًا بنفسك</small></span></button>
     </div>
     <button class="btn-ghost full" id="wiz-skip" data-i18n="wizSkip">تخطي الآن</button>
   </div>
@@ -572,14 +575,14 @@
 <section class="sheet" id="rating-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="rating-title"></span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span id="rating-title"></span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="sheet-sub" data-i18n="ratingSub">شاركنا رأيك في هذا المحل</div>
     <div class="stars-select" id="rating-stars"></div>
     <div class="rating-label" id="rating-label"></div>
     <textarea class="f-input area" id="rating-comment" rows="3"></textarea>
-    <button class="btn-primary big" id="btn-submit-rating" data-i18n="submitRating">⭐ إرسال التقييم</button>
+    <button class="btn-primary big" id="btn-submit-rating"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="submitRating">إرسال التقييم</span></button>
     <div id="ratings-list-wrap" hidden>
-      <div class="f-section" data-i18n="customerReviews">آراء الزبائن</div>
+      <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="customerReviews">آراء الزبائن</span></span></div>
       <div class="rating-list" id="ratings-list"></div>
     </div>
   </div>
@@ -589,27 +592,27 @@
 <section class="sheet tall" id="post-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="newPost">منشور جديد</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="newPost">منشور جديد</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="sheet-sub" id="post-group-name"></div>
-    <label class="f-label" data-i18n="yourName">اسمك الظاهر (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-user"/></svg><span data-i18n="yourName">اسمك الظاهر (اختياري)</span></label>
     <input class="f-input" id="post-alias" type="text" maxlength="30">
-    <label class="f-label" data-i18n="postTextLbl">رأيك أو تجربتك *</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="postTextLbl">رأيك أو تجربتك *</span></label>
     <textarea class="f-input area" id="post-text" rows="4"></textarea>
-    <label class="f-label" data-i18n="postStarsLbl">تقييم (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="postStarsLbl">تقييم (اختياري)</span></label>
     <div class="stars-select small" id="post-stars"></div>
-    <label class="f-label" data-i18n="linkStoreLbl">ربط محل (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="linkStoreLbl">ربط محل (اختياري)</span></label>
     <div class="linked-store" id="post-store-preview" hidden>
-      <span>🏪</span><span id="post-store-name"></span>
-      <button class="sheet-x" id="btn-clear-post-store" aria-label="Clear">✕</button>
+      <svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span id="post-store-name"></span>
+      <button class="sheet-x" id="btn-clear-post-store" aria-label="إزالة المحل" title="إزالة المحل"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
     </div>
-    <button class="btn-dashed" id="btn-link-store">📍 <span data-i18n="pickStore">اختر محلًا</span></button>
-    <label class="f-label" data-i18n="postImgLbl">صورة (اختياري)</label>
+    <button class="btn-dashed" id="btn-link-store"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="pickStore">اختر محلًا</span></button>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-camera"/></svg><span data-i18n="postImgLbl">صورة (اختياري)</span></label>
     <label class="upload-box">
       <input type="file" id="post-img-file" accept="image/*" hidden>
-      <span class="upload-ico">📷</span><span id="post-img-hint" data-i18n="tapAddImage">اضغط لإضافة صورة</span>
+      <span class="upload-ico"><svg class="ic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-camera"/></svg></span><span id="post-img-hint" data-i18n="tapAddImage">اضغط لإضافة صورة</span>
       <img id="post-img-preview" class="upload-preview" hidden alt="">
     </label>
-    <button class="btn-primary big" id="btn-submit-post" data-i18n="publish">🚀 نشر</button>
+    <button class="btn-primary big" id="btn-submit-post"><svg class="ic ic-flip" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-send"/></svg><span data-i18n="publish">نشر</span></button>
   </div>
 </section>
 
@@ -617,9 +620,9 @@
 <section class="sheet" id="picker-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="pickStore">اختر محلًا</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="pickStore">اختر محلًا</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="search-box">
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg>
       <input id="picker-search" type="search" autocomplete="off">
     </div>
     <div id="picker-list" class="picker-list"></div>
@@ -630,46 +633,46 @@
 <section class="sheet tall" id="store-form-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="store-form-title"></span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <label class="f-label" data-i18n="coverLbl">🖼️ صورة غلاف المحل (اختياري)</label>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span id="store-form-title"></span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-image"/></svg><span data-i18n="coverLbl">صورة غلاف المحل (اختياري)</span></label>
     <label class="upload-box">
       <input type="file" id="s-cover-file" accept="image/*" hidden>
-      <span class="upload-ico">🖼️</span><span id="cover-hint" data-i18n="tapCover">اضغط لاختيار صورة الغلاف</span>
+      <span class="upload-ico"><svg class="ic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-image"/></svg></span><span id="cover-hint" data-i18n="tapCover">اضغط لاختيار صورة الغلاف</span>
       <img id="cover-preview" class="upload-preview wide" hidden alt="">
     </label>
-    <label class="f-label" data-i18n="sNameLbl">اسم المحل *</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="sNameLbl">اسم المحل *</span></label>
     <input class="f-input" id="s-name" type="text">
-    <label class="f-label" data-i18n="storeCityLbl">المدينة</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="storeCityLbl">المدينة</span></label>
     <div id="s-city-picker"></div><div class="sheet-sub" id="s-city-chosen"></div>
-    <label class="f-label" data-i18n="sAddrLbl">العنوان</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="sAddrLbl">العنوان</span></label>
     <input class="f-input" id="s-addr" type="text">
-    <label class="f-label" data-i18n="sPhoneLbl">رقم الهاتف</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-phone"/></svg><span data-i18n="sPhoneLbl">رقم الهاتف</span></label>
     <input class="f-input" id="s-phone" type="tel">
-    <label class="f-label" data-i18n="sWaLbl">رقم الواتساب</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-message-circle"/></svg><span data-i18n="sWaLbl">رقم الواتساب</span></label>
     <input class="f-input" id="s-wa" type="tel">
-    <label class="f-label" data-i18n="storeCatLbl">فئة المحل</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="storeCatLbl">فئة المحل</span></label>
     <select class="f-input" id="s-cat"></select>
     <input class="f-input" id="s-cat-custom" type="text" hidden>
     <label class="f-label" data-i18n="subcatLbl">الفئة الفرعية</label>
     <select class="f-input" id="s-subcat"></select>
-    <label class="f-label" data-i18n="statusModeLbl">حالة المحل</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-clock"/></svg><span data-i18n="statusModeLbl">حالة المحل</span></label>
     <div class="seg" id="status-seg">
       <button class="seg-btn active" data-mode="manual" data-i18n="manualMode">يدوي</button>
       <button class="seg-btn" data-mode="auto" data-i18n="autoMode">بالتوقيت</button>
       <button class="seg-btn" data-mode="24h" data-i18n="h24Mode">24 ساعة</button>
     </div>
-    <label class="switch-row" id="manual-open-row"><span data-i18n="sOpenLbl">المحل مفتوح الآن؟</span><button class="switch on" id="s-open" role="switch" aria-checked="true"></button></label>
+    <label class="switch-row" id="manual-open-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-clock"/></svg><span data-i18n="sOpenLbl">المحل مفتوح الآن؟</span></span><button class="switch on" id="s-open" role="switch" aria-checked="true"></button></label>
     <div class="time-row" id="auto-time-row" hidden>
       <div><label class="f-label" data-i18n="openTimeLbl">وقت الفتح</label><input class="f-input" id="s-open-time" type="time" value="08:00"></div>
       <div><label class="f-label" data-i18n="closeTimeLbl">وقت الإغلاق</label><input class="f-input" id="s-close-time" type="time" value="22:00"></div>
     </div>
-    <label class="switch-row"><span data-i18n="sDeliveryLbl">🚚 يتوفر توصيل للمنزل؟</span><button class="switch" id="s-delivery" role="switch" aria-checked="false"></button></label>
-    <label class="switch-row"><span data-i18n="sCODLbl">💵 الدفع عند الاستلام؟</span><button class="switch" id="s-cod" role="switch" aria-checked="false"></button></label>
-    <label class="f-label" data-i18n="mapPinLbl">📍 موقع المحل (اسحب الدبوس أو اضغط على الخريطة)</label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-truck"/></svg><span data-i18n="sDeliveryLbl">يتوفر توصيل للمنزل؟</span></span><button class="switch" id="s-delivery" role="switch" aria-checked="false"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-banknote"/></svg><span data-i18n="sCODLbl">الدفع عند الاستلام؟</span></span><button class="switch" id="s-cod" role="switch" aria-checked="false"></button></label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="mapPinLbl">موقع المحل (اسحب الدبوس أو اضغط على الخريطة)</span></label>
     <div id="modal-map"></div>
     <div class="sheet-actions">
-      <button class="btn-ghost grow" data-close data-i18n="cancelBtn">إلغاء</button>
-      <button class="btn-primary grow2" id="btn-save-store" data-i18n="saveStore">حفظ المحل</button>
+      <button class="btn-ghost grow" data-close><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg><span data-i18n="cancelBtn">إلغاء</span></button>
+      <button class="btn-primary grow2" id="btn-save-store"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="saveStore">حفظ المحل</span></button>
     </div>
   </div>
 </section>
@@ -678,34 +681,34 @@
 <section class="sheet tall" id="product-form-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="product-form-title"></span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <label class="f-label" data-i18n="pNameLbl">اسم المنتج *</label>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span id="product-form-title"></span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="pNameLbl">اسم المنتج *</span></label>
     <input class="f-input" id="p-name" type="text">
-    <label class="f-label" data-i18n="pPriceLbl">السعر الأصلي (د.ج) *</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-wallet"/></svg><span data-i18n="pPriceLbl">السعر الأصلي (د.ج) *</span></label>
     <input class="f-input" id="p-price" type="number" min="0" step="any">
-    <label class="f-label" data-i18n="pOfferLbl">سعر العرض (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="pOfferLbl">سعر العرض (اختياري)</span></label>
     <input class="f-input" id="p-offer" type="number" min="0" step="any">
-    <label class="f-label" data-i18n="pDescLbl">وصف المنتج (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="pDescLbl">وصف المنتج (اختياري)</span></label>
     <input class="f-input" id="p-desc" type="text">
-    <label class="f-label" data-i18n="pImgLbl">صورة المنتج</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-camera"/></svg><span data-i18n="pImgLbl">صورة المنتج</span></label>
     <label class="upload-box">
       <input type="file" id="p-img-file" accept="image/*" hidden>
-      <span class="upload-ico">📷</span><span id="img-hint" data-i18n="uploadHint">اضغط لاختيار صورة</span>
+      <span class="upload-ico"><svg class="ic" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-camera"/></svg></span><span id="img-hint" data-i18n="uploadHint">اضغط لاختيار صورة</span>
       <img id="img-preview" class="upload-preview" hidden alt="">
     </label>
     <div class="or-sep" data-i18n="or">أو</div>
-    <label class="f-label" data-i18n="pUrlLbl">رابط صورة خارجي</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-globe"/></svg><span data-i18n="pUrlLbl">رابط صورة خارجي</span></label>
     <input class="f-input" id="p-img-url" type="url" placeholder="https://example.com/image.jpg">
-    <label class="f-label" data-i18n="pCatLbl">الفئة</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="pCatLbl">الفئة</span></label>
     <select class="f-input" id="p-cat"></select>
     <label class="f-label" data-i18n="subcatLbl">الفئة الفرعية</label>
     <select class="f-input" id="p-subcat"></select>
     <div id="p-specs"></div>
-    <label class="switch-row"><span data-i18n="pAvailLbl">متوفر في المخزون؟</span><button class="switch on" id="p-avail" role="switch" aria-checked="true"></button></label>
+    <label class="switch-row"><span class="ic-title"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check-circle"/></svg><span data-i18n="pAvailLbl">متوفر في المخزون؟</span></span><button class="switch on" id="p-avail" role="switch" aria-checked="true"></button></label>
     <label class="switch-row"><span data-i18n="pHideLbl">إخفاء السعر؟</span><button class="switch" id="p-hide" role="switch" aria-checked="false"></button></label>
     <div class="sheet-actions">
-      <button class="btn-ghost grow" data-close data-i18n="cancelBtn">إلغاء</button>
-      <button class="btn-primary grow2" id="btn-save-prod" data-i18n="saveProd">حفظ المنتج</button>
+      <button class="btn-ghost grow" data-close><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg><span data-i18n="cancelBtn">إلغاء</span></button>
+      <button class="btn-primary grow2" id="btn-save-prod"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="saveProd">حفظ المنتج</span></button>
     </div>
   </div>
 </section>
@@ -714,14 +717,14 @@
 <section class="sheet tall" id="admin-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="adminTitle">🛡️ لوحة تحكم المالك</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="f-section" data-i18n="adminStats">إحصائيات المنصة</div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-shield"/></svg><span data-i18n="adminTitle">لوحة تحكم المالك</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="adminStats">إحصائيات المنصة</span></span></div>
     <div class="admin-stats" id="admin-stats"></div>
     <div class="f-section"><span data-i18n="statStores">محل</span> · <span id="admin-count"></span></div>
     <div id="admin-list"></div>
-    <div class="f-section" data-i18n="priceReports">بلاغات الأسعار</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-alert-triangle"/></svg><span data-i18n="priceReports">بلاغات الأسعار</span></span></div>
     <div id="admin-reports"></div>
-    <div class="f-section" data-i18n="requestsTitle">🙋 طلبات منتجات من الزبائن</div>
+    <div class="f-section"><span class="ic-title"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-hand"/></svg><span data-i18n="requestsTitle">طلبات منتجات من الزبائن</span></span></div>
     <div id="admin-requests"></div>
   </div>
 </section>
@@ -730,41 +733,41 @@
 <section class="sheet tall" id="group-form-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span id="g-form-title" data-i18n="createGroup">إنشاء مجموعة</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><span id="g-form-title" data-i18n="createGroup">إنشاء مجموعة</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div class="g-templates" id="g-templates"></div>
-    <label class="f-label" data-i18n="groupCover">صورة الغلاف</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-image"/></svg><span data-i18n="groupCover">صورة الغلاف</span></label>
     <label class="upload-zone" for="g-cover-input">
       <img id="g-cover-preview" alt="" hidden>
-      <span id="g-cover-ph">🖼️ <span data-i18n="choosePhoto">اختر صورة</span></span>
+      <span id="g-cover-ph"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-image"/></svg><span data-i18n="choosePhoto">اختر صورة</span></span>
     </label>
     <input type="file" id="g-cover-input" accept="image/*" hidden>
-    <label class="f-label" data-i18n="groupName">اسم المجموعة *</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><span data-i18n="groupName">اسم المجموعة *</span></label>
     <input class="f-input" id="g-name" type="text" maxlength="80">
-    <label class="f-label" data-i18n="groupDesc">الوصف</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="groupDesc">الوصف</span></label>
     <textarea class="f-input" id="g-desc" rows="3" maxlength="500"></textarea>
-    <label class="f-label" data-i18n="groupPrivacy">الخصوصية</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-lock"/></svg><span data-i18n="groupPrivacy">الخصوصية</span></label>
     <div class="seg" role="tablist">
-      <button class="seg-btn active" id="g-priv-public" type="button">🌍 <span data-i18n="groupPublic">عامة</span></button>
-      <button class="seg-btn" id="g-priv-private" type="button">🔒 <span data-i18n="groupPrivate">خاصة</span></button>
+      <button class="seg-btn active" id="g-priv-public" type="button"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-globe"/></svg><span data-i18n="groupPublic">عامة</span></button>
+      <button class="seg-btn" id="g-priv-private" type="button"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-lock"/></svg><span data-i18n="groupPrivate">خاصة</span></button>
     </div>
     <div class="sheet-sub" id="g-priv-hint"></div>
     <label class="f-label" data-i18n="groupIcon">أيقونة</label>
     <div class="icon-row" id="g-icons"></div>
     <div class="f-row">
-      <div><label class="f-label"><span data-i18n="groupCategory">التصنيف</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><select class="f-input" id="g-cat"></select></div>
-      <div><label class="f-label"><span data-i18n="groupCity">المدينة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><div id="g-city-picker"></div><div class="sheet-sub" id="g-city-chosen"></div></div>
+      <div><label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="groupCategory">التصنيف</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><select class="f-input" id="g-cat"></select></div>
+      <div><label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="groupCity">المدينة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><div id="g-city-picker"></div><div class="sheet-sub" id="g-city-chosen"></div></div>
     </div>
-    <label class="f-label"><span data-i18n="groupRules">قوانين المجموعة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-scale"/></svg><span data-i18n="groupRules">قوانين المجموعة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label>
     <textarea class="f-input" id="g-rules" rows="3" maxlength="1000"></textarea>
-    <button type="button" class="btn-primary big" id="btn-create-group-submit" data-i18n="createGroup">إنشاء مجموعة</button>
-    <button type="button" class="btn-danger big" id="btn-delete-group" data-i18n="delGroup" hidden>🗑️ حذف المجموعة</button>
+    <button type="button" class="btn-primary big" id="btn-create-group-submit"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-plus"/></svg><span data-i18n="createGroup">إنشاء مجموعة</span></button>
+    <button type="button" class="btn-danger big" id="btn-delete-group" hidden><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trash"/></svg><span data-i18n="delGroup">حذف المجموعة</span></button>
   </div>
 </section>
 
 <!-- Delete-group confirmation (in-app modal: native confirm() is dead in some webviews) -->
 <div class="modal-overlay" id="del-group-modal" hidden>
   <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="del-group-title">
-    <div class="modal-title" id="del-group-title">🗑️ <span data-i18n="delGroup">حذف المجموعة</span></div>
+    <div class="modal-title" id="del-group-title"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trash"/></svg><span data-i18n="delGroup">حذف المجموعة</span></span></div>
     <p class="modal-text" id="del-group-text"></p>
     <div class="modal-actions">
       <button type="button" class="btn-soft" id="del-group-cancel" data-i18n="cancelBtn">إلغاء</button>
@@ -777,11 +780,11 @@
 <section class="sheet tall" id="comments-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="comments">التعليقات</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-message-circle"/></svg><span data-i18n="comments">التعليقات</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
     <div id="comments-list"></div>
     <div class="comment-form">
       <input class="f-input" id="comment-input" type="text" maxlength="300">
-      <button class="btn-primary small" id="btn-comment-submit" data-i18n="commentBtn">تعليق</button>
+      <button class="btn-primary small" id="btn-comment-submit"><svg class="ic ic-flip" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-send"/></svg><span data-i18n="commentBtn">تعليق</span></button>
     </div>
   </div>
 </section>
@@ -790,15 +793,15 @@
 <section class="sheet" id="request-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="requestProduct">اطلب منتجًا غير موجود</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div class="sheet-sub" data-i18n="requestProductSub">أخبرنا بما تبحث عنه وسننبه التجار القريبين</div>
-    <label class="f-label" data-i18n="reqProductName">اسم المنتج *</label>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-hand"/></svg><span data-i18n="requestProduct">اطلب منتجًا غير موجود</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <div class="sheet-sub" data-i18n="requestProductSub">سننبه التجار القريبين</div>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-tag"/></svg><span data-i18n="reqProductName">اسم المنتج *</span></label>
     <input class="f-input" id="req-product" type="text" maxlength="80">
-    <label class="f-label" data-i18n="groupCity">المدينة</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="groupCity">المدينة</span></label>
     <div id="req-city-picker"></div><div class="sheet-sub" id="req-city-chosen"></div>
-    <label class="f-label" data-i18n="reqNote">ملاحظة (اختياري)</label>
+    <label class="f-label"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="reqNote">ملاحظة (اختياري)</span></label>
     <input class="f-input" id="req-note" type="text" maxlength="150">
-    <button class="btn-primary big" id="btn-request-submit" data-i18n="confirm">تأكيد</button>
+    <button class="btn-primary big" id="btn-request-submit"><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="confirm">تأكيد</span></button>
   </div>
 </section>
 
@@ -809,9 +812,9 @@
 <section class="sheet" id="loc-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="locTitle">📍 موقعك</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <p class="sheet-sub" data-i18n="locText">LanGo يستعمل موقعك لعرض المحلات القريبة وحساب المسافات. لن نشارك موقعك مع أي طرف.</p>
-    <button class="btn-primary big" id="btn-loc-enable" data-i18n="locEnable">تفعيل الموقع</button>
+    <div class="sheet-head"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="locTitle">موقعك</span></span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button></div>
+    <p class="sheet-sub" data-i18n="locText">لعرض المحلات القريبة وحساب المسافات — لن نشارك موقعك.</p>
+    <button class="btn-primary big" id="btn-loc-enable"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map-pin"/></svg><span data-i18n="locEnable">تفعيل الموقع</span></button>
     <div class="f-section" data-i18n="orChooseCity">أو اختر مدينة (موقع تقريبي)</div>
     <div id="loc-city-picker"></div>
   </div>
@@ -820,19 +823,20 @@
 <!-- Barcode scanner -->
 <div class="barcode-modal" id="barcode-modal" hidden>
   <div class="barcode-status" id="barcode-status"></div>
-  <button class="barcode-close" id="btn-barcode-close" aria-label="Close">✕</button>
-  <video id="barcode-video" playsinline muted></video>
-  <div class="barcode-frame"><span class="bc tl"></span><span class="bc tr"></span><span class="bc bl"></span><span class="bc br"></span><span class="scan-line"></span></div>
-  <div class="barcode-hint" data-i18n="barcodeHint">ضع الباركود داخل الإطار</div>
-  <div class="bc-tools">
-    <button class="btn-soft" id="btn-bc-torch" hidden>🔦 <span data-i18n="bcTorch">الإضاءة</span></button>
-    <label class="btn-soft" for="bc-photo-input">🖼 <span data-i18n="bcPhoto">من صورة</span></label>
+  <button class="barcode-close" id="btn-barcode-close" aria-label="إغلاق" title="إغلاق"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
+  <video id="barcode-video" playsinline muted autoplay></video>
+  <div class="barcode-frame" id="barcode-frame"><span class="bc tl"></span><span class="bc tr"></span><span class="bc bl"></span><span class="bc br"></span><span class="scan-line"></span></div>
+  <div class="barcode-hint" id="barcode-hint" data-i18n="barcodeHint">ضع الباركود داخل الإطار</div>
+  <div class="barcode-hint barcode-hint-closer" id="barcode-hint-closer" data-i18n="bcHintCloser" hidden>قرّب الباركود واجعله داخل الإطار — إضاءة أفضل تساعد</div>
+  <div class="scan-actions bc-tools">
+    <button class="btn-soft scan-action" id="btn-bc-torch" hidden><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-flashlight"/></svg> <span data-i18n="bcTorch">الإضاءة</span></button>
+    <label class="btn-soft scan-action" for="bc-photo-input"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-image"/></svg> <span data-i18n="bcPhoto">من صورة</span></label>
     <input type="file" id="bc-photo-input" accept="image/*" hidden>
   </div>
   <div class="bc-result" id="bc-result" hidden></div>
   <div class="barcode-manual">
     <input id="manual-barcode" type="text" inputmode="numeric">
-    <button id="btn-manual-barcode">🔍 <span data-i18n="searchBtn">بحث</span></button>
+    <button id="btn-manual-barcode"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg> <span data-i18n="searchBtn">بحث</span></button>
   </div>
   <div class="bc-recent" id="bc-recent"></div>
 </div>
@@ -842,51 +846,51 @@
   <div class="ob-backdrop"></div>
   <div class="ob-card">
     <div class="ob-step active" data-step="0">
-      <div class="ob-icon">⚖️</div>
+      <div class="ob-icon"><svg class="ic" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-scale"/></svg></div>
       <div class="ob-title" data-i18n="obDisTitle">شروط الاستخدام</div>
       <p class="ob-text" data-i18n="obDisText">أهلًا بك في LanGo! الأسعار والمنتجات المعروضة ينشرها التجار أنفسهم، وقد تتغير بين لحظة وأخرى؛ لذلك ننصحك بالتأكد من السعر والتوفر لدى المحل قبل الشراء.</p>
       <label class="disclaimer-check"><input type="checkbox" id="dis-check"><span data-i18n="obDisCheck">أفهم أن الأسعار والتوفر من مسؤولية التجار الناشرين، وأوافق على شروط الاستخدام.</span></label>
-      <button class="btn-primary big" id="btn-dis-next" disabled data-i18n="obDisBtn">أوافق وأكمل</button>
+      <button class="btn-primary big" id="btn-dis-next" disabled><svg class="ic" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg><span data-i18n="obDisBtn">أوافق وأكمل</span></button>
     </div>
     <div class="ob-step" data-step="1">
-      <div class="ob-icon">👍</div>
+      <div class="ob-icon"><svg class="ic" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-thumbs-up"/></svg></div>
       <div class="ob-title" data-i18n="obWTitle">أهلاً بك في LanGo</div>
       <p class="ob-text" data-i18n="obWText">اكتشف أسعار المحلات القريبة منك وقارن بينها بسهولة</p>
       <div class="ob-features">
-        <div>🗺️ <span data-i18n="obF1">خريطة تفاعلية تعرض المحلات القريبة</span></div>
-        <div>📊 <span data-i18n="obF2">قارن الأسعار بين جميع المحلات</span></div>
-        <div>🧺 <span data-i18n="obF3">سلة مقارنة لمجموع تسوقك كاملًا</span></div>
-        <div>👥 <span data-i18n="obF4">مجتمع يشارك التجارب والعروض</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-map"/></svg><span data-i18n="obF1">خريطة تفاعلية تعرض المحلات القريبة</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="obF2">قارن الأسعار بين جميع المحلات</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-basket"/></svg><span data-i18n="obF3">سلة مقارنة لمجموع تسوقك كاملًا</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg><span data-i18n="obF4">مجتمع يشارك التجارب والعروض</span></div>
       </div>
       <div class="ob-dots"><span class="active"></span><span></span><span></span></div>
-      <button class="btn-primary big" data-ob-next data-i18n="next">التالي</button>
+      <button class="btn-primary big" data-ob-next><span data-i18n="next">التالي</span><svg class="ic ic-flip" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-arrow-right"/></svg></button>
       <button class="btn-ghost full" data-ob-skip data-i18n="skip">تخطي</button>
     </div>
     <div class="ob-step" data-step="2">
-      <div class="ob-icon">🔍</div>
+      <div class="ob-icon"><svg class="ic" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg></div>
       <div class="ob-title" data-i18n="obS2Title">كيف تستخدم الخريطة</div>
       <p class="ob-text" data-i18n="obS2Text">اضغط على أي دبوس أو بطاقة لعرض تفاصيل المحل وأسعاره</p>
       <div class="ob-features">
-        <div>🔍 <span data-i18n="obS2F1">ابحث عن منتج أو محل من الأعلى</span></div>
-        <div>📊 <span data-i18n="obS2F2">قارن الأسعار واختر الأرخص إجمالًا</span></div>
-        <div>🧡 <span data-i18n="obS2F3">احفظ محلاتك المفضلة وراقب الأسعار</span></div>
-        <div>🧭 <span data-i18n="obS2F4">ملاحة مباشرة نحو أي محل</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-search"/></svg><span data-i18n="obS2F1">ابحث عن منتج أو محل من الأعلى</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-chart"/></svg><span data-i18n="obS2F2">قارن الأسعار واختر الأرخص إجمالًا</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-heart"/></svg><span data-i18n="obS2F3">احفظ محلاتك المفضلة وراقب الأسعار</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-compass"/></svg><span data-i18n="obS2F4">ملاحة مباشرة نحو أي محل</span></div>
       </div>
       <div class="ob-dots"><span></span><span class="active"></span><span></span></div>
-      <button class="btn-primary big" data-ob-next data-i18n="next">التالي</button>
+      <button class="btn-primary big" data-ob-next><span data-i18n="next">التالي</span><svg class="ic ic-flip" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-arrow-right"/></svg></button>
       <button class="btn-ghost full" data-ob-skip data-i18n="skip">تخطي</button>
     </div>
     <div class="ob-step" data-step="3">
-      <div class="ob-icon">👥</div>
+      <div class="ob-icon"><svg class="ic" width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-users"/></svg></div>
       <div class="ob-title" data-i18n="obS3Title">انضم للمجتمع</div>
       <p class="ob-text" data-i18n="obS3Text">شارك تجربتك مع المحلات وساعد الآخرين في اتخاذ قراراتهم</p>
       <div class="ob-features">
-        <div>✏️ <span data-i18n="obS3F1">انشر رأيك عن أي محل أو منتج</span></div>
-        <div>⭐ <span data-i18n="obS3F2">قيّم المحلات بالنجوم</span></div>
-        <div>📷 <span data-i18n="obS3F3">التجار: امسح الباركود لإضافة منتج بسرعة</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-pencil"/></svg><span data-i18n="obS3F1">انشر رأيك عن أي محل أو منتج</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-star"/></svg><span data-i18n="obS3F2">قيّم المحلات بالنجوم</span></div>
+        <div><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-scan-barcode"/></svg><span data-i18n="obS3F3">التجار: امسح الباركود لإضافة منتج بسرعة</span></div>
       </div>
       <div class="ob-dots"><span></span><span></span><span class="active"></span></div>
-      <button class="btn-primary big" data-ob-finish data-i18n="obFinish">ابدأ الاستخدام 🚀</button>
+      <button class="btn-primary big" data-ob-finish><span data-i18n="obFinish">ابدأ الاستخدام</span><svg class="ic ic-flip" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-arrow-right"/></svg></button>
     </div>
   </div>
 </div>
@@ -896,8 +900,8 @@
 <!-- Instagram-style upload image editor: crop / zoom / rotate before save -->
 <div class="img-editor" id="img-editor" hidden role="dialog" aria-modal="true">
   <div class="ie-head">
-    <button class="sheet-x" id="ie-cancel" aria-label="Close">✕</button>
-    <span class="ie-title" data-i18n="imgEditTitle">✂️ ضبط الصورة</span>
+    <button class="sheet-x" id="ie-cancel" aria-label="إلغاء" title="إلغاء"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
+    <span class="ie-title"><span class="ic-title"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-scissors"/></svg><span data-i18n="imgEditTitle">ضبط الصورة</span></span></span>
     <span class="ie-dims" id="ie-dims"></span>
   </div>
   <div class="ie-stage" id="ie-stage">
@@ -911,7 +915,7 @@
     <button class="ie-chip" data-aspect="1:1">1:1</button>
     <button class="ie-chip" data-aspect="4:5">4:5</button>
     <button class="ie-chip" data-aspect="16:9">16:9</button>
-    <button class="ie-chip" id="ie-rotate">⟳ <span data-i18n="imgRotate">تدوير</span></button>
+    <button class="ie-chip" id="ie-rotate"><svg class="ic ic-flip" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-rotate-cw"/></svg><span data-i18n="imgRotate">تدوير</span></button>
   </div>
   <div class="ie-zoom">
     <span data-i18n="imgZoom">التكبير</span>
@@ -925,8 +929,8 @@
 <div class="net-toast" id="net-toast"></div>
 <div class="install-banner" id="install-banner" hidden>
   <span data-i18n="installHint">ثبّت LanGo على هاتفك للوصول السريع</span>
-  <button class="btn-primary small" id="btn-install" data-i18n="installApp">تثبيت التطبيق</button>
-  <button class="sheet-x" id="btn-install-dismiss" aria-label="Dismiss">✕</button>
+  <button class="btn-primary small" id="btn-install"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg><span data-i18n="installApp">تثبيت التطبيق</span></button>
+  <button class="sheet-x" id="btn-install-dismiss" aria-label="إغلاق" title="إغلاق"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
 </div>
 
 <script src="vendor/leaflet.js"></script>

@@ -13,6 +13,7 @@ import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
+import { icon } from './icons.js';
 if (DEMO) window.__lango = { Data, editImage }; // test hook (demo only)
 
 /* ── theme ── */
@@ -101,10 +102,11 @@ async function submitRating() {
 /* ── settings ── */
 function renderSettings() {
   const el = $('set-loc-state'); if (!el) return;
-  el.textContent = S.loc.state === 'granted' ? `📍 ${t.locGranted}`
-    : S.loc.state === 'manual' ? `📍 ${t.locManualCity(S.loc.label)}`
-    : (S.loc.state === 'denied' || S.loc.state === 'unavailable') ? `📍 ${t.locDeniedState}`
-    : `📍 ${t.locApproxState}`;
+  const locText = S.loc.state === 'granted' ? t.locGranted
+    : S.loc.state === 'manual' ? t.locManualCity(S.loc.label)
+    : (S.loc.state === 'denied' || S.loc.state === 'unavailable') ? t.locDeniedState
+    : t.locApproxState;
+  el.innerHTML = `${icon('map-pin')} <span>${esc(locText)}</span>`;
   const sw = $('set-offer-alerts');
   if (sw) { const onv = localStorage.getItem('lango_offer_alerts') !== '0'; sw.classList.toggle('on', onv); sw.setAttribute('aria-checked', String(onv)); }
 }
@@ -245,6 +247,9 @@ async function boot() {
     const btn = e.target.closest('[data-tab]'); if (!btn) return;
     goTab(btn.dataset.tab);
   });
+  // «ابحث في كل المحلات» from a store drawer: land on the stores view so
+  // the global matches (list + fitted map) are what the user sees.
+  on('search:global', () => goTab('stores'));
   /* Tab swipe — conflict-free rule: horizontal tab swipes apply ONLY when no
      sheet is open (sheets keep their vertical drag/expand gestures), only on
      the customer/community screens, and on the Map tab only from a 32px

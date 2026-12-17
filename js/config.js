@@ -62,26 +62,27 @@ export const AI_APPCHECK_SITE_KEY = '6Lcj00kuAAAAAOkcifU1lL0JIiiH3mGLqVmSJzl4';
    Existing ids (food/clothing/beauty/pharmacy/electronics/home/general) are
    kept for data compatibility; new ids extend coverage to every trade. */
 export const CATEGORIES = [
-  { id: 'food', emoji: '🛒', subs: ['supermarket', 'bakery', 'butcher', 'produce', 'sweets', 'drinks'] },
-  { id: 'clothing', emoji: '👗', subs: ['men', 'women', 'kids_cloth', 'shoes', 'accessories'] },
-  { id: 'beauty', emoji: '💄', subs: ['makeup', 'perfume', 'skincare', 'hair'] },
-  { id: 'pharmacy', emoji: '💊', subs: ['medicine', 'supplements', 'medical', 'optics'] },
-  { id: 'electronics', emoji: '💻', subs: ['phones', 'computers', 'audio', 'gaming', 'accessories_e'] },
-  { id: 'appliances', emoji: '🔌', subs: ['kitchen_app', 'laundry', 'climate', 'small_app'] },
-  { id: 'furniture', emoji: '🛋️', subs: ['living', 'bedroom', 'office', 'decor'] },
-  { id: 'home', emoji: '🏠', subs: ['kitchen', 'cleaning', 'tools', 'garden'] },
-  { id: 'cars', emoji: '🚗', subs: ['cars_sale', 'car_parts', 'motorcycles', 'car_service'] },
-  { id: 'building', emoji: '🧱', subs: ['materials', 'paint', 'plumbing', 'electrical'] },
-  { id: 'sports', emoji: '⚽', subs: ['fitness', 'outdoor', 'bikes'] },
-  { id: 'kids', emoji: '🧸', subs: ['toys', 'baby', 'school'] },
-  { id: 'books', emoji: '📚', subs: ['books', 'stationery', 'office_supplies'] },
-  { id: 'pets', emoji: '🐾', subs: ['pet_food', 'pet_care'] },
-  { id: 'services', emoji: '🛠️', subs: ['repair', 'cleaning_svc', 'delivery_svc', 'beauty_svc'] },
-  { id: 'general', emoji: '🏷️', subs: [] },
-  { id: 'other', emoji: '✨', subs: [] }
+  { id: 'food', icon: 'cart', subs: ['supermarket', 'bakery', 'butcher', 'produce', 'sweets', 'drinks'] },
+  { id: 'clothing', icon: 'shirt', subs: ['men', 'women', 'kids_cloth', 'shoes', 'accessories'] },
+  { id: 'beauty', icon: 'gem', subs: ['makeup', 'perfume', 'skincare', 'hair'] },
+  { id: 'pharmacy', icon: 'pill', subs: ['medicine', 'supplements', 'medical', 'optics'] },
+  { id: 'electronics', icon: 'monitor', subs: ['phones', 'computers', 'audio', 'gaming', 'accessories_e'] },
+  { id: 'appliances', icon: 'plug', subs: ['kitchen_app', 'laundry', 'climate', 'small_app'] },
+  { id: 'furniture', icon: 'armchair', subs: ['living', 'bedroom', 'office', 'decor'] },
+  { id: 'home', icon: 'home', subs: ['kitchen', 'cleaning', 'tools', 'garden'] },
+  { id: 'cars', icon: 'car', subs: ['cars_sale', 'car_parts', 'motorcycles', 'car_service'] },
+  { id: 'building', icon: 'brick-wall', subs: ['materials', 'paint', 'plumbing', 'electrical'] },
+  { id: 'sports', icon: 'dumbbell', subs: ['fitness', 'outdoor', 'bikes'] },
+  { id: 'kids', icon: 'blocks', subs: ['toys', 'baby', 'school'] },
+  { id: 'books', icon: 'book-open', subs: ['books', 'stationery', 'office_supplies'] },
+  { id: 'pets', icon: 'paw-print', subs: ['pet_food', 'pet_care'] },
+  { id: 'services', icon: 'wrench', subs: ['repair', 'cleaning_svc', 'delivery_svc', 'beauty_svc'] },
+  { id: 'general', icon: 'tag', subs: [] },
+  { id: 'other', icon: 'shapes', subs: [] }
 ];
 export const CATEGORY_IDS = ['all', ...CATEGORIES.map(c => c.id)];
-export const CAT_EMOJI = Object.fromEntries(CATEGORIES.map(c => [c.id, c.emoji]));
+export const CAT_ICON = Object.fromEntries(CATEGORIES.map(c => [c.id, c.icon]));
+export const CAT_EMOJI = CAT_ICON; // migration alias — values are icon names now
 export const SUBCATS = Object.fromEntries(CATEGORIES.map(c => [c.id, c.subs]));
 /* category-aware product fields (stored in product.specs); generic fields stay the fallback */
 export const CAT_FIELDS = {
@@ -93,13 +94,15 @@ export const CAT_FIELDS = {
   building: ['brand', 'unit']
 };
 export const GROUPS = [
-  { id: 'clothing', icon: '👗' }, { id: 'furniture', icon: '🛋️' }, { id: 'electronics', icon: '📱' },
-  { id: 'food', icon: '🛒' }, { id: 'beauty', icon: '💄' }, { id: 'pharmacy', icon: '💊' },
-  { id: 'cars', icon: '🚗' }, { id: 'appliances', icon: '🔌' }, { id: 'building', icon: '🧱' },
-  { id: 'services', icon: '🛠️' }, { id: 'sports', icon: '⚽' }, { id: 'deals', icon: '🏷️' }
+  { id: 'clothing', icon: 'shirt' }, { id: 'furniture', icon: 'armchair' }, { id: 'electronics', icon: 'smartphone' },
+  { id: 'food', icon: 'cart' }, { id: 'beauty', icon: 'gem' }, { id: 'pharmacy', icon: 'pill' },
+  { id: 'cars', icon: 'car' }, { id: 'appliances', icon: 'plug' }, { id: 'building', icon: 'brick-wall' },
+  { id: 'services', icon: 'wrench' }, { id: 'sports', icon: 'dumbbell' }, { id: 'deals', icon: 'tag' }
 ];
 // Official seed groups above; Lotfi's flagship design also allows user-created groups (groups/{gid} in RTDB)
-export const GROUP_ICONS = ['👗', '🛋️', '📱', '🛒', '💄', '💊', '🏷️', '☕', '🍞', '⚽', '📚', '🧸', '🔧', '🎮', '🏠', '💎', '🚗', '🔌', '🧱', '🛠️', '🐾', '✨'];
+// Legacy stored group icons are emoji — map them to icon names at render time.
+export const EMOJI_TO_ICON = { '👗': 'shirt', '🛋️': 'armchair', '📱': 'smartphone', '🛒': 'cart', '💄': 'gem', '💊': 'pill', '🏷️': 'tag', '☕': 'coffee', '🍞': 'croissant', '⚽': 'dumbbell', '📚': 'book-open', '🧸': 'blocks', '🔧': 'wrench', '🎮': 'gamepad', '🏠': 'home', '💎': 'gem', '🚗': 'car', '🔌': 'plug', '🧱': 'brick-wall', '🛠️': 'wrench', '🐾': 'paw-print', '✨': 'shapes', '🏪': 'store', '🏙️': 'building', '🍔': 'utensils' };
+export const GROUP_ICONS = [...new Set(Object.values(EMOJI_TO_ICON))];
 export const POSTS_PAGE = 20;      // pagination: newest 15–20 posts per page (spec)
 export const VIP_LIMIT = 3000;     // first 3,000 shops get VIP/Founder status (spec)
 export const REROUTE_DIST_M = 30;  // off-route rerouting threshold in metres (spec)

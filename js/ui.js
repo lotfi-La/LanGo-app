@@ -3,6 +3,7 @@
 // closed sheets kept blocking clicks — here closed = visibility:hidden + no hit area.
 import { $, $$ } from './utils.js';
 import { emit } from './state.js';
+import { icon as iconSvg, ICON_NAMES } from './icons.js';
 
 const openStack = [];
 export function openSheet(id) {
@@ -116,12 +117,12 @@ export function bindSwitch(el, initial, onChange) {
 /* star selector */
 export function buildStars(container, onPick, initial = 0) {
   container.innerHTML = [1, 2, 3, 4, 5].map(n =>
-    `<button type="button" class="star-btn" data-star="${n}" aria-label="${n}">☆</button>`).join('');
+    `<button type="button" class="star-btn" data-star="${n}" aria-label="${n}">${iconSvg('star')}</button>`).join('');
   let value = initial;
   const paint = () => $$('.star-btn', container).forEach(b => {
     const s = +b.dataset.star;
-    b.textContent = s <= value ? '⭐' : '☆';
-    b.style.filter = s <= value ? 'drop-shadow(0 0 3px rgba(232,161,0,.55))' : '';
+    b.innerHTML = iconSvg(s <= value ? 'star-filled' : 'star');
+    b.classList.toggle('on', s <= value);
   });
   container.addEventListener('click', e => {
     const b = e.target.closest('.star-btn'); if (!b) return;
@@ -137,7 +138,9 @@ export function skeletonCards(n = 3) {
 }
 export function emptyState(icon, title, sub = '', btnHtml = '') {
   const cta = btnHtml ? `<div class="cta">${btnHtml}</div>` : '';
-  return `<div class="empty"><div class="big">${icon}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${cta}</div>`;
+  // Icon names render as SVG; anything else (legacy emoji) passes through raw.
+  const big = ICON_NAMES.includes(icon) ? iconSvg(icon) : icon;
+  return `<div class="empty"><div class="big">${big}</div><div class="ttl">${title}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${cta}</div>`;
 }
 
 /* animated counter (store count etc.) — rAF count-up, respects reduced motion */
@@ -161,3 +164,56 @@ export function setBusy(btn, busy, busyText) {
   if (busy) { btn.dataset.orig = btn.innerHTML; btn.disabled = true; btn.innerHTML = `<span class="spinner" style="width:17px;height:17px;border-width:2.5px;margin:0"></span> ${busyText || ''}`; }
   else { btn.disabled = false; if (btn.dataset.orig) btn.innerHTML = btn.dataset.orig; }
 }
+
+/* ── Animation-layer hooks (round 10 E; visuals in css/animations.css).
+   Purely decorative support: no state depends on any animation event,
+   so Android animation-scale ×0 / reduced-motion can never break flow. ── */
+const CHECK_SVG = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="tc-circle" cx="12" cy="12" r="10" stroke="#22A85C" stroke-width="2.4" stroke-linecap="round"/><path class="tc-tick" d="M8 12.5l2.6 2.6L16 9.5" stroke="#22A85C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function initAnimHooks() {
+  if (document.documentElement.dataset.animHooks) return;
+  document.documentElement.dataset.animHooks = '1';
+  document.documentElement.classList.add('js-anim');
+  /* Pause looping animations while the tab is hidden. */
+  const syncPaused = () => document.body.classList.toggle('anim-paused', document.hidden);
+  document.addEventListener('visibilitychange', syncPaused);
+  syncPaused();
+  /* Image fade-in: mark images loaded (capture-phase delegation also
+     catches dynamically inserted imgs; a CSS 600ms fallback covers
+     any missed event, and this sweep covers already-cached ones). */
+  const markLoaded = e => { if (e.target instanceof HTMLImageElement) e.target.classList.add('img-loaded'); };
+  document.addEventListener('load', markLoaded, true);
+  document.addEventListener('error', markLoaded, true);
+  const sweep = () => document.querySelectorAll('img').forEach(im => {
+    if (im.complete && im.naturalWidth > 0) im.classList.add('img-loaded');
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sweep);
+  else sweep();
+  /* Success checkmark: i18n strings are emoji-free since round 10,
+     so success is detected from the message wording (success verbs,
+     never when an error word is present); swap in a stroke-drawn
+     check (Stripe/Apple Pay pattern). Plain-text toasts only —
+     action toasts keep their DOM. */
+  const toastEl = $('toast');
+  if (toastEl && window.MutationObserver) {
+    const SUCCESS_RE = /(^|\s)(تم|حُذف|حذف|أُضيف|حُفظ|نُشر|أُرسل|نجح|اكتمل|بنجاح)|success|saved|deleted|created|added|published|sent|done/i;
+    const ERROR_RE = /خطأ|تعذّر|فشل|غير متاح|error|fail|unable|invalid/i;
+    let decorating = false;
+    new MutationObserver(() => {
+      if (decorating) return;
+      if (toastEl.children.length) {
+        if (!toastEl.querySelector('.toast-check')) toastEl.classList.remove('toast-success');
+        return;
+      }
+      const msg = toastEl.textContent || '';
+      const isSuccess = SUCCESS_RE.test(msg) && !ERROR_RE.test(msg);
+      toastEl.classList.toggle('toast-success', isSuccess);
+      if (!isSuccess) return;
+      decorating = true;
+      const check = document.createElement('span');
+      check.className = 'toast-check'; check.innerHTML = CHECK_SVG;
+      toastEl.prepend(check);
+      decorating = false;
+    }).observe(toastEl, { childList: true, characterData: true, subtree: true });
+  }
+}
+initAnimHooks();

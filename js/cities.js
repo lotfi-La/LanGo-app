@@ -8,6 +8,7 @@
 import { CITIES, CITIES_DATA_URL } from './config.js';
 import { $, esc, calcDist } from './utils.js';
 import { t, curLang } from './i18n.js';
+import { icon } from './icons.js';
 
 let DATA = null;          // {dz:[{w,war,c:[[name,ar,lat,lng,pop]]}], world:[[name,ar,cc,lat,lng,pop]], countries:[[cc,name]]}
 let loadPromise = null;
@@ -151,7 +152,7 @@ export function mountCityPicker(container, { onPick, gps = null, initialCountry 
       const near = await nearestCity(gps.lat, gps.lng).catch(() => null);
       if (near) {
         const { main, sub } = cityLabel(near);
-        html += `<button type="button" class="city-opt near" data-near="1">📍 <b>${esc(main)}</b> <span>${esc(t.cityNearYou)} · ${esc(sub || '')}</span></button>`;
+        html += `<button type="button" class="city-opt near" data-near="1">${icon('map-pin')} <b>${esc(main)}</b> <span>${esc(t.cityNearYou)} · ${esc(sub || '')}</span></button>`;
         results.dataset.near = JSON.stringify(near);
       }
     }
@@ -161,7 +162,7 @@ export function mountCityPicker(container, { onPick, gps = null, initialCountry 
       return `<button type="button" class="city-opt" data-i="${i}"><b>${esc(main)}</b>${sub ? ` <span>${esc(sub)}</span>` : ''}</button>`;
     }).join('');
     if (q) {
-      html += `<button type="button" class="city-opt other" data-other="1">✏️ ${esc(t.cityOther)}: <b>${esc(q)}</b></button>`;
+      html += `<button type="button" class="city-opt other" data-other="1">${icon('pencil')} ${esc(t.cityOther)}: <b>${esc(q)}</b></button>`;
     }
     results.innerHTML = html || `<div class="city-empty">${esc(t.cityNoResults)}</div>`;
     results._hits = hits;

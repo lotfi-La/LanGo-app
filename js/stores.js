@@ -2,13 +2,53 @@
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId } from './utils.js';
 import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang } from './i18n.js';
-import { CAT_EMOJI, CATEGORY_IDS, SUBCATS } from './config.js';
+import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
+import { icon } from './icons.js';
 import { Data, saveProdToCache, loadFromCache } from './data.js';
 import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
-import { distTo, locIsReal, flyToStore, getMap, startNavigation } from './map.js';
+import { distTo, locIsReal, flyToStore, getMap, fitStores, fitStoreIds, startNavigation, refreshMapAndRefit } from './map.js';
 import { addToBasket, isInBasket, basketQty, setBasketQty, toggleWatch, isWatching, checkWatchlist } from './compare.js';
 
-const norm = s => (s || '').toLowerCase().trim();
+const catIcon = c => icon(CAT_ICON[c] || 'tag');
+
+/* Arabic-aware normalization: lowercase, strip Latin accents + Arabic
+   diacritics/tatweel, unify ة/ه، ى/ي، hamza forms — so «Bifa»/«بيفا»-style
+   queries and spelling variants match product names reliably. */
+const norm = s => String(s ?? '')
+  .toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+  .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+  .replace(/\s+/g, ' ').trim();
+/* Substring match, or every query token present (word-order independent). */
+function matchesQuery(hay, nq) {
+  if (!nq) return true;
+  const h = norm(hay);
+  if (!h) return false;
+  if (h.includes(nq)) return true;
+  return nq.split(' ').every(tok => h.includes(tok));
+}
+/* Product names in a store matching the query. Sources, in order: the loaded
+   product records (name + brand + barcode — authoritative once loaded) and
+   the store's denormalized product_names (available before products load,
+   but can be stale — round-10 defect: «Bifa» existed in Mud yet matched
+   nothing because product_names was not in sync). */
+export function matchedProductsFor(id, q = S.filters.q) {
+  const nq = norm(q); if (!nq) return [];
+  const s = S.stores[id]; if (!s) return [];
+  const out = [], seen = new Set();
+  const push = name => { const k = norm(name); if (name && !seen.has(k)) { seen.add(k); out.push(name); } };
+  for (const p of Object.values(S.productsCache[id] || {}))
+    if (matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, nq)) push(p.name);
+  for (const pn of s.product_names || []) if (matchesQuery(pn, nq)) push(pn);
+  return out;
+}
+const storeNameMatches = (id, nq) => {
+  const s = S.stores[id]; if (!s) return false;
+  return matchesQuery(s.name, nq) || matchesQuery(s.location?.address_name, nq);
+};
+const matchAtLabel = (product, storeName) =>
+  t.searchMatchAt?.(product, storeName) ?? (curLang === 'ar' ? `${product} — في محل ${storeName}` : `${product} — at ${storeName}`);
 
 /* ── Filtering (single state) ── */
 export function storeVisible(id) {
@@ -16,9 +56,9 @@ export function storeVisible(id) {
   if (s.suspended) return false; // admin suspension hides the store everywhere (spec)
   const f = S.filters, q = norm(f.q);
   if (q) {
-    const nameMatch = norm(s.name).includes(q) || norm(s.location?.address_name).includes(q);
-    const prodMatch = (s.product_names || []).some(pn => norm(pn).includes(q));
-    if (!nameMatch && !prodMatch) return false;
+    // Global search covers store names AND product names across ALL stores
+    // (loaded product records + product_names — see matchedProductsFor).
+    if (!storeNameMatches(id, q) && !matchedProductsFor(id, q).length) return false;
   }
   if (f.cat !== 'all' && s.category !== f.cat) return false;
   if (f.subcat) {
@@ -46,15 +86,36 @@ export function storeVisible(id) {
   }
   return true;
 }
+/* Open-now smart default: until the user picks a sort explicitly, open
+   stores come first (then the usual VIP/distance order). Missing hours
+   count as open so a store without schedule data is never buried. */
+let sortExplicit = false;
+export const isOpenForGrouping = s => {
+  if (!s) return false;
+  if (s.status_mode === 'auto' && (!s.opening_time || !s.closing_time)) return true;
+  if (!s.status_mode && s.is_open == null) return true;
+  return storeIsOpen(s);
+};
+const openFirstActive = () => !sortExplicit && S.filters.sort === 'nearest';
 export function visibleStoreIds() {
   let ids = Object.keys(S.stores).filter(storeVisible);
   const f = S.filters;
   const byDist = (a, b) => (distTo(S.stores[a]) ?? 1e9) - (distTo(S.stores[b]) ?? 1e9);
   // VIP visibility advantage (spec): VIP/Founder stores surface first within equal sort keys
   const vipBoost = (a, b) => ((S.stores[b].isVip || S.stores[b].founder) ? 1 : 0) - ((S.stores[a].isVip || S.stores[a].founder) ? 1 : 0);
-  if (f.sort === 'nearest') ids.sort((a, b) => vipBoost(a, b) || byDist(a, b));
-  else if (f.sort === 'rated') ids.sort((a, b) => (S.ratingsCache[b]?.avg || 0) - (S.ratingsCache[a]?.avg || 0) || vipBoost(a, b) || byDist(a, b));
-  else if (f.sort === 'offers') ids.sort((a, b) => offerCount(b) - offerCount(a) || vipBoost(a, b) || byDist(a, b));
+  const openBoost = (a, b) => (isOpenForGrouping(S.stores[b]) ? 1 : 0) - (isOpenForGrouping(S.stores[a]) ? 1 : 0);
+  let cmp;
+  if (f.sort === 'rated') cmp = (a, b) => (S.ratingsCache[b]?.avg || 0) - (S.ratingsCache[a]?.avg || 0) || vipBoost(a, b) || byDist(a, b);
+  else if (f.sort === 'offers') cmp = (a, b) => offerCount(b) - offerCount(a) || vipBoost(a, b) || byDist(a, b);
+  else if (openFirstActive()) cmp = (a, b) => openBoost(a, b) || vipBoost(a, b) || byDist(a, b);
+  else cmp = (a, b) => vipBoost(a, b) || byDist(a, b);
+  const q = norm(f.q);
+  if (q) {
+    // While searching, stores carrying a matching product surface first,
+    // then store-name matches; the chosen sort breaks ties.
+    const score = id => (matchedProductsFor(id, q).length ? 2 : 0) + (storeNameMatches(id, q) ? 1 : 0);
+    ids.sort((a, b) => score(b) - score(a) || cmp(a, b));
+  } else ids.sort(cmp);
   return ids;
 }
 export const vipBadgesHTML = s => `${s?.isVip ? `<span class="vip-badge" title="${esc(t.vipTitle)}">${t.vipBadge}</span>` : ''}${s?.founder ? `<span class="founder-badge">${t.founderBadge}</span>` : ''}`;
@@ -80,18 +141,23 @@ export function activeFilterCount() {
   const f = S.filters;
   return [f.q, f.cat !== 'all', !!f.subcat, f.openOnly, f.offersOnly, f.inStockOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
 }
+let productsLoading = false; // guards the search-triggered loadAllProducts below
 export function applyFilters() {
   renderStoreList(); renderChips(); emit('filters:changed');
   const n = activeFilterCount();
   for (const id of ['filter-badge', 'panel-filter-badge']) { const el = $(id); if (el) el.hidden = !n; }
+  // Product-name search needs the product records: if a query is active
+  // before they have loaded, load them now; loadAllProducts re-applies the
+  // filters (list + pins + map fit) when they arrive.
+  if (norm(S.filters.q) && !S.allProductsLoaded && !productsLoading) loadAllProducts().catch(() => {});
   const ids = visibleStoreIds();
-  if (ids.length && getMap()) {
-    const pts = ids.map(id => S.stores[id].location).filter(l => l?.lat).map(l => [l.lat, l.lng]);
-    if (pts.length) getMap().fitBounds(L.latLngBounds(pts).pad(0.15), { animate: true, maxZoom: 15, paddingTopLeft: [10, 130], paddingBottomRight: [10, 90] });
-  }
+  if (!getMap()) return;
+  if (ids.length) fitStoreIds(ids); // fly/fit to the matching stores' pins
+  else if (Object.keys(S.stores).length) fitStores(true); // no matches: frame all stores, never a stray region view
 }
 export function resetFilters() {
   S.filters = { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
+  sortExplicit = false; // back to the open-first smart default
   syncFilterUI(); applyFilters();
 }
 function renderChips() {
@@ -106,7 +172,7 @@ function renderChips() {
   if (f.cod) chips.push({ k: 'cod', label: t.codBadge });
   if (f.radius > 0) chips.push({ k: 'radius', label: `≤ ${f.radius} كم` });
   if (f.minPrice > 0 || f.maxPrice > 0) chips.push({ k: 'price', label: `${f.minPrice || 0}–${f.maxPrice || '∞'} ${t.currency}` });
-  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${c.k}" aria-label="Remove">✕</button></span>`).join('');
+  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${c.k}" aria-label="إزالة" title="إزالة">${icon('x')}</button></span>`).join('');
   $('active-chips').innerHTML = html;
   $('header-chips').innerHTML = html;
 }
@@ -124,22 +190,51 @@ function statusBadge(s) {
   if (s.status_mode === '24h') return `<span class="badge b-24h">${t.h24}</span>`;
   return storeIsOpen(s) ? `<span class="badge b-open">${t.open}</span>` : `<span class="badge b-closed">${t.closed}</span>`;
 }
+/* Cheapest-match badge (search only): the store whose matched product
+   is cheapest gets «الأرخص». Compares effective prices of matched,
+   priced products (in-stock ones when any exist); hidden-price products
+   never compete. Needs ≥2 comparable stores; a tie badges the first. */
+let cheapestMatchId = null;
+function computeCheapestMatch(ids) {
+  cheapestMatchId = null;
+  const q = norm(S.filters.q);
+  if (!q) return;
+  let best = Infinity, comparable = 0;
+  for (const id of ids) {
+    const prods = Object.values(S.productsCache[id] || {})
+      .filter(p => !p.hide_price && effPrice(p) > 0 && matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, q));
+    if (!prods.length) continue;
+    const inStock = prods.filter(p => p.in_stock);
+    const price = Math.min(...(inStock.length ? inStock : prods).map(effPrice));
+    comparable++;
+    if (price < best) { best = price; cheapestMatchId = id; }
+  }
+  if (comparable < 2) cheapestMatchId = null;
+}
 export function storeCardHTML(id) {
   const s = S.stores[id];
   const d = distTo(s);
   const r = S.ratingsCache[id];
   const offers = offerCount(id);
   const cover = safeImg(s.cover_image_url);
-  return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''}" data-store="${id}" role="listitem">
-    <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : '🏪'}</span>
+  // While searching, name the matched product («Bifa — في محل Mud») so a
+  // product hit is never mistaken for a store-name hit.
+  const matches = norm(S.filters.q) ? matchedProductsFor(id) : [];
+  const cheapestBadge = id === cheapestMatchId
+    ? ` <span class="badge b-open">${icon('trophy')} ${esc(t.cheapestBadge ?? (curLang === 'ar' ? 'الأرخص' : 'Cheapest'))}</span>` : '';
+  const matchLine = matches.length
+    ? `<span class="store-meta search-match" style="color:var(--primary-d);font-weight:800">${icon('search')} ${bdi(matchAtLabel(matches[0], s.name))}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}${cheapestBadge}</span>` : '';
+  return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''} ${isOpenForGrouping(s) ? '' : 'is-closed'}" data-store="${id}" role="listitem">
+    <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : icon('store')}</span>
     <span class="store-info">
       <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${vipBadgesHTML(s)}${statusBadge(s)}</span>
-      <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ' · 📍 ' + esc(s.location.address_name) : ''}</span>
+      <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span>
+      ${matchLine}
       <span class="store-badges">
-        ${r?.count ? `<span class="badge b-rate">⭐ ${num(`${r.avg.toFixed(1)} (${r.count})`)}</span>` : ''}
-        ${offers ? `<span class="badge b-offers">🏷️ ${bdi(`${offers} ${t.offersLbl}`)}</span>` : ''}
-        ${s.has_delivery ? `<span class="badge b-del">${t.deliversBadge}</span>` : ''}
-        ${s.cod ? `<span class="badge b-cod">${t.codBadge}</span>` : ''}
+        ${r?.count ? `<span class="badge b-rate">${icon('star-filled')} ${num(`${r.avg.toFixed(1)} (${r.count})`)}</span>` : ''}
+        ${offers ? `<span class="badge b-offers">${icon('tag')} ${bdi(`${offers} ${t.offersLbl}`)}</span>` : ''}
+        ${s.has_delivery ? `<span class="badge b-del">${icon('truck')} ${t.deliversBadge}</span>` : ''}
+        ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
       </span>
     </span>
     <span class="store-side">
@@ -154,17 +249,39 @@ export function renderStoreList() {
   $('panel-count').textContent = storesAvailText(ids.length, curLang);
   if (!Object.keys(S.stores).length) { list.innerHTML = skeletonCards(4); return; }
   if (!ids.length) {
-    list.innerHTML = emptyState('🔍', t.noResults, t.noResultsSub,
+    // Search no-match: say so plainly and point at clearing the search
+    // (the «q» chip above and this button both restore the full list).
+    const sub = norm(S.filters.q)
+      ? (t.searchNoMatchSub ?? (curLang === 'ar' ? 'لا توجد محلات أو منتجات مطابقة — امسح البحث لعرض كل المحلات' : 'No matching stores or products — clear the search to see all stores'))
+      : t.noResultsSub;
+    list.innerHTML = emptyState('search', t.noResults, sub,
       `<br><button class="btn-soft" id="btn-clear-filters">${t.clearFilters}</button>`);
     $('btn-clear-filters')?.addEventListener('click', resetFilters);
     return;
+  }
+  computeCheapestMatch(ids);
+  // Open-now grouping (smart default only, not while searching — search
+  // keeps its relevance order): «مفتوح الآن» group first, closed after.
+  if (openFirstActive() && !norm(S.filters.q)) {
+    const open = ids.filter(id => isOpenForGrouping(S.stores[id]));
+    const closed = ids.filter(id => !isOpenForGrouping(S.stores[id]));
+    if (open.length && closed.length) {
+      const openLbl = t.openNowGroup ?? (curLang === 'ar' ? 'مفتوح الآن' : 'Open now');
+      const closedLbl = t.closedNowGroup ?? (curLang === 'ar' ? 'مغلق الآن' : 'Closed now');
+      list.innerHTML =
+        `<div class="sec-title">${icon('check-circle')} ${esc(openLbl)} <span class="num" dir="ltr">(${open.length})</span></div>` +
+        open.map(storeCardHTML).join('') +
+        `<div class="sec-title">${icon('x-circle')} ${esc(closedLbl)} <span class="num" dir="ltr">(${closed.length})</span></div>` +
+        closed.map(storeCardHTML).join('');
+      return;
+    }
   }
   list.innerHTML = ids.map(storeCardHTML).join('');
 }
 export function renderCatRow() {
   const grid = $('f-cat-grid'); if (!grid) return;
   grid.innerHTML = CATEGORY_IDS.map(id =>
-    `<button class="cat-cell ${id === S.filters.cat ? 'active' : ''}" data-cat="${id}"><span class="ico">${id === 'all' ? '🏪' : CAT_EMOJI[id]}</span><span class="lbl">${esc(catLabel(id))}</span></button>`).join('');
+    `<button class="cat-cell ${id === S.filters.cat ? 'active' : ''}" data-cat="${id}"><span class="ico">${id === 'all' ? icon('store') : catIcon(id)}</span><span class="lbl">${esc(catLabel(id))}</span></button>`).join('');
   const subs = SUBCATS[S.filters.cat] || [];
   const row = $('f-subcat-row');
   if (row) {
@@ -192,7 +309,7 @@ export function renderOffers() {
   $('offers-scroll').innerHTML = deals.slice(0, 12).map(d => {
     const img = safeImg(d.p.image_url);
     return `<button class="offer-card" data-offer-store="${d.sid}" data-offer-prod="${d.pid}">
-      <span class="offer-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : (CAT_EMOJI[d.p.category] || '🏷️')}</span>
+      <span class="offer-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : catIcon(d.p.category)}</span>
       <span style="flex:1;min-width:0">
         <span class="offer-name">${esc(d.p.name)}</span>
         <span class="offer-store">${esc(d.storeName)}</span><br>
@@ -225,13 +342,19 @@ export async function ensureProducts(storeId, { force = false } = {}) {
   }
 }
 export async function loadAllProducts() {
+  if (productsLoading) return;
+  productsLoading = true;
   try {
     const all = await Data.getAllProducts();
     S.productsCache = { ...S.productsCache, ...all };
     S.allProductsLoaded = true;
     for (const [sid, prods] of Object.entries(all)) saveProdToCache(sid, prods);
-    renderOffers(); renderStoreList(); emit('filters:changed'); checkWatchlist(); checkOfferAlerts();
+    renderOffers();
+    applyFilters(); // re-run list + pins + map fit: product matches may have just become visible
+    if (S.drawerStoreId && $('store-drawer')?.classList.contains('open')) renderDrawerProducts();
+    checkWatchlist(); checkOfferAlerts();
   } catch (e) { console.warn('[products]', e); }
+  finally { productsLoading = false; }
 }
 export async function loadRatingsSummaries() {
   await Promise.all(Object.keys(S.stores).map(async id => {
@@ -261,9 +384,14 @@ export async function openDrawer(storeId) {
   try {
     S.drawerProducts = await ensureProducts(storeId, { force: true });
     if (S.drawerStoreId !== storeId) return;
+    // Arrived from a global product search: pre-fill the drawer search so
+    // the matched product is what the user sees first.
+    const gq = S.filters.q.trim();
+    if (gq && Object.values(S.drawerProducts).some(p => matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, norm(gq))))
+      $('d-search').value = gq;
     renderDrawerProducts();
   } catch {
-    $('d-products').innerHTML = emptyState('❌', t.loadErr, '',
+    $('d-products').innerHTML = emptyState('x-circle', t.loadErr, '',
       `<br><button class="btn-soft" id="btn-drawer-retry">${t.retryLoad}</button>`);
     $('btn-drawer-retry')?.addEventListener('click', () => openDrawer(storeId));
   }
@@ -273,38 +401,36 @@ function renderDrawerHeader(s) {
   const cover = safeImg(s.cover_image_url);
   const fav = S.favorites.includes(S.drawerStoreId);
   const hours = s.status_mode === 'auto' && s.opening_time && s.closing_time
-    ? `<div class="drawer-meta">⏰ ${t.hoursLbl}: ${num(`${s.opening_time} – ${s.closing_time}`)}</div>` : '';
+    ? `<div class="drawer-meta">${icon('clock')} ${t.hoursLbl}: ${num(`${s.opening_time} – ${s.closing_time}`)}</div>` : '';
   $('drawer-header').innerHTML = `
     ${cover ? `<div class="cover-banner"><img src="${esc(cover)}" alt="" onerror="this.parentElement.remove()"><div class="cover-name">${esc(s.name)}</div></div>` : ''}
     <div class="drawer-head">
-      <span class="drawer-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : '🏪'}</span>
+      <span class="drawer-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : icon('store')}</span>
       <div style="flex:1;min-width:0">
         <div class="drawer-name">${esc(s.name)} ${vipBadgesHTML(s)} ${statusBadge(s)}</div>
-        <div class="drawer-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ` · 📍 ${esc(s.location.address_name)}` : ''}</div>
-        ${d != null ? `<div class="drawer-meta">📏 ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
-        ${s.phone ? `<div class="drawer-meta">📞 <a href="tel:${esc(s.phone)}" dir="ltr" class="num">${esc(s.phone)}</a></div>` : ''}
+        <div class="drawer-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</div>
+        ${d != null ? `<div class="drawer-meta">${icon('compass')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
+        ${s.phone ? `<div class="drawer-meta">${icon('phone')} <a href="tel:${esc(s.phone)}" dir="ltr" class="num">${esc(s.phone)}</a></div>` : ''}
         ${hours}
         <span class="store-badges">
-          ${s.has_delivery ? `<span class="badge b-del">${t.deliversBadge}</span>` : ''}
-          ${s.cod ? `<span class="badge b-cod">${t.codBadge}</span>` : ''}
+          ${s.has_delivery ? `<span class="badge b-del">${icon('truck')} ${t.deliversBadge}</span>` : ''}
+          ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
         </span>
       </div>
-      <button class="btn-fav" id="d-fav-btn" aria-label="Favorite">${fav ? '🧡' : '🤍'}</button>
-      <button class="sheet-x" data-close aria-label="Close">✕</button>
+      <button class="btn-fav" id="d-fav-btn" aria-label="المفضلة" title="المفضلة">${icon(fav ? 'heart-filled' : 'heart')}</button>
+      <button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق">${icon('x')}</button>
     </div>
     <div class="contact-row">
-      ${s.whatsapp ? `<button class="btn-wa" id="d-wa">${t.whatsapp}</button>` : ''}
-      ${s.phone ? `<button class="btn-call" id="d-call">${t.callBtn}</button>` : ''}
-      ${s.location?.lat ? `<button class="btn-nav" id="d-nav">${t.navigate}</button>` : ''}
-      <button class="btn-share" id="d-share" aria-label="Share">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6"/></svg>
-      </button>
+      ${s.whatsapp ? `<button class="btn-wa" id="d-wa">${icon('message-circle')} ${t.whatsapp}</button>` : ''}
+      ${s.phone ? `<button class="btn-call" id="d-call">${icon('phone')} ${t.callBtn}</button>` : ''}
+      ${s.location?.lat ? `<button class="btn-nav" id="d-nav">${icon('compass')} ${t.navigate}</button>` : ''}
+      <button class="btn-share" id="d-share" aria-label="مشاركة" title="مشاركة">${icon('share')}</button>
     </div>
     <div class="rating-line" id="d-rating-line">
       <span class="stars-row" id="d-stars"></span>
       <span class="rating-avg num" id="d-rating-avg" dir="ltr"></span>
       <span class="rating-count num" id="d-rating-count" dir="ltr"></span>
-      <button class="btn-rate" id="d-rate">${t.rateStore}</button>
+      <button class="btn-rate" id="d-rate">${icon('star')} ${t.rateStore}</button>
     </div>`;
   $('d-fav-btn').addEventListener('click', () => toggleFavorite(S.drawerStoreId));
   $('d-wa')?.addEventListener('click', () => window.open(`https://wa.me/${String(s.whatsapp).replace(/\D/g, '')}`, '_blank'));
@@ -331,35 +457,95 @@ export function toggleFavorite(storeId) {
   saveFavorites();
   const btn = $('d-fav-btn');
   if (btn && S.drawerStoreId === storeId) {
-    btn.textContent = adding ? '🧡' : '🤍';
+    btn.innerHTML = icon(adding ? 'heart-filled' : 'heart');
     btn.classList.remove('popping'); void btn.offsetWidth; btn.classList.add('popping');
   }
   toast(adding ? t.favAdded : t.favRemoved, 2000);
   renderFavorites();
 }
+/* Price-drop chip («▼ انخفض 12%»): compares the current effective price
+   with the previous distinct price-history point. Histories are fetched
+   lazily per drawer (cached for the session) and patched into the cards,
+   so list rendering never waits on the network. */
+const dropCache = new Map(); // `${sid}/${pid}` -> pct (0 = no drop)
+function priceDropPct(p, hist) {
+  if (!p || p.hide_price || !hist?.length) return 0;
+  const eff = effPrice(p);
+  if (!(eff > 0)) return 0;
+  const pts = [...hist].sort((a, b) => a.ts - b.ts).filter(h => h.price > 0);
+  if (!pts.length) return 0;
+  // Previous price: if the last history point is the current price, the
+  // point before it is the comparison; otherwise the last point is.
+  const last = pts[pts.length - 1];
+  const prev = Math.abs(last.price - eff) < 0.5 ? pts[pts.length - 2]?.price : last.price;
+  if (!prev || prev <= eff) return 0;
+  const pct = Math.round((1 - eff / prev) * 100);
+  return pct >= 1 ? pct : 0;
+}
+const dropChipHTML = pct => pct
+  ? `<span class="badge b-open price-drop-chip">▼ ${esc(t.priceDrop?.(pct) ?? (curLang === 'ar' ? `انخفض ${pct}%` : `Down ${pct}%`))}</span>` : '';
+async function annotatePriceDrops(storeId, prodIds) {
+  const todo = prodIds.filter(pid => !dropCache.has(`${storeId}/${pid}`));
+  if (todo.length) {
+    await Promise.all(todo.map(async pid => {
+      try {
+        const hist = await Data.getPriceHistory(storeId, pid);
+        dropCache.set(`${storeId}/${pid}`, priceDropPct(S.drawerProducts?.[pid], hist));
+      } catch { dropCache.set(`${storeId}/${pid}`, 0); }
+    }));
+  }
+  if (S.drawerStoreId !== storeId) return; // drawer moved on meanwhile
+  for (const pid of prodIds) {
+    const pct = dropCache.get(`${storeId}/${pid}`);
+    if (!pct) continue;
+    const card = document.querySelector(`#d-products [data-prod="${pid}"] .prod-trust`);
+    if (card && !card.querySelector('.price-drop-chip')) card.insertAdjacentHTML('beforeend', dropChipHTML(pct));
+  }
+}
 function prodCardHTML(p) {
   const offer = hasOffer(p);
   const img = safeImg(p.image_url);
   const store = S.stores[S.drawerStoreId];
+  const dropPct = dropCache.get(`${S.drawerStoreId}/${p.id}`) || 0;
   return `<button class="prod-card" data-prod="${p.id}">
-    <span class="prod-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : (CAT_EMOJI[p.category] || '🏷️')}
+    <span class="prod-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : catIcon(p.category)}
       ${offer ? `<span class="badge-offer">-${discountPct(p)}%</span>` : ''}${!p.in_stock ? `<span class="badge-out">${t.outStock}</span>` : ''}</span>
     <span style="flex:1;min-width:0">
       <span class="prod-name">${esc(p.name)}</span>
       <span class="prod-cat">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.specs?.year ? ' · ' + esc(p.specs.year) : ''}${p.specs?.brand ? ' · ' + esc(p.specs.brand) : ''}</span><br>
       ${p.hide_price ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
         : `<span class="prod-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}`}
-      <span class="prod-trust"><span class="trust-tag">✓ ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}</span>
+      <span class="prod-trust"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}${dropChipHTML(dropPct)}</span>
     </span>
-    ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}">💬</span>` : ''}
+    ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}" aria-label="واتساب" title="واتساب">${icon('message-circle')}</span>` : ''}
   </button>`;
+}
+/* «ابحث في كل المحلات»: hand the drawer query to the global search, close
+   the drawer, and land on the stores view with the matching stores fitted
+   on the map (app.js switches the tab on 'search:global'). */
+export function searchAllStores(q) {
+  const query = String(q ?? '').trim(); if (!query) return;
+  S.filters.q = query;
+  saveRecentSearch(query);
+  closeSheet('store-drawer');
+  syncFilterUI();
+  emit('search:global', query);
+  applyFilters();
+  // The tab switch slides the side panel over the map (350ms): re-measure
+  // and replay the match framing with the panel accounted for, once the
+  // slide has settled (timers inside refreshMapAndRefit, animation×0 safe).
+  refreshMapAndRefit(false);
 }
 export function renderDrawerProducts() {
   const prods = Object.entries(S.drawerProducts).map(([id, p]) => ({ id, ...p }));
-  const q = norm($('d-search').value);
+  const rawQ = $('d-search').value.trim();
+  const q = norm(rawQ);
+  // The «found elsewhere» hint needs every store's products; load them in
+  // the background (loadAllProducts re-renders this drawer when they land).
+  if (q && !S.allProductsLoaded && !productsLoading) loadAllProducts().catch(() => {});
   const filtered = prods.filter(p => {
     if (S.drawerCat !== 'all' && p.category !== S.drawerCat) return false;
-    if (q && !norm(p.name).includes(q)) return false;
+    if (q && !matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, q)) return false;
     if (S.drawerOffersOnly && !hasOffer(p)) return false;
     return true;
   });
@@ -368,13 +554,28 @@ export function renderDrawerProducts() {
   $('d-offers-n').textContent = prods.filter(hasOffer).length;
   const cats = ['all', ...new Set(prods.map(p => p.category).filter(Boolean))];
   $('d-cats').innerHTML = cats.map(c =>
-    `<button class="cat-chip ${c === S.drawerCat ? 'active' : ''}" data-dcat="${c}">${c === 'all' ? '🏪' : (CAT_EMOJI[c] || '🏷️')} ${esc(catLabel(c))}</button>`).join('');
+    `<button class="cat-chip ${c === S.drawerCat ? 'active' : ''}" data-dcat="${c}">${c === 'all' ? icon('store') : catIcon(c)} ${esc(catLabel(c))}</button>`).join('');
   const avail = filtered.filter(p => p.in_stock), out = filtered.filter(p => !p.in_stock);
   let html = '';
   if (avail.length) html += `<div class="sec-title">${t.availSec(avail.length)}</div><div class="prods-list">${avail.map(prodCardHTML).join('')}</div>`;
   if (out.length) html += `<div class="sec-out"><div class="sec-title">${t.outSec(out.length)}</div><div class="prods-list">${out.map(prodCardHTML).join('')}</div></div>`;
-  if (!filtered.length) html = emptyState('🔍', t.noResults, t.noResultsSub);
+  if (!filtered.length) {
+    if (q) {
+      // In-store dead end (round-10 defect: «Bifa» inside «New»): offer the
+      // global search with the same query, noting when other stores carry it.
+      const elsewhere = Object.keys(S.stores).filter(id =>
+        id !== S.drawerStoreId && !S.stores[id].suspended && matchedProductsFor(id, rawQ).length).length;
+      const sub = elsewhere
+        ? (t.searchFoundElsewhere?.(elsewhere) ?? (curLang === 'ar' ? `متاح في ${elsewhere} محل آخر` : `Available at ${elsewhere} other store${elsewhere === 1 ? '' : 's'}`))
+        : (t.searchElsewhereHint ?? (curLang === 'ar' ? 'قد يكون متاحًا في محل آخر' : 'It may be available at another store'));
+      const btn = t.searchAllStores ?? (curLang === 'ar' ? 'ابحث في كل المحلات' : 'Search all stores');
+      html = emptyState('search', t.noResults, sub,
+        `<br><button class="btn-primary small" id="btn-search-all-stores">${icon('search')} ${esc(btn)}</button>`);
+    } else html = emptyState('search', t.noResults, t.noResultsSub);
+  }
   $('d-products').innerHTML = html;
+  $('btn-search-all-stores')?.addEventListener('click', () => searchAllStores(rawQ));
+  if (filtered.length) annotatePriceDrops(S.drawerStoreId, filtered.map(p => p.id)).catch(() => {});
 }
 
 /* ── Product detail ── */
@@ -382,11 +583,11 @@ export function renderDrawerProducts() {
 // product is in the basket (quantity 0 removes it, with undo toast).
 function basketControlHTML(name) {
   const q = basketQty(name);
-  if (!q) return `<button class="btn-soft2" id="pd-basket">🧺 ${t.addToBasket}</button>`;
+  if (!q) return `<button class="btn-soft2" id="pd-basket">${icon('basket')} ${t.addToBasket}</button>`;
   return `<span class="pd-stepper" role="group" aria-label="${esc(t.qtyLbl)}">
-    <button class="qty-btn" data-pd-qty="-1" aria-label="−">−</button>
-    <span class="pd-stepper-n">🧺 ${q}</span>
-    <button class="qty-btn" data-pd-qty="1" aria-label="+">+</button>
+    <button class="qty-btn" data-pd-qty="-1" aria-label="إنقاص" title="إنقاص">${icon('minus')}</button>
+    <span class="pd-stepper-n">${icon('basket')} ${q}</span>
+    <button class="qty-btn" data-pd-qty="1" aria-label="زيادة" title="زيادة">${icon('plus')}</button>
   </span>`;
 }
 export async function openProdDetail(storeId, prodId) {
@@ -402,41 +603,42 @@ export async function openProdDetail(storeId, prodId) {
   const inB = isInBasket(p.name);
   const watching = isWatching(storeId, prodId);
   $('prod-sheet-body').innerHTML = `
-    <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
-    <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.outerHTML='<div class=\\'pd-img-ph\\'>${CAT_EMOJI[p.category] || '🏷️'}</div>'">`
-          : `<div class="pd-img-ph">${CAT_EMOJI[p.category] || '🏷️'}</div>`}</div>
+    <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="إغلاق" title="إغلاق">${icon('x')}</button></div>
+    <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.style.display='none';this.nextElementSibling.hidden=false"><div class="pd-img-ph" hidden>${catIcon(p.category)}</div>`
+          : `<div class="pd-img-ph">${catIcon(p.category)}</div>`}</div>
     <div class="pd-name">${esc(p.name)}</div>
     <div class="drawer-meta">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.barcode ? ` · ${num(p.barcode)}` : ''}</div>
     ${p.specs && Object.keys(p.specs).length ? `<div class="spec-row">${Object.entries(p.specs).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<span class="spec-chip"><b>${esc(specLabel(k))}:</b> ${bdi(v)}</span>`).join('')}</div>` : ''}
     <div style="display:flex;align-items:center;gap:11px;margin-top:9px;flex-wrap:wrap">
       ${p.hide_price ? `<span style="font-size:16px;color:var(--muted);font-weight:800">${t.callPrice}</span>`
         : `<span class="pd-price">${fmt(effPrice(p))}</span>${offer ? `<span class="prod-old" style="font-size:13px">${fmt(p.price)}</span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
+      <span id="pd-drop-chip">${dropChipHTML(dropCache.get(`${storeId}/${prodId}`) || 0)}</span>
       <span class="badge ${p.in_stock ? 'b-open' : 'b-closed'}">${p.in_stock ? t.inStock : t.outStock}</span>
     </div>
-    <div class="prod-trust" style="margin-top:7px"><span class="trust-tag">✓ ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}</div>
+    <div class="prod-trust" style="margin-top:7px"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${p.updated_at ? `<span>${t.lastUpdated(timeSince(p.updated_at, curLang))}</span>` : ''}</div>
     ${p.description ? `<div class="pd-desc">${esc(p.description)}</div>` : ''}
     <div id="pd-history"></div>
     <button class="pd-store" id="pd-store-btn">
-      <span style="font-size:21px">🏪</span>
+      <span>${icon('store')}</span>
       <span style="flex:1;min-width:0">
         <span style="display:block;font-size:11px;color:var(--muted)">${t.storeLbl}</span>
         <span style="display:block;font-size:14px;font-weight:800">${esc(store?.name || '')}</span>
-        <span style="display:block;font-size:11px;color:var(--muted)">${store?.location?.address_name ? '📍 ' + esc(store.location.address_name) : ''}${d != null ? ` · ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}` : ''}${r?.count ? ` · ⭐ ${num(`${r.avg.toFixed(1)} (${r.count})`)}` : ''}</span>
+        <span style="display:block;font-size:11px;color:var(--muted)">${store?.location?.address_name ? `${icon('map-pin')} ${esc(store.location.address_name)}` : ''}${d != null ? ` · ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}` : ''}${r?.count ? ` · ${icon('star-filled')} ${num(`${r.avg.toFixed(1)} (${r.count})`)}` : ''}</span>
       </span>
       ${store ? statusBadge(store) : ''}
     </button>
     <div class="contact-row">
-      ${store?.whatsapp ? `<button class="btn-wa" id="pd-wa">${t.whatsapp}</button>` : ''}
-      ${store?.phone ? `<button class="btn-call" id="pd-call">${t.callBtn}</button>` : ''}
-      ${store?.location?.lat ? `<button class="btn-nav" id="pd-nav">${t.navigate}</button>` : ''}
+      ${store?.whatsapp ? `<button class="btn-wa" id="pd-wa">${icon('message-circle')} ${t.whatsapp}</button>` : ''}
+      ${store?.phone ? `<button class="btn-call" id="pd-call">${icon('phone')} ${t.callBtn}</button>` : ''}
+      ${store?.location?.lat ? `<button class="btn-nav" id="pd-nav">${icon('compass')} ${t.navigate}</button>` : ''}
     </div>
     <div class="pd-actions">
       <span id="pd-basket-wrap">${basketControlHTML(p.name)}</span>
-      <button class="btn-soft2 ${watching ? 'on' : ''}" id="pd-watch">🔔 ${watching ? t.watching : t.watchPrice}</button>
-      <button class="btn-soft2" id="pd-share">↗ ${t.share}</button>
+      <button class="btn-soft2 ${watching ? 'on' : ''}" id="pd-watch">${icon('bell')} ${watching ? t.watching : t.watchPrice}</button>
+      <button class="btn-soft2" id="pd-share">${icon('share')} ${t.share}</button>
     </div>
     <div id="pd-also"></div>
-    <button class="report-link" id="pd-report">${t.reportPrice}</button>`;
+    <button class="report-link" id="pd-report">${icon('flag')} ${t.reportPrice}</button>`;
   openSheet('prod-sheet');
   $('pd-store-btn').addEventListener('click', () => { closeSheet('prod-sheet'); openDrawer(storeId); });
   $('pd-wa')?.addEventListener('click', () => window.open(`https://wa.me/${String(store.whatsapp).replace(/\D/g, '')}`, '_blank'));
@@ -457,6 +659,9 @@ export async function openProdDetail(storeId, prodId) {
   });
   // price history + also-available (async, non-blocking)
   Data.getPriceHistory(storeId, prodId).then(hist => {
+    const pct = priceDropPct(p, hist);
+    dropCache.set(`${storeId}/${prodId}`, pct);
+    const chip = $('pd-drop-chip'); if (chip) chip.innerHTML = dropChipHTML(pct);
     const el = $('pd-history'); if (!el || hist.length < 2) return;
     const prices = hist.map(h => h.price);
     el.innerHTML = `<div class="spark-wrap"><div class="spark-head"><span>${t.priceHistory}</span><span>${t.lowestPrice(fmt(Math.min(...prices)))}</span></div>${sparklineSVG(hist)}</div>`;
@@ -503,7 +708,7 @@ async function renderAlsoAt(storeId, p) {
   others.sort((a, b) => effPrice(a.op) - effPrice(b.op));
   el.innerHTML = `<div class="f-section">${t.alsoAt}</div>` + others.slice(0, 5).map(o => `
     <button class="also-card" data-also-store="${o.sid}" data-also-prod="${o.pid}">
-      <span style="font-size:18px">🏪</span>
+      <span>${icon('store')}</span>
       <span style="flex:1;min-width:0">
         <span style="display:block;font-size:12.5px;font-weight:800">${esc(o.store?.name || '')}</span>
         <span style="display:block;font-size:10.5px;color:var(--muted)">${distTo(o.store) != null ? bdi(fmtDist(distTo(o.store), curLang)) : ''} · ${storeIsOpen(o.store) ? t.open : t.closed}</span>
@@ -518,7 +723,7 @@ async function renderAlsoAt(storeId, p) {
 /* ── Favorites sheet ── */
 export function renderFavorites() {
   const favs = S.favorites.filter(id => S.stores[id]);
-  $('fav-title').textContent = `🧡 ${t.favorites} (${favs.length})`;
+  $('fav-title').textContent = `${t.favorites} (${favs.length})`;
   const badge = $('fav-badge');
   if (badge) { badge.hidden = !favs.length; badge.textContent = favs.length; }
   $('menu-fav-n').textContent = favs.length || '';
@@ -526,13 +731,13 @@ export function renderFavorites() {
     const s = S.stores[id];
     const cover = safeImg(s.cover_image_url);
     return `<div class="fav-card" data-fav="${id}">
-      <span class="fav-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : '🏪'}</span>
+      <span class="fav-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : icon('store')}</span>
       <span class="fav-info"><span class="fav-name">${esc(s.name)}</span>
-      <span class="fav-addr">${s.location?.address_name ? '📍 ' + esc(s.location.address_name) : ''}</span></span>
+      <span class="fav-addr">${s.location?.address_name ? `${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span></span>
       ${statusBadge(s)}
-      <button class="fav-remove" data-fav-remove="${id}" aria-label="Remove">✕</button>
+      <button class="fav-remove" data-fav-remove="${id}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
     </div>`;
-  }).join('') : emptyState('🤍', t.favEmpty, t.favEmptySub);
+  }).join('') : emptyState('heart', t.favEmpty, t.favEmptySub);
 }
 
 /* ── Filter sheet sync ── */
@@ -547,8 +752,59 @@ export function syncFilterUI() {
   $('f-min-price').value = f.minPrice || ''; $('f-max-price').value = f.maxPrice || '';
   renderCatRow();
 }
+/* Recent searches: last 5 distinct queries as tappable chips under the
+   header search box (localStorage). Shown while the box is focused and
+   empty; tapping a chip re-runs that search. The container is created
+   here (index.html belongs to another workstream) and reuses the
+   existing chips-row/chip styles. */
+const RECENT_KEY = 'lango_recent_searches';
+const loadRecentSearches = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } };
+function saveRecentSearch(q) {
+  const query = String(q ?? '').trim();
+  if (query.length < 2) return;
+  const list = loadRecentSearches().filter(x => norm(x) !== norm(query));
+  list.unshift(query);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 5))); } catch { /* storage full/blocked: non-fatal */ }
+  renderRecentSearches();
+}
+function renderRecentSearches() {
+  const box = $('recent-searches'); if (!box) return;
+  const list = loadRecentSearches();
+  const input = $('header-search-input');
+  const show = list.length && document.activeElement === input && !input.value.trim();
+  box.hidden = !show;
+  if (!show) return;
+  const clearLbl = t.recentClear ?? (curLang === 'ar' ? 'مسح' : 'Clear');
+  box.innerHTML = list.map(q => `<button type="button" class="chip" data-recent="${esc(q)}">${icon('clock')} ${esc(q)}</button>`).join('')
+    + `<button type="button" class="chip" data-recent-clear aria-label="${esc(clearLbl)}" title="${esc(clearLbl)}">${icon('x')} ${esc(clearLbl)}</button>`;
+}
+function initRecentSearches() {
+  const input = $('header-search-input');
+  const searchRow = input?.closest('.header-search');
+  if (!input || !searchRow || $('recent-searches')) return;
+  const box = document.createElement('div');
+  box.id = 'recent-searches'; box.className = 'chips-row'; box.hidden = true;
+  box.setAttribute('aria-label', t.recentSearches ?? (curLang === 'ar' ? 'عمليات بحث سابقة' : 'Recent searches'));
+  searchRow.insertAdjacentElement('afterend', box);
+  // pointerdown fires before the input blur hides the chips
+  box.addEventListener('pointerdown', e => {
+    const clear = e.target.closest('[data-recent-clear]');
+    const chip = e.target.closest('[data-recent]');
+    if (clear) { e.preventDefault(); try { localStorage.removeItem(RECENT_KEY); } catch { /* ignore */ } renderRecentSearches(); return; }
+    if (!chip) return;
+    e.preventDefault();
+    const q = chip.dataset.recent;
+    input.value = q;
+    S.filters.q = q; saveRecentSearch(q); syncFilterUI(); applyFilters();
+    renderRecentSearches();
+  });
+  input.addEventListener('focus', renderRecentSearches);
+  input.addEventListener('input', renderRecentSearches);
+  input.addEventListener('blur', () => setTimeout(renderRecentSearches, 120));
+}
 export function initStoreEvents() {
-  const onSearch = debounce(v => { S.filters.q = v.trim(); syncFilterUI(); applyFilters(); }, 220);
+  initRecentSearches();
+  const onSearch = debounce(v => { S.filters.q = v.trim(); saveRecentSearch(v); syncFilterUI(); applyFilters(); }, 220);
   $('header-search-input').addEventListener('input', e => onSearch(e.target.value));
 
   const openFilters = () => { syncFilterUI(); openSheet('filter-sheet'); };
@@ -567,7 +823,7 @@ export function initStoreEvents() {
   });
   $('f-sort-seg').addEventListener('click', e => {
     const b = e.target.closest('[data-sort]'); if (!b) return;
-    S.filters.sort = b.dataset.sort; syncFilterUI();
+    S.filters.sort = b.dataset.sort; sortExplicit = true; syncFilterUI();
   });
   $('btn-f-apply').addEventListener('click', () => {
     S.filters.minPrice = parseFloat($('f-min-price').value) || 0;
@@ -614,5 +870,5 @@ export function initStoreEvents() {
   on('store:open', openDrawer);
   on('sheet:close', id => { if (id === 'store-drawer') { S.selectedStoreId = null; emit('filters:changed'); renderStoreList(); } });
   on('favorites', renderFavorites);
-  on('lang:changed', () => { renderCatRow(); renderStoreList(); renderOffers(); renderFavorites(); syncFilterUI(); if (S.drawerStoreId && $('store-drawer').classList.contains('open')) { renderDrawerHeader(S.stores[S.drawerStoreId]); renderDrawerProducts(); loadDrawerRating(S.drawerStoreId); } });
+  on('lang:changed', () => { renderCatRow(); renderStoreList(); renderOffers(); renderFavorites(); renderRecentSearches(); syncFilterUI(); if (S.drawerStoreId && $('store-drawer').classList.contains('open')) { renderDrawerHeader(S.stores[S.drawerStoreId]); renderDrawerProducts(); loadDrawerRating(S.drawerStoreId); } });
 }

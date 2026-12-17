@@ -7,6 +7,7 @@ import { t, fmt, curLang } from './i18n.js';
 import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
 import { loadAllProducts, openDrawer } from './stores.js';
+import { icon } from './icons.js';
 
 // Strong Arabic-aware normalization so the same product typed/stored with
 // ة/ه, ى/ي, diacritics or Arabic-Indic digits never duplicates in the basket.
@@ -49,7 +50,7 @@ function renderCompResults() {
   if (S.compSort === 'total') $('comp-total-note').textContent = t.totalNote(S.travelCost);
   if (!results.length) {
     $('comp-summary').textContent = '';
-    $('comp-results').innerHTML = emptyState('🔍', t.noProduct(q), t.tryOther);
+    $('comp-results').innerHTML = emptyState('search', t.noProduct(q), t.tryOther);
     return;
   }
   const sorted = [...results].sort((a, b) => {
@@ -70,10 +71,10 @@ function renderCompResults() {
       <span class="comp-rank">${i + 1}</span>
       <span class="comp-info">
         <span class="comp-prod">${esc(r.prodName)}</span>
-        <span class="comp-store">🏪 ${esc(r.storeName)}</span>
+        <span class="comp-store">${icon('store')} ${esc(r.storeName)}</span>
         <span class="comp-badges">
           <span class="badge ${r.isOpen ? 'b-open' : 'b-closed'}">${r.isOpen ? t.open : t.closed}</span>
-          ${r.dist != null ? `<span class="badge b-dist">📍 ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}</span>` : ''}
+          ${r.dist != null ? `<span class="badge b-dist">${icon('map-pin')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}</span>` : ''}
           ${!r.inStock ? `<span class="badge b-closed">${t.outStock}</span>` : ''}
         </span>
       </span>
@@ -81,7 +82,7 @@ function renderCompResults() {
         ${r.hidePrice ? `<span style="font-size:11px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
           : `<span class="main">${fmt(r.price)}</span>${r.offer ? `<br><span class="old">${fmt(r.originalPrice)}</span>` : ''}${S.compSort === 'total' && r.total != null ? `<br><span class="total">${t.totalCost}: ${fmt(r.total)}</span>` : ''}`}
       </span>
-      <span class="comp-go">›</span>
+      <span class="comp-go">${icon('chevron-right')}</span>
     </button>`;
   }).join('');
 }
@@ -155,25 +156,25 @@ export function renderBasket() {
     <div class="basket-item">
       <span class="nm">${esc(i.name)}</span>
       <span class="qty-ctrl" role="group" aria-label="${esc(t.qtyLbl)}">
-        <button class="qty-btn" data-qty="${ix}:-1" aria-label="−">−</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="+">+</button>
+        <button class="qty-btn" data-qty="${ix}:-1" aria-label="إنقاص" title="إنقاص">${icon('minus')}</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="زيادة" title="زيادة">${icon('plus')}</button>
       </span>
-      <button class="fav-remove" data-basket-rm="${ix}" aria-label="${esc(t.removeLbl)}">✕</button>
+      <button class="fav-remove" data-basket-rm="${ix}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
     </div>`).join('') : `<div class="sheet-sub">${t.basketEmpty}</div>`;
   const rows = computeBasket();
   $('basket-results').innerHTML = !S.basket.length ? '' : rows.length ? rows.map((r, i) => `
     <div class="basket-total-card ${i === 0 && r.missing === 0 ? 'best' : ''}">
       <div class="basket-total-head">
-        <span style="font-size:19px">🏪</span>
-        <span class="nm">${esc(r.store.name)} ${i === 0 && r.missing === 0 ? `<span class="badge b-open">${t.basketBest}</span>` : ''}</span>
+        <span>${icon('store')}</span>
+        <span class="nm">${esc(r.store.name)} ${i === 0 && r.missing === 0 ? `<span class="badge b-open">${icon('trophy')} ${t.basketBest}</span>` : ''}</span>
         <span class="basket-sum">${fmt(r.sum)}</span>
       </div>
       <div class="basket-lines">
         ${r.lines.map(l => l.price != null ? `${bdi(l.name)} ${num(`×${l.qty}`)}${l.qty > 1 ? ` (${bdi(fmt(l.unit))})` : ''} — ${bdi(fmt(l.price))}` : `<span class="basket-missing">${bdi(l.name)} — ${t.basketMissing}</span>`).join('<br>')}
         ${r.missing ? `<br><span class="basket-missing">${t.basketPartial(r.missing)}</span>` : ''}
-        ${r.dist != null ? `<br>📍 ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}` : ''}
+        ${r.dist != null ? `<br>${icon('map-pin')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}` : ''}
       </div>
-      <button class="btn-soft" style="margin-top:9px" data-basket-open="${r.sid}">${t.viewOnMap} <span class="flip-rtl">›</span></button>
-    </div>`).join('') : emptyState('🧺', t.noResults, t.noResultsSub);
+      <button class="btn-soft" style="margin-top:9px" data-basket-open="${r.sid}">${t.viewOnMap} <span class="flip-rtl">${icon('chevron-right')}</span></button>
+    </div>`).join('') : emptyState('basket', t.noResults, t.noResultsSub);
 }
 
 /* ═══════════ WATCHLIST ═══════════ */
@@ -182,7 +183,8 @@ export function toggleWatch(storeId, productId, p) {
   if (isWatching(storeId, productId)) {
     S.watchlist = S.watchlist.filter(w => !(w.storeId === storeId && w.productId === productId));
     saveWatchlist(); renderWatchlist();
-    toast(t.watchTitle2 + ': ' + t.favRemoved.replace('🤍 ', ''), 1800);
+    toast(t.watchTitle2 + ': ' + t.favRemoved, 1800);
+    const wbtn = $('pd-watch'); if (wbtn) { wbtn.classList.remove('on'); wbtn.innerHTML = `${icon('bell')} ${t.watchPrice}`; }
     return;
   }
   const cur = effPrice(p);
@@ -192,8 +194,8 @@ export function toggleWatch(storeId, productId, p) {
   if (isNaN(target) || target <= 0) return;
   S.watchlist.push({ storeId, productId, name: p.name, target, lastPrice: cur });
   saveWatchlist(); renderWatchlist();
-  toast('🔔 ' + t.watching, 1800);
-  const btn = $('pd-watch'); if (btn) { btn.classList.add('on'); btn.innerHTML = `🔔 ${t.watching}`; }
+  toast(t.watching, 1800);
+  const btn = $('pd-watch'); if (btn) { btn.classList.add('on'); btn.innerHTML = `${icon('bell')} ${t.watching}`; }
 }
 export function checkWatchlist() {
   let hits = 0;
@@ -210,12 +212,12 @@ export function checkWatchlist() {
   saveWatchlist();
   const badge = $('account-badge');
   badge.hidden = !hits; badge.textContent = hits;
-  $('menu-watch-n').textContent = hits ? `${hits} 🎉` : (S.watchlist.length || '');
+  $('menu-watch-n').textContent = hits ? `${hits}` : (S.watchlist.length || '');
   renderWatchlist();
 }
 export function renderWatchlist() {
   const el = $('watch-list'); if (!el) return;
-  if (!S.watchlist.length) { el.innerHTML = emptyState('🔔', t.watchEmpty, t.watchEmptySub); return; }
+  if (!S.watchlist.length) { el.innerHTML = emptyState('bell', t.watchEmpty, t.watchEmptySub); return; }
   el.innerHTML = S.watchlist.map((w, ix) => {
     const p = S.productsCache[w.storeId]?.[w.productId];
     const cur = p && !p.hide_price ? effPrice(p) : null;
@@ -224,7 +226,7 @@ export function renderWatchlist() {
       <div class="watch-row">
         <span class="watch-name">${esc(w.name)}</span>
         <span class="watch-price">${cur != null ? fmt(cur) : '—'}</span>
-        <button class="fav-remove" data-watch-rm="${ix}" aria-label="Remove">✕</button>
+        <button class="fav-remove" data-watch-rm="${ix}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
       </div>
       <div class="watch-target">${t.watchTarget(fmt(w.target))} · ${esc(S.stores[w.storeId]?.name || '')} ${hit ? '· ' + t.watchHit : ''}</div>
     </div>`;
@@ -273,7 +275,7 @@ export function initCompareEvents() {
     if (!S.allProductsLoaded) await loadAllProducts().catch(() => {});
     const names = basketSuggestions(q);
     $('basket-suggest').innerHTML = names.map(n =>
-      `<button class="basket-suggest-item" data-suggest="${esc(n)}"><span>➕</span><span style="flex:1">${esc(n)}</span></button>`).join('');
+      `<button class="basket-suggest-item" data-suggest="${esc(n)}"><span>${icon('plus')}</span><span style="flex:1">${esc(n)}</span></button>`).join('');
   }, 250));
   on('basket', renderBasket);
   on('watchlist', renderWatchlist);

@@ -448,8 +448,8 @@ function demoSeed() {
     }
   };
   const groups = {
-    g_coffee: { name: 'عشاق القهوة في تيارت', desc: 'أفضل القهوة وأرخص الأسعار في تيارت', icon: '☕', category: 'food', city: 'تيارت', owner: 'u_c1', created_at: now - 12 * day, members: { u_c1: true, u_x: true, u_y: true } },
-    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: '🛋️', category: 'furniture', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, members: { u_f1: true } }
+    g_coffee: { name: 'عشاق القهوة في تيارت', desc: 'أفضل القهوة وأرخص الأسعار في تيارت', icon: 'coffee', category: 'food', city: 'تيارت', owner: 'u_c1', created_at: now - 12 * day, members: { u_c1: true, u_x: true, u_y: true } },
+    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: 'armchair', category: 'furniture', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, members: { u_f1: true } }
   };
   const requests = {
     q1: { product: 'حليب خالٍ من اللاكتوز', city: 'تيارت', note: 'أبحث عنه منذ أسبوع', alias: 'زبون_1024', ts: now - 2 * day }

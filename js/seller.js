@@ -3,10 +3,11 @@ import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
 import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML } from './utils.js';
 import { pickAndProcessImage } from './image-editor.js';
 import { t, fmt, catLabel, subcatLabel, specLabel, curLang, saveErrText } from './i18n.js';
-import { CAT_EMOJI, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
+import { CAT_ICON, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
+import { icon } from './icons.js';
 import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, loadRecentScans, pushRecentScan } from './barcode.js';
 import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
-import { extractFromImage, buildCorrectionRecord, fileToInlineData } from './ai-extract.js';
+import { extractFromImage, buildCorrectionRecord, fileToInlineData, validateImageUrl } from './ai-extract.js';
 import { mountCityPicker, cityLabel } from './cities.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
@@ -19,13 +20,25 @@ let editingStoreId = null, editingProductId = null;
 let statusMode = 'manual';
 let modalLat = 0, modalLng = 0;
 let pendingImgData = null, pendingCoverData = null; // processed dataURLs (preview = exactly what will be saved)
+/* External image-URL validation state (round 10): a pasted link is only
+   accepted after a real load test (validateImageUrl). basePreview is the
+   fallback preview from an upload or the product's existing image —
+   an invalid URL restores it instead of showing a placeholder. */
+let imgUrlState = { url: '', status: 'empty' }; // empty|checking|ok|invalid
+let imgUrlToken = 0; // stale-validation guard
+let basePreview = null; // {src, hint} | null
 let storeCity = null; // {name, ar, lat, lng, cc, wilaya?} from the city picker
 let switches = {};
 let sellerProducts = {};
 let bulkMode = false;
 const bulkSelected = new Set();
 
-const fbErr = code => t.fbErr[code] || (curLang === 'ar' ? '❌ حدث خطأ غير معروف' : '❌ Unknown error');
+const fbErr = code => t.fbErr[code] || (curLang === 'ar' ? 'حدث خطأ غير معروف' : 'Unknown error');
+/* TEMP i18n fallback (round 10): keys below are not in i18n.js yet —
+   parent to add them (exact strings in the round-10 report):
+   aiStageUploading, imgUrlInvalid, imgUrlChecking. Until then T()
+   returns the built-in Arabic/English fallback. */
+const T = (k, ar, en) => (typeof t?.[k] === 'string' && t[k]) ? t[k] : (curLang === 'ar' ? ar : en);
 const showAuthErr = m => { const e = $('auth-err'); e.hidden = false; e.textContent = m; $('auth-ok').hidden = true; };
 const showAuthOk = m => { const e = $('auth-ok'); e.hidden = false; e.textContent = m; $('auth-err').hidden = true; };
 const isAdmin = () => !!S.isAdmin; // cached from RTDB admins/<uid> at sign-in (Data.isAdmin)
@@ -94,19 +107,19 @@ function statusBadge(s) {
 }
 function renderSellerStores(ids) {
   const el = $('my-stores-list');
-  if (!ids.length) { el.innerHTML = emptyState('🏪', t.noStores, t.noStoresSub); $('inv-section').hidden = true; $('attention-box').hidden = true; return; }
+  if (!ids.length) { el.innerHTML = emptyState('store', t.noStores, t.noStoresSub); $('inv-section').hidden = true; $('attention-box').hidden = true; return; }
   el.innerHTML = ids.map(id => {
     const s = S.stores[id]; if (!s) return '';
     return `<div class="store-sel ${id === S.selectedSellerStoreId ? 'on' : ''}" data-seller-store="${id}" role="button" tabindex="0">
-      <span style="font-size:22px">🏪</span>
+      <span>${icon('store')}</span>
       <span style="flex:1;min-width:0">
         <span style="display:block;font-size:13.5px;font-weight:800">${esc(s.name)}</span>
         <span style="display:block;font-size:11px;color:var(--muted)">${t.manageProds}</span>
       </span>
       ${statusBadge(s)}
       <span class="acts">
-        <button class="btn-icon-sm" data-edit-store="${id}" aria-label="Edit">✏️</button>
-        <button class="btn-icon-sm del" data-del-store="${id}" aria-label="Delete">🗑️</button>
+        <button class="btn-icon-sm" data-edit-store="${id}" aria-label="تعديل المحل" title="تعديل المحل">${icon('pencil')}</button>
+        <button class="btn-icon-sm del" data-del-store="${id}" aria-label="حذف المحل" title="حذف المحل">${icon('trash')}</button>
       </span>
     </div>`;
   }).join('');
@@ -127,7 +140,7 @@ async function selectSellerStore(id) {
     renderAnalytics();
     maybeOpenWizard();
   } catch {
-    $('inv-list').innerHTML = emptyState('❌', t.loadErr, '', `<br><button class="btn-soft" onclick="document.querySelector('[data-seller-store=\\'${id}\\']')?.click()">${t.retryLoad}</button>`);
+    $('inv-list').innerHTML = emptyState('x-circle', t.loadErr, '', `<br><button class="btn-soft" onclick="document.querySelector('[data-seller-store=\\'${id}\\']')?.click()">${t.retryLoad}</button>`);
   }
 }
 function renderAttention() {
@@ -137,11 +150,11 @@ function renderAttention() {
   const out = prods.filter(p => !p.in_stock).length;
   const noImg = prods.filter(p => !p.image_url).length;
   const stale = prods.filter(p => (p.updated_at || 0) < now - 30 * DAY).length;
-  if (out) items.push(`📦 ${t.attOutStock(out)}`);
-  if (noImg) items.push(`📷 ${t.attNoImg(noImg)}`);
-  if (stale) items.push(`🕒 ${t.attStale(stale)}`);
+  if (out) items.push(`${icon('package')} ${t.attOutStock(out)}`);
+  if (noImg) items.push(`${icon('camera')} ${t.attNoImg(noImg)}`);
+  if (stale) items.push(`${icon('clock')} ${t.attStale(stale)}`);
   const r = S.ratingsCache[S.selectedSellerStoreId];
-  if (r && r.avg < 3.5 && r.count >= 2) items.push(`⭐ ${t.attLowRated}`);
+  if (r && r.avg < 3.5 && r.count >= 2) items.push(`${icon('star')} ${t.attLowRated}`);
   $('attention-box').hidden = false;
   $('attention-list').innerHTML = items.length ? items.map(i => `<div>${i}</div>`).join('') : `<div>${t.attNone}</div>`;
 }
@@ -149,27 +162,38 @@ function renderInventory() {
   const prods = Object.entries(sellerProducts).map(([id, p]) => ({ id, ...p }));
   $('inv-sub').textContent = t.prodCount(prods.length);
   $('bulk-bar').hidden = !bulkMode;
-  if (!prods.length) { $('inv-list').innerHTML = emptyState('📦', t.noProds, t.noProdsSub); return; }
+  if (!prods.length) { $('inv-list').innerHTML = emptyState('package', t.noProds, t.noProdsSub); return; }
   Data.getViews(S.selectedSellerStoreId).then(views => {
     $$('#inv-list [data-views]').forEach(el => {
       const n = views[el.dataset.views] || 0;
-      el.textContent = n ? `👁 ${t.views(n)}` : '';
+      el.innerHTML = n ? `${icon('eye')} ${esc(t.views(n))}` : '';
     });
   }).catch(() => {});
+  /* Two-row card (round 10, defects 11/12): the name owns a full-width
+     row so it can never paint under the price input or widen the page;
+     controls live on their own wrapping row below. All classes and
+     data-* hooks (data-quick / data-edit-prod / data-del-prod /
+     data-bulk-check / data-views) are unchanged for the delegated
+     handlers. The amount+currency pair sits in a <bdi> so «2.400 د.ج»
+     stays one bidi-isolated, unbreakable unit. */
   $('inv-list').innerHTML = prods.map(p => {
     const img = safeImg(p.image_url);
     return `<div class="inv-item">
-      ${bulkMode ? `<input type="checkbox" class="inv-check" data-bulk-check="${p.id}" ${bulkSelected.has(p.id) ? 'checked' : ''}>` : ''}
-      <span class="inv-thumb">${img ? `<img src="${esc(img)}" alt="" onerror="this.remove()">` : (CAT_EMOJI[p.category] || '🏷️')}</span>
-      <span style="flex:1;min-width:0">
-        <span class="inv-name">${esc(p.name)}</span><br>
-        <span class="inv-price">${p.hide_price ? t.callPrice : fmt(effPrice(p))}${hasOffer(p) ? ` <span class="prod-old">${fmt(p.price)}</span>` : ''}</span>
+      <div class="inv-top">
+        ${bulkMode ? `<input type="checkbox" class="inv-check" data-bulk-check="${p.id}" ${bulkSelected.has(p.id) ? 'checked' : ''}>` : ''}
+        <span class="inv-thumb">${img ? `<img src="${esc(img)}" alt="" onerror="this.remove()">` : icon(CAT_ICON[p.category] || 'tag')}</span>
+        <span class="inv-name">${esc(p.name)}</span>
+      </div>
+      <div class="inv-meta">
+        <span class="avail-tag ${p.in_stock ? 'avail-yes' : 'avail-no'}">${p.in_stock ? t.inStock : t.outStock}</span>
+        <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="Price">
+        <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}</span>
         <span class="inv-views" data-views="${p.id}"></span>
-      </span>
-      <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="Price">
-      <span class="avail-tag ${p.in_stock ? 'avail-yes' : 'avail-no'}">${p.in_stock ? t.inStock : t.outStock}</span>
-      <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="Edit">✏️</button>
-      <button class="btn-icon-sm del" data-del-prod="${p.id}" aria-label="Delete">🗑️</button>
+        <span class="inv-acts">
+          <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="تعديل المنتج" title="تعديل المنتج">${icon('pencil')}</button>
+          <button class="btn-icon-sm del" data-del-prod="${p.id}" aria-label="حذف المنتج" title="حذف المنتج">${icon('trash')}</button>
+        </span>
+      </div>
     </div>`;
   }).join('');
   updateBulkCount();
@@ -249,7 +273,7 @@ export function openStoreForm(editId = null, presetName = '') {
     }
   });
   $('store-form-title').textContent = editId ? t.editStoreTitle : t.addStoreTitle;
-  $('s-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
+  $('s-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${esc(catLabel(c))}</option>`).join('');
   pendingCoverData = null; $('s-cover-file').value = '';
   const cp = $('cover-preview');
   if (editId) {
@@ -331,9 +355,56 @@ async function deleteStore(id) {
 }
 
 /* ═══════════ PRODUCT FORM ═══════════ */
+/* ── external image URL: load-test before accepting (round 10) ── */
+function setImgUrlStatus(status) {
+  const el = $('p-img-url-err'); if (!el) return;
+  if (status === 'checking') {
+    el.hidden = false; el.style.color = 'var(--muted)';
+    el.textContent = T('imgUrlChecking', 'جارٍ التحقق من الصورة…', 'Checking the image…');
+  } else if (status === 'invalid') {
+    el.hidden = false; el.style.color = 'var(--red)';
+    el.textContent = T('imgUrlInvalid', 'هذا الرابط لا يقود إلى صورة مباشرة — ارفع الصورة من جهازك', 'This link does not lead to a direct image — upload the image from your device');
+  } else { el.hidden = true; el.textContent = ''; }
+}
+function restoreBasePreview() {
+  const pv = $('img-preview');
+  if (basePreview) { pv.onerror = null; pv.src = basePreview.src; pv.hidden = false; $('img-hint').textContent = basePreview.hint; }
+  else { pv.onerror = null; pv.hidden = true; pv.src = ''; $('img-hint').textContent = t.uploadHint; }
+}
+/** Validate the external URL field value: only a URL that actually loads
+ *  as an image becomes the product image (real natural dimensions, no
+ *  invented KB size). On failure the previous preview is restored and
+ *  the URL is marked invalid so save falls back to the uploaded /
+ *  previous image. Returns the resulting imgUrlState. */
+async function applyExternalImageUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  const token = ++imgUrlToken;
+  if (!url) { imgUrlState = { url: '', status: 'empty' }; setImgUrlStatus('empty'); restoreBasePreview(); return imgUrlState; }
+  imgUrlState = { url, status: 'checking' }; setImgUrlStatus('checking');
+  const res = await validateImageUrl(url);
+  if (token !== imgUrlToken) return imgUrlState; // superseded by newer input
+  if (res.ok) {
+    imgUrlState = { url, status: 'ok', width: res.width, height: res.height };
+    pendingImgData = null; $('p-img-file').value = '';
+    const pv = $('img-preview');
+    pv.onerror = () => { // loaded in the test but fails in preview: treat as invalid
+      if (imgUrlState.url !== url || imgUrlState.status !== 'ok') return;
+      imgUrlState = { url, status: 'invalid' }; setImgUrlStatus('invalid'); restoreBasePreview();
+    };
+    pv.src = url; pv.hidden = false;
+    $('img-hint').textContent = `${res.width}×${res.height}`;
+    setImgUrlStatus('ok');
+  } else {
+    imgUrlState = { url, status: 'invalid', reason: res.reason };
+    setImgUrlStatus('invalid');
+    restoreBasePreview(); // clears any fake dimension hint, keeps previous image
+  }
+  return imgUrlState;
+}
 function resetProductForm() {
   pendingImgData = null;
-  $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
+  imgUrlToken++; imgUrlState = { url: '', status: 'empty' }; basePreview = null; setImgUrlStatus('empty');
+  $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${esc(catLabel(c))}</option>`).join('');
   ['p-name', 'p-price', 'p-offer', 'p-desc', 'p-img-url'].forEach(id => $(id).value = '');
   delete $('p-name').dataset.barcode;
   $('p-cat').value = S.stores[S.selectedSellerStoreId]?.category || 'general';
@@ -363,7 +434,12 @@ async function editProduct(storeId, prodId) {
   $('p-img-url').value = p.image_url && !String(p.image_url).startsWith('data:') ? p.image_url : '';
   if (p.barcode) $('p-name').dataset.barcode = p.barcode;
   const img = safeImg(p.image_url);
-  if (img) { const pv = $('img-preview'); pv.src = img; pv.hidden = false; $('img-hint').textContent = t.uploadHint; }
+  if (img) {
+    basePreview = { src: img, hint: t.uploadHint };
+    restoreBasePreview();
+    // Existing external URL: load-test it so state/dimensions are real.
+    if (!String(p.image_url).startsWith('data:')) applyExternalImageUrl(p.image_url);
+  }
   $('p-cat').value = p.category || 'general';
   fillSubcat('p-subcat', $('p-cat').value, p.subcategory || '');
   renderSpecs($('p-cat').value, p.specs || {});
@@ -379,7 +455,17 @@ async function saveProduct() {
   if (!hidePrice && (isNaN(price) || price <= 0)) { toast(t.errPriceZero); return; }
   const btn = $('btn-save-prod');
   setBusy(btn, true, t.saving);
-  let imageUrl = $('p-img-url').value.trim() || null;
+  // External URL is accepted only after a successful load test. A
+  // still-checking URL is awaited; an invalid one is dropped (previous
+  // uploaded/existing image wins) and the seller is told why.
+  const urlField = $('p-img-url').value.trim();
+  if (urlField && (imgUrlState.status === 'checking' || imgUrlState.url !== urlField)) await applyExternalImageUrl(urlField);
+  let imageUrl = null;
+  if (urlField && imgUrlState.status === 'ok' && imgUrlState.url === urlField) imageUrl = urlField;
+  else if (urlField) {
+    toast(T('imgUrlInvalid', 'هذا الرابط لا يقود إلى صورة مباشرة — ارفع الصورة من جهازك', 'This link does not lead to a direct image — upload the image from your device'));
+    imageUrl = basePreview?.src || null;
+  }
   if (editingProductId && !imageUrl) {
     const prev = sellerProducts[editingProductId];
     if (prev?.image_url && String(prev.image_url).startsWith('data:')) imageUrl = prev.image_url;
@@ -470,7 +556,7 @@ function renderRecentScans() {
   const el = $('bc-recent'); if (!el) return;
   const rec = loadRecentScans();
   el.innerHTML = rec.length ? `<div class="rc-title">${t.bcRecent}</div>` + rec.slice(0, 4).map(r =>
-    `<button data-recent="${esc(r.code)}">${esc(r.code)}${r.name ? ' · ' + esc(r.name) : ''}</button>`).join('') : '';
+    `<button data-recent="${esc(r.code)}"><span class="rc-name">${esc(r.name || r.code)}</span>${r.name ? `<span class="rc-code">${esc(r.code)}</span>` : ''}</button>`).join('') : '';
 }
 async function openScanner() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
@@ -499,17 +585,17 @@ async function handleScannedCode(code) {
   $('barcode-status').textContent = t.bcFound(code);
   const res = $('bc-result');
   res.hidden = false;
-  res.innerHTML = `⏳ ${esc(t.bcSearching)}`;
+  res.innerHTML = `<span class="spinner" style="width:16px;height:16px;border-width:2.5px;margin:0;vertical-align:-3px"></span> ${esc(t.bcSearching)}`;
   let out;
   try { out = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c)); }
   catch { out = { found: false, code }; }
   pushRecentScan({ code, name: out?.name || '' });
   renderRecentScans();
   if (out?.found) {
-    res.innerHTML = `✅ ${esc(out.name || code)}<span class="src">${esc(SRC_LABEL()[out.source] || '')}</span>`;
+    res.innerHTML = `${icon('check-circle')} ${esc(out.name || code)}<span class="src">${esc(SRC_LABEL()[out.source] || '')}</span>`;
     setTimeout(() => { closeScanner(); openProductFormWithBarcode(code, out); }, 900);
   } else {
-    res.innerHTML = `⚠️ ${esc(t.bcNotFound(code))}<br><button class="btn-primary small" id="bc-add-manual">${t.bcAddManual}</button>`;
+    res.innerHTML = `${icon('alert-triangle')} ${esc(t.bcNotFound(code))}<br><button class="btn-primary small" id="bc-add-manual">${t.bcAddManual}</button>`;
     $('bc-add-manual').addEventListener('click', () => { closeScanner(); openProductFormWithBarcode(code, null); });
   }
 }
@@ -521,7 +607,7 @@ function openProductFormWithBarcode(code, info) {
     $('p-name').value = display;
     $('p-name').dataset.barcode = code;
     if (info?.categoryGuess) { $('p-cat').value = info.categoryGuess; fillSubcat('p-subcat', info.categoryGuess); renderSpecs(info.categoryGuess); }
-    if (info?.image_url) { $('p-img-url').value = info.image_url; const pv = $('img-preview'); pv.src = info.image_url; pv.hidden = false; }
+    if (info?.image_url) { $('p-img-url').value = info.image_url; applyExternalImageUrl(info.image_url); }
     setTimeout(() => $(display ? 'p-price' : 'p-name').focus(), 350);
   }, 300);
 }
@@ -592,7 +678,7 @@ function refreshImportPreview() {
       <td class="num-cell">${it.barcode ? esc(it.barcode) : '—'}</td>
       <td class="num-cell">${it.price != null ? esc(fmt(it.price)) : '—'}</td>
       <td>${esc(catLabel(it.category))}</td>
-      <td>${it.existingId ? '🔄' : '🆕'}</td>
+      <td>${it.existingId ? icon('refresh-cw') : icon('plus')}</td>
     </tr>`).join('');
   $('import-table').innerHTML = `<tr><th>${t.colName}</th><th>${t.colBarcode}</th><th>${t.colPrice}</th><th>${t.colCategory}</th><th></th></tr>` + rowsHtml;
   const n = plan.creates.length + plan.updates.length;
@@ -672,7 +758,7 @@ async function onRapidCode(code) {
     const existingId = existingByBarcode().get(code);
     if (existingId) {
       const p = sellerProducts[existingId];
-      rapidLog(`<span>🔄</span><span class="grow">${esc(p.name)}</span><span>${esc(fmt(effPrice(p)))}</span>`);
+      rapidLog(`<span>${icon('refresh-cw')}</span><span class="grow">${esc(p.name)}</span><span>${esc(fmt(effPrice(p)))}</span>`);
       beep(true);
       return;
     }
@@ -700,7 +786,7 @@ async function onRapidCode(code) {
       const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, null, null);
       sellerProducts = all;
       $('rapid-pending').innerHTML = '';
-      rapidLog(`<span>✅</span><span class="grow">${esc(nm)}</span><span>${esc(fmt(pr))}</span>`);
+      rapidLog(`<span>${icon('check-circle')}</span><span class="grow">${esc(nm)}</span><span>${esc(fmt(pr))}</span>`);
       beep(true);
       renderInventory(); renderAttention();
       emit('products:changed');
@@ -719,6 +805,15 @@ function openAi() {
   openSheet('ai-sheet');
 }
 let aiLastFile = null;
+/* Staged AI progress (round 10): 'preparing' while the photo is
+   processed/shrunk, 'reading' while the model works. Text swaps on the
+   existing #ai-working label — no animation dependency. */
+function setAiStage(stage) {
+  const lbl = $('ai-working')?.querySelector('.sheet-sub'); if (!lbl) return;
+  lbl.textContent = stage === 'preparing'
+    ? T('aiStageUploading', 'جارٍ رفع الصورة…', 'Uploading photo…')
+    : t.aiWorking; // 'reading' and 'retrying' share the reading label
+}
 async function onAiFile(file) {
   if (!file) return;
   aiLastFile = file;
@@ -726,10 +821,11 @@ async function onAiFile(file) {
   const pv = $('ai-preview');
   $('ai-working').hidden = false; $('ai-step2').hidden = true;
   try {
-    // Preview shows the exact processed image the AI will see (≤1600px).
+    setAiStage('preparing');
+    // Preview shows the exact processed image the AI will see (≤1280px).
     const inline = await fileToInlineData(file);
     pv.src = `data:${inline.mimeType};base64,${inline.data}`; pv.hidden = false;
-    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline });
+    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline, onStage: setAiStage });
     const rows = Array.isArray(out) ? out : (out?.rows || []);
     aiOriginals = rows.map(r => ({ ...r }));
     aiRows = rows.map(r => ({ ...r }));
@@ -764,7 +860,7 @@ function renderAiTable() {
       <td class="num-cell"><input data-ai="price" data-i="${i}" type="number" min="0" value="${r.price ?? ''}">${r.priceVisible === false ? `<span class="ai-chip">${esc(t.aiPriceNotVisible)}</span>` : ''}</td>
       <td><select data-ai="category" data-i="${i}">${CATEGORY_IDS.map(c => `<option value="${c}" ${r.category === c ? 'selected' : ''}>${esc(catLabel(c))}</option>`).join('')}</select></td>
       <td class="num-cell"><input data-ai="barcode" data-i="${i}" value="${esc(r.barcode || '')}"></td>
-      <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${i}" aria-label="${esc(t.delRow)}">🗑️</button></td>
+      <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${i}" aria-label="${esc(t.delRow)}" title="${esc(t.delRow)}">${icon('trash')}</button></td>
     </tr>`).join('');
   $$('#ai-table [data-ai]').forEach(el => el.addEventListener('input', () => {
     const i = +el.dataset.i;
@@ -865,9 +961,9 @@ async function openAdmin() {
         <button class="btn-admin-sm ${s.isVip ? 'on' : ''}" data-admin-vip="${id}">${t.vipBadge}</button>
         <button class="btn-admin-sm ${s.founder ? 'on' : ''}" data-admin-founder="${id}">${t.makeFounder}</button>
         <button class="btn-admin-sm ${s.suspended ? 'on' : 'danger'}" data-admin-suspend="${id}">${s.suspended ? t.unsuspend : t.suspend}</button>
-        <button class="btn-del-sm" data-admin-del="${id}">🗑️</button>
+        <button class="btn-del-sm" data-admin-del="${id}" aria-label="حذف المحل" title="حذف المحل">${icon('trash')}</button>
       </span>
-    </div>`).join('') : emptyState('🏪', t.noStores);
+    </div>`).join('') : emptyState('store', t.noStores);
   try {
     const reports = await Data.getReports();
     $('admin-reports').innerHTML = reports.length ? reports.map(r => `
@@ -876,7 +972,7 @@ async function openAdmin() {
           <span class="nm">${esc(t.reportLine(r.productName, r.storeName))}</span>
           <span class="mt" style="display:block">${fmt(r.price)} · ${timeSince(r.ts, curLang)}</span>
         </span>
-        <button class="btn-del-sm" data-report-del="${r.id}">✕</button>
+        <button class="btn-del-sm" data-report-del="${r.id}" aria-label="حذف البلاغ" title="حذف البلاغ">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noReports}</div>`;
   } catch { $('admin-reports').innerHTML = `<div class="sheet-sub">${t.noReports}</div>`; }
   try {
@@ -884,7 +980,7 @@ async function openAdmin() {
     $('admin-requests').innerHTML = requests.length ? requests.map(r => `
       <div class="request-row">
         <span class="info"><b>${esc(r.product)}</b><br><span class="sheet-sub">${esc(r.city || '')}${r.note ? ' · ' + esc(r.note) : ''} · ${timeSince(r.ts, curLang)}</span></span>
-        <button class="btn-del-sm" data-request-del="${r.id}">✕</button>
+        <button class="btn-del-sm" data-request-del="${r.id}" aria-label="حذف الطلب" title="حذف الطلب">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noRequests}</div>`;
   } catch { $('admin-requests').innerHTML = `<div class="sheet-sub">${t.noRequests}</div>`; }
 }
@@ -898,13 +994,13 @@ async function renderMentions() {
     box.hidden = false;
     $('seller-mentions-list').innerHTML = mine.length ? mine.slice(0, 6).map(p => `
       <button class="mention-row" data-mention="${p.gid}:${p.id}">
-        <span style="font-size:18px">💬</span>
+        <span>${icon('message-circle')}</span>
         <span style="flex:1;min-width:0">
           <b style="font-size:12.5px">${esc(p.alias || t.guest)}</b>
-          <span class="sheet-sub"> · ${timeSince(p.ts, curLang)}${p.stars ? ' · ' + '⭐'.repeat(p.stars) : ''}</span>
+          <span class="sheet-sub"> · ${timeSince(p.ts, curLang)}${p.stars ? ' · ' + icon('star-filled').repeat(p.stars) : ''}</span>
           <span style="display:block;font-size:12.5px;line-height:1.6">${esc((p.text || '').slice(0, 120))}</span>
         </span>
-        <span class="menu-arrow">›</span>
+        <span class="menu-arrow">${icon('chevron-right')}</span>
       </button>`).join('') : `<div class="sheet-sub">${t.noMentions}</div>`;
   } catch { box.hidden = true; }
 }
@@ -915,7 +1011,7 @@ async function renderRequests() {
     box.hidden = false;
     $('seller-requests-list').innerHTML = requests.length ? requests.slice(0, 8).map(r => `
       <div class="request-row">
-        <span style="font-size:18px">🙋</span>
+        <span>${icon('hand')}</span>
         <span class="info"><b style="font-size:13px">${esc(r.product)}</b><br>
         <span class="sheet-sub">${esc(r.city || '')}${r.note ? ' · ' + esc(r.note) : ''} · ${timeSince(r.ts, curLang)}</span></span>
       </div>`).join('') : `<div class="sheet-sub">${t.noRequests}</div>`;
@@ -945,7 +1041,7 @@ function printCatalog() {
     .sort((a, b) => a.name.localeCompare(b.name, 'ar'))
     .map(p => `<tr><td>${esc(p.name)}</td><td>${esc(catLabel(p.category))}</td><td>${p.hide_price ? t.callPrice : fmt(effPrice(p))}${hasOffer(p) ? ` <s>${fmt(p.price)}</s>` : ''}</td><td>${p.in_stock ? t.inStock : t.outStock}</td></tr>`).join('');
   $('print-catalog').innerHTML = `
-    <h1>🏪 ${esc(s.name)} ${s.isVip ? '★ VIP' : ''}</h1>
+    <h1>${icon('store')} ${esc(s.name)} ${s.isVip ? `${icon('crown')} VIP` : ''}</h1>
     <div class="cat-sub">${t.catalogTitle} · ${esc(s.location?.address_name || '')} · ${esc(s.phone || '')} · ${new Date().toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB')}</div>
     <table><thead><tr><th>${t.reqProductName.replace(' *', '')}</th><th>${t.groupCategory}</th><th>${t.totalCost}</th><th>${t.inStock}</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="cat-foot">LanGo · ${t.aboutText}</div>`;
@@ -968,9 +1064,13 @@ export function initSellerEvents() {
   $('tab-register').addEventListener('click', () => setAuthMode('register'));
   $('auth-form').addEventListener('submit', doAuth);
   $('btn-forgot').addEventListener('click', forgotPassword);
-  $('btn-pass-eye').addEventListener('click', () => {
+  $('btn-pass-eye').addEventListener('click', e => {
     const p = $('auth-pass');
     p.type = p.type === 'password' ? 'text' : 'password';
+    const show = p.type === 'text';
+    e.currentTarget.innerHTML = icon(show ? 'eye-off' : 'eye');
+    e.currentTarget.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور');
+    e.currentTarget.title = show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور';
   });
   $('auth-pass').addEventListener('input', e => {
     if (authMode !== 'register') return;
@@ -1066,17 +1166,29 @@ export function initSellerEvents() {
       const out = await pickAndProcessImage(f, { aspect: '1:1' });
       if (!out) return; // cancelled in the editor
       pendingImgData = out.dataUrl;
-      const img = $('img-preview'); img.src = out.dataUrl; img.hidden = false;
-      $('img-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
+      // Uploaded image wins: clear any external-URL state (round 10).
+      imgUrlToken++; imgUrlState = { url: '', status: 'empty' }; $('p-img-url').value = ''; setImgUrlStatus('empty');
+      basePreview = { src: out.dataUrl, hint: `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB` };
+      restoreBasePreview();
     } catch { toast(t.uploadFail); }
   });
+  // Inline status/error line under the URL field (created here; the
+  // sheet markup has no dedicated element for it).
+  if (!$('p-img-url-err')) {
+    const d = document.createElement('div');
+    d.id = 'p-img-url-err'; d.hidden = true;
+    d.style.cssText = 'font-size:12px;line-height:1.6;margin:-2px 0 8px';
+    $('p-img-url').insertAdjacentElement('afterend', d);
+  }
+  let imgUrlDebounce = null;
   $('p-img-url').addEventListener('input', e => {
-    const url = e.target.value.trim();
-    const pv = $('img-preview');
-    if (!url) { pv.hidden = true; return; }
-    pendingImgData = null; $('p-img-file').value = '';
-    pv.onerror = () => { pv.onerror = null; pv.src = 'https://placehold.co/150?text=No+Image'; };
-    pv.src = url; pv.hidden = false;
+    clearTimeout(imgUrlDebounce);
+    const url = e.target.value;
+    imgUrlDebounce = setTimeout(() => applyExternalImageUrl(url), 400);
+  });
+  $('p-img-url').addEventListener('change', e => { // paste-then-leave: validate at once
+    clearTimeout(imgUrlDebounce);
+    applyExternalImageUrl(e.target.value);
   });
   $('status-seg').addEventListener('click', e => {
     const b = e.target.closest('[data-mode]'); if (b) setStatusMode(b.dataset.mode);

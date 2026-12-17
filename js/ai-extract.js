@@ -15,7 +15,9 @@
 //   appCheckSiteKey: string,     // reCAPTCHA Enterprise site key (public); '' = not set up yet
 //   lang: 'ar' | 'en',           // prompt language (default 'ar')
 //   model?: string,              // optional model override
-//   sdkVersion?: string          // optional gstatic SDK version override
+//   sdkVersion?: string,         // optional gstatic SDK version override
+//   onStage?: (stage) => void    // 'preparing' (image processing) |
+//                                // 'reading' (model call) | 'retrying'
 // }
 //
 // rows = [{ name, price: number|null, category, barcode: string|null,
@@ -53,7 +55,16 @@ export const AI_MODEL_CHAIN = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gem
 const SDK_VERSIONS = ['12.2.1', '11.10.0'];
 const GSTATIC = 'https://www.gstatic.com/firebasejs';
 const MAX_ROWS = 50;
-const AI_TIMEOUT_MS = 45000;
+// Per-model timeout (round 10): 45s was too short on Lotfi's phone
+// connection — gemini-3.8-flash timed out and ended everything. 60s per
+// model, and a timeout now falls through to the next model (see
+// runModelChain) with one automatic retry after the chain exhausts.
+export const AI_TIMEOUT_MS = 60000;
+// AI image payload caps (round 10): smaller payload for slow connections.
+export const AI_MAX_DIM = 1280;
+export const AI_JPEG_QUALITY = 0.8;
+// External image-URL load-test timeout (seller product form).
+export const IMG_URL_TIMEOUT_MS = 8000;
 
 const USER_MESSAGES = {
   AI_NOT_CONFIGURED: 'الذكاء الاصطناعي غير مفعّل بعد. فعّله من إعدادات Firebase ثم حاول مجددًا.',
@@ -87,9 +98,40 @@ export function formatAttempts(attempts) {
   return attempts.map(a => `${a.model}:${a.outcome}`).join(' · ');
 }
 
+/** True for our own per-model timeout and SDK timeout-shaped errors. */
+export function isTimeoutError(err) {
+  if (!err) return false;
+  if (err.isTimeout === true) return true;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return msg.includes('timed out') || msg.includes('timeout') || msg.includes('deadline exceeded');
+}
+
+function makeTimeoutError(ms) {
+  const e = new Error(`AI request timed out after ${Math.round(ms / 1000)}s.`);
+  e.isTimeout = true;
+  return e;
+}
+
+/** Race a promise against a timeout; rejects with an isTimeout error.
+ *  The timer is always cleared once the race settles. */
+export async function withTimeout(promise, ms) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(makeTimeoutError(ms)), ms); })
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 function attemptOutcome(err) {
   const status = httpStatus(err);
   if (status) return String(status);
+  // Timeouts get their own outcome token (e.g. gemini-3.8-flash:timeout)
+  // instead of collapsing into 'network', so تفاصيل stays diagnosable.
+  if (isTimeoutError(err)) return 'timeout';
   const cls = classifyError(err);
   return cls.replace(/^AI_/, '').toLowerCase();
 }
@@ -232,13 +274,14 @@ function bytesToBase64(bytes) {
 }
 
 /**
- * Prepare the image for Gemini: cap the longest side at 1600px (aspect
- * ratio preserved exactly), JPEG quality 0.82. Files already small
- * (<300 KB and within the cap) are sent untouched. Returns inline-data
- * parts: { data: base64, mimeType }. Outside a browser (no canvas) falls
- * back to the raw file bytes.
+ * Prepare the image for Gemini: cap the longest side at AI_MAX_DIM
+ * (1280px, aspect ratio preserved exactly), JPEG quality
+ * AI_JPEG_QUALITY (0.8) — reduced in round 10 for slow connections.
+ * EXIF orientation is honored via createImageBitmap imageOrientation.
+ * Files already small (<300 KB and within the cap) are sent untouched.
+ * Returns inline-data parts: { data: base64, mimeType }. Outside a
+ * browser (no canvas) falls back to the raw file bytes.
  */
-export const AI_MAX_DIM = 1600;
 export async function fileToInlineData(file) {
   if (!file || (typeof file.arrayBuffer !== 'function' && typeof Blob === 'undefined')) {
     throw aiError('AI_PARSE', 'No readable image file was provided.');
@@ -264,7 +307,7 @@ export async function fileToInlineData(file) {
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
       if (typeof bitmap.close === 'function') bitmap.close();
-      const url = canvas.toDataURL('image/jpeg', 0.82);
+      const url = canvas.toDataURL('image/jpeg', AI_JPEG_QUALITY);
       return { data: url.slice(url.indexOf(',') + 1), mimeType: 'image/jpeg' };
     } catch (e) {
       if (e && e.code) throw e;
@@ -286,6 +329,64 @@ function loadImageElement(file) {
     const img = new Image();
     img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
     img.onerror = err => { URL.revokeObjectURL(url); reject(err); };
+    img.src = url;
+  });
+}
+
+/* ─────────────── external image-URL validation ─────────────── */
+// Shared with the seller product form (round 10): a pasted share-page
+// link (e.g. share.google/…) is NOT a direct image. The only reliable
+// guard is an actual load test — no host/path blocklist. Lives here
+// because this module already owns image preparation and is the
+// node-testable surface (seller.js cannot be imported under node).
+
+/** Classify a raw URL string without loading anything.
+ *  -> { kind: 'empty'|'data'|'http'|'invalid', url } (url trimmed). */
+export function classifyImageUrl(raw) {
+  const url = String(raw ?? '').trim();
+  if (!url) return { kind: 'empty', url };
+  if (/^data:image\//i.test(url)) return { kind: 'data', url };
+  let parsed;
+  try { parsed = new URL(url); } catch { return { kind: 'invalid', url }; }
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return { kind: 'http', url };
+  return { kind: 'invalid', url };
+}
+
+/**
+ * Load-test an image URL. Never rejects; resolves to
+ *   { ok: true, url, kind, width, height }          (real natural size)
+ *   { ok: false, url, kind, reason }                reason one of
+ *     'empty' | 'invalid' | 'load-error' | 'timeout'
+ * opts: { timeoutMs = IMG_URL_TIMEOUT_MS, ImageCtor } — ImageCtor is
+ * injectable for unit tests. crossOrigin is deliberately NOT set: we
+ * need a load test + dimensions, not canvas pixels, and requiring CORS
+ * would reject perfectly displayable hotlinked images.
+ */
+export function validateImageUrl(raw, opts = {}) {
+  const { kind, url } = classifyImageUrl(raw);
+  if (kind === 'empty') return Promise.resolve({ ok: false, url, kind, reason: 'empty' });
+  if (kind === 'invalid') return Promise.resolve({ ok: false, url, kind, reason: 'invalid' });
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : IMG_URL_TIMEOUT_MS;
+  const ImageCtor = opts.ImageCtor || (typeof Image !== 'undefined' ? Image : null);
+  if (!ImageCtor) return Promise.resolve({ ok: false, url, kind, reason: 'load-error' });
+  return new Promise(resolve => {
+    const img = new ImageCtor();
+    let settled = false;
+    const finish = result => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.onload = null; img.onerror = null;
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, url, kind, reason: 'timeout' }), timeoutMs);
+    img.onload = () => {
+      const width = img.naturalWidth || 0, height = img.naturalHeight || 0;
+      // A "loaded" image with no natural size is not a usable image.
+      if (width > 0 && height > 0) finish({ ok: true, url, kind, width, height });
+      else finish({ ok: false, url, kind, reason: 'load-error' });
+    };
+    img.onerror = () => finish({ ok: false, url, kind, reason: 'load-error' });
     img.src = url;
   });
 }
@@ -526,7 +627,7 @@ export function classifyError(err) {
   if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate limit')) return 'AI_QUOTA';
   if (isModelError(err)) return 'AI_MODEL';
   if (status === 403 || msg.includes('permission_denied') || msg.includes('permission denied') || msg.includes('unauthenticated') || status === 401) return 'AI_PERMISSION';
-  if (msg.includes('timed out') || msg.includes('timeout') || msg.includes('failed to fetch') || msg.includes('network')
+  if (isTimeoutError(err) || msg.includes('failed to fetch') || msg.includes('network')
     || msg.includes('load failed') || msg.includes('err_internet') || msg.includes('offline')) return 'AI_NETWORK';
   if (status === 503 || status === 500 || msg.includes('overloaded') || msg.includes('unavailable')) return 'AI_UNAVAILABLE';
   return 'AI_UNAVAILABLE';
@@ -573,10 +674,7 @@ async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens,
   const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind === 'object' ? 'object' : 'array', secondChance);
   let result;
   try {
-    result = await Promise.race([
-      model.generateContent([prompt, { inlineData: inline }]),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('AI request timed out.')), AI_TIMEOUT_MS))
-    ]);
+    result = await withTimeout(model.generateContent([prompt, { inlineData: inline }]), AI_TIMEOUT_MS);
   } catch (e) {
     throw stageError('model-call', e);
   }
@@ -609,14 +707,24 @@ async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
 /**
  * Walk the model chain: attempt(modelName) resolves to rows or throws.
  * Falls through to the next model on ANY model-availability failure
- * (404 / model-unavailable fetch-errors) and on transient 500/503s.
- * App Check failures abort the chain immediately (the caller retries the
- * whole chain with the other token mode). When every model fails, the
- * LAST model's error is reported — never the first.
+ * (404 / model-unavailable fetch-errors), on transient 500/503s, and —
+ * round 10 — on timeouts and network failures: one model timing out on
+ * a slow connection must not end everything, the next (lighter) model
+ * may well complete. App Check failures abort the chain immediately
+ * (the caller retries the whole chain with the other token mode).
+ *
+ * Automatic retry (round 10): if the chain exhausts and at least one
+ * model failed with a timeout/network error, the FIRST such model is
+ * retried exactly once (a fresh request often succeeds after a
+ * transient stall; retrying every model would multiply the worst-case
+ * wait). The retry appears in attempts as "<model> (retry)".
+ * opts: { retry = true, onStage } — onStage('retrying') fires before
+ * the retry. When every model fails, the LAST error is reported.
  */
-export async function runModelChain(modelChain, attempt) {
+export async function runModelChain(modelChain, attempt, opts = {}) {
   let lastErr = null;
   const attempts = [];
+  let retryModel = null;
   for (const modelName of modelChain) {
     try {
       const rows = await attempt(modelName);
@@ -628,18 +736,38 @@ export async function runModelChain(modelChain, attempt) {
       lastErr = e;
       const cls = classifyError(e);
       if (cls === 'AI_APPCHECK') throw e; // caller retries with other token mode
-      if (cls === 'AI_MODEL' || httpStatus(e) === 404 || isTransientServerError(e)) continue; // next model
+      if (cls === 'AI_NETWORK' && retryModel === null) retryModel = modelName;
+      if (cls === 'AI_MODEL' || httpStatus(e) === 404 || isTransientServerError(e) || cls === 'AI_NETWORK') continue; // next model
       throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
     }
   }
+  if (retryModel !== null && opts.retry !== false) {
+    try { opts.onStage?.('retrying'); } catch { /* progress UI must never break extraction */ }
+    try {
+      const rows = await attempt(retryModel);
+      return { rows, model: retryModel, attempts, retried: true };
+    } catch (e) {
+      if (e?.code === 'AI_PARSE') throw e;
+      attempts.push({ model: `${retryModel} (retry)`, outcome: attemptOutcome(e) });
+      e.attempts = attempts.slice();
+      lastErr = e;
+      if (classifyError(e) === 'AI_APPCHECK') throw e;
+    }
+  }
   throw aiError(classifyError(lastErr), lastErr?.message || 'Firebase AI Logic request failed.', lastErr);
+}
+
+function fireStage(opts, stage) {
+  try { opts.onStage?.(stage); } catch { /* progress UI must never break extraction */ }
 }
 
 async function extractLive(file, opts) {
   if (!opts.firebaseApp) {
     throw aiError('AI_NOT_CONFIGURED', 'No Firebase app was provided for the live AI path.');
   }
+  if (!opts.inlineData) fireStage(opts, 'preparing');
   const inline = opts.inlineData || await fileToInlineData(file);
+  fireStage(opts, 'reading');
   const primary = opts.model || DEFAULT_AI_MODEL;
   const modelChain = [primary, ...AI_MODEL_CHAIN].filter((m, i, a) => a.indexOf(m) === i);
   // Standard App Check tokens first (matches Basic enforcement and the
@@ -657,7 +785,7 @@ async function extractLive(file, opts) {
           console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
           throw e;
         }
-      });
+      }, { onStage: opts.onStage });
       return { rows, source: 'ai', model };
     } catch (e) {
       lastErr = e;
@@ -689,9 +817,15 @@ export async function extractFromImage(file, opts = {}) {
     lang: opts.lang === 'en' ? 'en' : 'ar',
     model: opts.model || undefined,
     sdkVersion: opts.sdkVersion || undefined,
-    inlineData: opts.inlineData || undefined
+    inlineData: opts.inlineData || undefined,
+    onStage: typeof opts.onStage === 'function' ? opts.onStage : undefined
   };
-  if (o.demo) return extractMock(file);
+  if (o.demo) {
+    fireStage(o, 'preparing');
+    const pending = extractMock(file);
+    fireStage(o, 'reading');
+    return pending;
+  }
   return extractLive(file, o);
 }
 

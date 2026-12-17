@@ -65,7 +65,7 @@ html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
 .leaflet-bottom.leaflet-left{bottom:calc(var(--nav-h) + 26px)}
 
 /* Side panel (desktop) / list sheet (mobile) */
-#side-panel{position:absolute;z-index:420;background:var(--surface);display:flex;flex-direction:column;overflow:hidden}
+#side-panel{position:absolute;z-index:435;background:var(--surface);display:flex;flex-direction:column;overflow:hidden}
 #side-panel>*{flex-shrink:0}
 #side-panel .store-list{flex-shrink:1;min-height:0}
 @media (min-width:1024px){
@@ -210,7 +210,7 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 .page-sub{font-size:12px;color:var(--muted)}
 .page-body{flex:1;overflow-y:auto;padding-bottom:calc(var(--nav-h) + 26px)}
 .back-btn svg{transition:transform .2s}
-html[dir="rtl"] .back-btn svg{transform:scaleX(-1)}
+html[dir="rtl"] .back-btn svg:not(.ic-flip){transform:scaleX(-1)}
 .posts-group-ico{font-size:24px}
 .groups-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:16px;max-width:1100px;margin:0 auto}
 @media (min-width:768px){.groups-grid{grid-template-columns:repeat(3,1fr)}}
@@ -905,3 +905,176 @@ html[data-theme="dark"] .attr-pill{background:rgba(30,32,36,.82);color:#ccc;bord
 .ie-actions{display:flex;gap:10px}
 .ie-actions .grow{flex:1}.ie-actions .grow2{flex:2}
 .ie-actions .btn-soft{background:#222528;color:#F2EFE9;border:1px solid #34393D}
+
+/* ════════════════════════════════════════════════════════════════
+   Round 10 layout fixes (Lotfi phone screenshots, 17 Dec 2026)
+   1 group cover · 3 sheet titles/banner · 5 seller inventory · 8 scanner
+   ════════════════════════════════════════════════════════════════ */
+
+/* ── 1. Group cover: capped 16:9 banner, form always reachable ── */
+/* .upload-zone previously had NO styles, so #g-cover-preview rendered at
+   natural size and filled the whole sheet (screenshot 13211). */
+.upload-zone{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;max-height:180px;min-height:96px;border:2px dashed var(--border);border-radius:var(--r-md);background:var(--surface-2);overflow:hidden;cursor:pointer;margin-bottom:13px;color:var(--muted);font-size:13px;font-weight:800;text-align:center}
+.upload-zone:hover{border-color:var(--primary)}
+#g-cover-preview{width:100%;height:100%;max-height:180px;aspect-ratio:16/9;object-fit:cover;display:block}
+#g-cover-preview[hidden]{display:none!important}
+#g-cover-ph{padding:10px}
+.group-card .group-cover{width:100%;height:74px;object-fit:cover;border-radius:10px;margin-bottom:6px}
+#group-cover{width:100%;height:auto;aspect-ratio:16/9;max-height:180px;object-fit:cover;border-radius:var(--r-md);margin-bottom:10px}
+.sheet-scroll img{max-width:100%}
+
+/* ── 3. Sheets: title/grabber/close never clip; banner never overlaps ── */
+.sheet{overflow:hidden}
+.sheet-scroll{min-height:0;overscroll-behavior:contain;padding-top:0;scroll-padding-top:64px}
+.sheet-scroll>:first-child:not(.sheet-head){margin-top:10px}
+.drawer .sheet-scroll>:first-child{margin-top:0}
+.sheet-grab{padding:12px 0 8px}
+.sheet.full .sheet-grab{padding-top:calc(12px + env(safe-area-inset-top,0px))}
+.sheet.full .sheet-scroll{padding-top:0}
+/* Sticky head: the title stays pinned under the grabber instead of
+   scrolling half-hidden under the sheet's top edge (13215/13217). */
+.sheet-head{position:sticky;top:0;z-index:4;background:var(--surface);margin:0 -18px 8px;padding:14px 18px 10px;min-height:44px;line-height:1.4;gap:10px}
+.sheet-head>span:first-child{min-width:0;overflow-wrap:break-word}
+.sheet-x{flex:0 0 auto}
+/* Expand (⤢) sits in the grabber row, clear of the sticky head's close ✕ */
+.sheet-expand{top:5px;inset-inline-end:60px;width:32px;height:32px}
+.sheet.full .sheet-expand{top:calc(5px + env(safe-area-inset-top,0px))}
+@media (max-width:767.5px){
+  .sheet{max-height:min(88dvh,calc(100dvh - env(safe-area-inset-top,0px) - 8px))}
+  .sheet.tall{max-height:min(94dvh,calc(100dvh - env(safe-area-inset-top,0px) - 4px))}
+  .sheet.full{max-height:100dvh}
+}
+/* «يحتاج انتباهك» + install banner step aside while any sheet is open.
+   Sheets signal open state with the .open class (ui.js openSheet). */
+#attention-box,.install-banner{transition:opacity .2s ease,visibility .2s ease}
+body:has(.sheet.open) #attention-box,body:has(.sheet.open) .install-banner{visibility:hidden;opacity:0;pointer-events:none}
+
+/* ── 5. Seller inventory + page overflow (defects 11/12) ──
+   Root cause of the sideways shift (13235): .page-body{overflow-y:auto}
+   also computes overflow-x:auto, so it is a horizontal scroller. The old
+   single-row .inv-item kept the name in an inline nowrap span (ellipsis
+   never applies to inline boxes), so a long Latin name painted past its
+   card and grew the scrollable overflow area — in RTL the whole seller
+   page shifted sideways and headings clipped. The same paint-over put
+   names under the price input (13233), and .inv-price{flex-wrap:wrap}
+   split «2.400 د.ج» across lines.
+   Fix: the card is restructured in seller.js — name on its own
+   full-width row (2-line clamp), controls on a wrapping row below —
+   every flex child may shrink, and the scrollers clip x (clip, not
+   hidden, so sticky sheet-heads keep working). */
+/* Backstops: nothing on a seller page may widen the viewport again. */
+html{overflow-x:clip}
+.page-body,.sheet-scroll{overflow-x:clip}
+.seller-body,.seller-body .card,.inv-list,.inv-item{max-width:100%}
+.seller-body>*{min-width:0}
+.page-sub{overflow-wrap:anywhere}
+.sec-head>span{min-width:0;overflow-wrap:break-word}
+.store-sel .acts,.store-sel .badge{flex:0 0 auto}
+.store-sel>span:nth-child(2)>span:first-child{overflow-wrap:break-word}
+.import-table-wrap{max-width:100%;min-width:0}
+.rating-item .cm,.request-row .info,.admin-row .mt,.stat-box .n,.mention-row{overflow-wrap:anywhere}
+.admin-row .nm{display:block}
+.analytics-row .bar{min-width:0}
+.rating-item [data-reply-input]{flex:1 1 auto;min-width:0}
+.rapid-item>span:last-child{flex:0 0 auto;white-space:nowrap;unicode-bidi:isolate}
+/* Two-row inventory card. */
+.inv-item{display:flex;flex-direction:column;align-items:stretch;gap:7px;min-width:0}
+.inv-top{display:flex;align-items:center;gap:9px;min-width:0}
+.inv-name{flex:1 1 auto;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:break-word;line-height:1.4}
+.inv-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.inv-price{display:inline-flex;align-items:baseline;gap:6px;flex:0 0 auto;flex-wrap:nowrap;white-space:nowrap;unicode-bidi:isolate}
+.inv-amt,.inv-price .prod-old{white-space:nowrap;unicode-bidi:isolate}
+.quick-price{width:84px;flex:0 0 84px;height:36px}
+.avail-tag{flex:0 0 auto;white-space:nowrap}
+.inv-views{flex:0 0 auto;white-space:nowrap;order:5}
+.inv-views:empty{display:none}
+.inv-acts{display:inline-flex;gap:5px;margin-inline-start:auto;flex:0 0 auto;order:4}
+.inv-item .btn-icon-sm{flex:0 0 auto;padding:6px 8px}
+.inv-thumb,.inv-check{flex:0 0 auto}
+.inv-head>div:first-child{min-width:0}
+.inv-title{overflow-wrap:break-word}
+.inv-sub{white-space:normal}
+
+/* ── 8. Barcode scanner: hint above frame, tools row never overlaps ── */
+.barcode-frame{width:min(250px,calc(100vw - 72px))}
+.barcode-status{top:calc(18px + env(safe-area-inset-top,0px));padding:0 64px;z-index:2}
+.barcode-close{top:calc(14px + env(safe-area-inset-top,0px));z-index:3}
+/* Frame is vertically centred (165px tall → top edge at 50dvh − 82px);
+   the hint sits just above it with clear spacing, clear of the tools. */
+.barcode-hint{top:calc(50dvh - 128px);bottom:auto;left:16px;right:16px;padding:6px 10px;text-shadow:0 1px 6px rgba(0,0,0,.65);z-index:2}
+.bc-tools{bottom:calc(74px + env(safe-area-inset-bottom,0px));left:16px;right:16px;max-width:430px;margin:0 auto;gap:10px;z-index:2}
+.bc-tools .btn-soft{flex:1 1 0;min-width:0;min-height:44px;display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:9px 10px}
+.bc-tools label.btn-soft{cursor:pointer}
+.barcode-manual{bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:2}
+.barcode-manual input{min-width:0}
+.barcode-manual button{flex:0 0 auto;white-space:nowrap}
+.bc-result{bottom:calc(132px + env(safe-area-inset-bottom,0px));z-index:2;max-height:30dvh;overflow-y:auto}
+/* Recent scans: name and barcode stack as two lines when the markup
+   provides .rc-name/.rc-code; a single text node wraps cleanly. */
+.bc-recent,.scan-recent{top:calc(62px + env(safe-area-inset-top,0px));max-height:max(72px,calc(50dvh - 200px));overflow-y:auto;z-index:2}
+.bc-recent button,.scan-recent button{display:flex;flex-direction:column;gap:1px;width:100%;min-width:0;line-height:1.4;overflow-wrap:anywhere}
+.bc-recent .rc-name,.scan-recent .rc-name{display:block;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;unicode-bidi:isolate}
+.bc-recent .rc-code,.scan-recent .rc-code{display:block;direction:ltr;text-align:start;font-size:11px;color:#B9BFC5;font-variant-numeric:tabular-nums;letter-spacing:.4px;unicode-bidi:isolate}
+@media (prefers-reduced-motion:reduce){#attention-box,.install-banner{transition:none}}
+
+/* Round 10 (B2): nav-active control lift + improvement cosmetics */
+#map.nav-active .leaflet-bottom.leaflet-left{bottom:calc(var(--nav-h) + 118px)}
+#map.nav-active .attr-pill{bottom:calc(var(--nav-h) + 118px)}
+.store-card.is-closed{opacity:.65}
+.price-drop-chip{margin-inline-start:5px}
+#recent-searches{flex-wrap:wrap}
+.search-match{color:var(--primary-d);font-weight:800}
+
+/* Round 10 (D): scanner hint-closer pill + stalled frame state */
+.barcode-hint-closer{background:rgba(235,91,56,.92);color:#fff;border-radius:999px;padding:7px 14px;font-weight:800;font-size:13px;text-align:center;max-width:min(320px,calc(100vw - 48px));margin-inline:auto}
+.barcode-frame.scan-stalled{border-color:#ffb020}
+.barcode-frame.scan-stalled .corner,.barcode-frame.scan-stalled span{border-color:#ffb020}
+.scan-actions{display:flex;gap:10px;align-items:stretch}
+.scan-actions .scan-action{flex:1 1 0;min-width:0}
+
+/* ── Icon system (round 10 F) ── */
+.ic{width:20px;height:20px;flex:none;vertical-align:-0.22em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ic-sm{width:16px;height:16px}.ic-lg{width:24px;height:24px}.ic-xl{width:32px;height:32px}
+.ic-title{display:inline-flex;align-items:center;gap:8px;min-width:0}
+[dir="rtl"] .ic-flip{transform:scaleX(-1)}
+.btn-soft,.btn-sm,.btn-admin,.btn-ghost,.chip-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.btn-dashed{display:flex;align-items:center;justify-content:center;gap:6px}
+.f-label{display:flex;align-items:center;gap:7px}
+.f-section{display:flex;align-items:center;gap:7px}
+.page-title{display:flex;align-items:center;gap:8px}
+.pill-btn .ic-filled{display:none}
+.pill-btn.active .ic-filled{display:block}
+.pill-btn.active .ic-outline{display:none}
+.sheet-x{width:44px;height:44px}
+.pass-eye{display:flex;align-items:center;justify-content:center;width:40px;height:40px}
+.btn-icon-sm{display:inline-flex;align-items:center;justify-content:center;min-width:40px;min-height:40px}
+.fav-remove{min-width:40px;min-height:40px}
+.qty-btn{width:44px;height:44px}
+.empty .big .ic{width:44px;height:44px}
+.star-btn .ic{width:30px;height:30px}
+.stars-select.small .star-btn .ic{width:24px;height:24px}
+.like-ico .ic{width:19px;height:19px}
+.group-ico .ic{width:30px;height:30px}
+.posts-group-ico .ic{width:22px;height:22px}
+.cat-cell .ico .ic{width:22px;height:22px}
+.store-thumb .ic,.drawer-ico .ic,.prod-thumb .ic,.fav-ico .ic,.inv-thumb .ic,.offer-thumb .ic{width:24px;height:24px}
+.pd-img-ph .ic{width:40px;height:40px}
+.pin-bubble{color:var(--primary)}
+.pin-bubble.open,.pin-bubble.closed,.pin-bubble.selected{color:#fff}
+.pin-bubble .ic{width:18px;height:18px}
+.badge .ic,.trust-tag .ic{width:13px;height:13px}
+.store-meta .ic,.drawer-meta .ic,.fav-addr .ic{width:13px;height:13px}
+.btn-prod-wa .ic{width:18px;height:18px}
+.post-act .ic{width:17px;height:17px}
+.btn-fav .ic{width:22px;height:22px}
+.star-btn{display:inline-flex;align-items:center;justify-content:center}
+.star-btn.on .ic{color:var(--amber)}
+.stars-ic,.star-half{display:inline-flex;vertical-align:-0.15em}
+.stars-ic .ic,.star-half .ic{width:100%;height:100%;color:var(--amber)}
+.stars-ic.dim{opacity:.35}
+.star-half{position:relative}
+.star-half-fill{display:block;position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
+.star-half-fill .ic{width:100%;height:100%}
+
+/* Round 10 integration: hide upload-zone placeholder once a preview shows */
+.upload-zone:has(> img:not([hidden]))>*:not(img){display:none}

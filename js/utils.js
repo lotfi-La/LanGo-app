@@ -1,4 +1,5 @@
 // LanGo v2 — utilities
+import { icon } from './icons.js';
 export const $ = id => document.getElementById(id);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -196,11 +197,12 @@ export function sparklineSVG(points, w = 260, h = 54) {
 
 export function starsHTML(avg, size = 13) {
   const full = Math.floor(avg), half = avg - full >= 0.5;
+  const st = `style="width:${size}px;height:${size}px"`;
   let h = '';
   for (let i = 1; i <= 5; i++) {
-    if (i <= full) h += `<span style="font-size:${size}px">⭐</span>`;
-    else if (i === full + 1 && half) h += `<span style="font-size:${size}px">🌟</span>`;
-    else h += `<span style="font-size:${size}px;opacity:.25">⭐</span>`;
+    if (i <= full) h += `<span class="stars-ic" ${st}>${icon('star-filled')}</span>`;
+    else if (i === full + 1 && half) h += `<span class="star-half" ${st}>${icon('star')}<span class="star-half-fill">${icon('star-filled')}</span></span>`;
+    else h += `<span class="stars-ic dim" ${st}>${icon('star')}</span>`;
   }
   return h;
 }

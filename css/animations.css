@@ -1,0 +1,239 @@
+/* ════════════════════════════════════════════════════════════════════
+   LanGo — animation layer (round 10, workstream E)
+   Motion design grounded in established systems, not decoration:
+   • Material Design 3 motion: standard easing cubic-bezier(.2,0,0,1),
+     emphasized decelerate cubic-bezier(.05,.7,.1,1), emphasized
+     accelerate cubic-bezier(.3,0,.8,.15); duration tokens short
+     120–200ms / medium 250–350ms; shared-axis tab transitions.
+   • Apple HIG / iOS sheets: spring-like settle cubic-bezier(.32,.72,0,1).
+   • Instagram: heart pop, tab crossfade+slide, skeleton shimmer.
+   • Airbnb/Uber: card press .98, pin drop with settle.
+   • Disney (Illusion of Life): slow-in/slow-out everywhere, staging
+     (staggered entrances, one focal motion), follow-through (settle,
+     never stop dead). No linear motion, no gratuitous loops.
+   • Stripe/Apple Pay: success checkmark stroke-draw.
+   Perf budget: transform/opacity ONLY (plus stroke-dashoffset on the
+   tiny check SVG). No width/height/top/left/margin/box-shadow/filter
+   animation. will-change only on an open sheet. No new libraries.
+   Safety: no state depends on animationend/transitionend; all JS
+   state stays timer-driven. prefers-reduced-motion disables every
+   decorative animation below (instant state changes preserved).
+   ════════════════════════════════════════════════════════════════════ */
+:root{
+  --ease-standard:cubic-bezier(.2,0,0,1);          /* M3 standard */
+  --ease-emph-decel:cubic-bezier(.05,.7,.1,1);     /* M3 emphasized decelerate */
+  --ease-emph-accel:cubic-bezier(.3,0,.8,.15);     /* M3 emphasized accelerate */
+  --ease-sheet:cubic-bezier(.32,.72,0,1);          /* iOS sheet settle */
+  --ease-heart:cubic-bezier(.34,1.56,.64,1);       /* spring overshoot (heart only) */
+  --dur-press:120ms; --dur-short:200ms; --dur-med:300ms;
+}
+
+/* ── 1. Press feedback (Airbnb/Uber card press .98; M3 short token) ──
+   Communicates: "your tap registered" — instant tactile feedback. */
+.btn-primary,.btn-soft,.btn-ghost,.btn-wa,.btn-join,.btn-nav,.btn-call,
+.btn-share,.btn-soft2,.btn-sm,.btn-admin,.btn-dashed,.btn-danger,.btn-rate,
+.btn-seller,.btn-prod-wa,.chip,.chip-toggle,.seg-btn,.pill-btn,.icon-btn,
+.fab,.sheet-x,.menu-row,.cat-cell,.offer-chip,.post-act,.btn-like,.btn-fav,
+.qty-btn,.layer-opt,.loc-banner-btn,.btn-filters-labeled,.star-btn,
+.icon-pick,.btn-icon-sm,.btn-del-sm,.store-card,.prod-card,.group-card,
+.offer-card,.fav-card,.comp-card,.also-card,.mentioned-card{
+  transition:transform var(--dur-press) var(--ease-standard),
+             background-color .18s var(--ease-standard),
+             color .18s var(--ease-standard),
+             border-color .18s var(--ease-standard)}
+.btn-primary:not(:disabled):active,.btn-join:not(:disabled):active,
+.btn-wa:not(:disabled):active,.btn-nav:not(:disabled):active,
+.chip:active,.chip-toggle:active,.seg-btn:active,.pill-btn:active,
+.fab:active,.cat-cell:active,.offer-chip:active,.post-act:active,
+.btn-soft:active,.btn-ghost:active,.icon-btn:active,.sheet-x:active{
+  transform:scale(.96)}
+.store-card:active,.prod-card:active,.offer-card:active,.fav-card:active,
+.comp-card:active,.also-card:active,.menu-row:active,.mentioned-card:active{
+  transform:scale(.98)}
+.star-btn:active{transform:scale(.88)}
+
+/* ── 2. Card entrance (M3 emphasized decelerate; Disney staging via
+   30ms stagger on the first 8, follow-through settle at 60%).
+   Communicates: new content arrived, in reading order.
+   fill-mode:backwards (not forwards) so :active/:hover transforms
+   stay live after the entrance ends. Transform/opacity only → no
+   layout shift. Runs once per insert. ── */
+@keyframes cardIn{
+  0%{opacity:0;transform:translateY(10px)}
+  60%{opacity:1}
+  100%{opacity:1;transform:translateY(0)}}
+.store-card,.prod-card,.group-card,.post-card,.offer-card,.fav-card,
+.comp-card,.also-card{
+  animation:cardIn var(--dur-med) var(--ease-emph-decel) backwards;
+  animation-delay:var(--card-d,0ms)}
+.store-card:nth-child(2),.prod-card:nth-child(2),.group-card:nth-child(2),
+.post-card:nth-child(2),.offer-card:nth-child(2),.fav-card:nth-child(2),
+.comp-card:nth-child(2),.also-card:nth-child(2){--card-d:30ms}
+.store-card:nth-child(3),.prod-card:nth-child(3),.group-card:nth-child(3),
+.post-card:nth-child(3),.offer-card:nth-child(3),.fav-card:nth-child(3),
+.comp-card:nth-child(3),.also-card:nth-child(3){--card-d:60ms}
+.store-card:nth-child(4),.prod-card:nth-child(4),.group-card:nth-child(4),
+.post-card:nth-child(4),.offer-card:nth-child(4),.fav-card:nth-child(4),
+.comp-card:nth-child(4),.also-card:nth-child(4){--card-d:90ms}
+.store-card:nth-child(5),.prod-card:nth-child(5),.group-card:nth-child(5),
+.post-card:nth-child(5),.offer-card:nth-child(5),.fav-card:nth-child(5),
+.comp-card:nth-child(5),.also-card:nth-child(5){--card-d:120ms}
+.store-card:nth-child(6),.prod-card:nth-child(6),.group-card:nth-child(6),
+.post-card:nth-child(6),.offer-card:nth-child(6),.fav-card:nth-child(6),
+.comp-card:nth-child(6),.also-card:nth-child(6){--card-d:150ms}
+.store-card:nth-child(7),.prod-card:nth-child(7),.group-card:nth-child(7),
+.post-card:nth-child(7),.offer-card:nth-child(7),.fav-card:nth-child(7),
+.comp-card:nth-child(7),.also-card:nth-child(7){--card-d:180ms}
+.store-card:nth-child(8),.prod-card:nth-child(8),.group-card:nth-child(8),
+.post-card:nth-child(8),.offer-card:nth-child(8),.fav-card:nth-child(8),
+.comp-card:nth-child(8),.also-card:nth-child(8){--card-d:210ms}
+
+/* ── 3. Sheets (iOS/Airbnb spring settle on open, M3 emphasized
+   accelerate on close; snap height/border-radius transitions kept
+   exactly as app.css had them). Communicates: spatial continuity —
+   the sheet comes from below and settles, never teleports.
+   will-change only while open (perf budget). ── */
+.sheet{transition:transform 260ms var(--ease-emph-accel),
+  opacity var(--dur-short) var(--ease-standard),visibility 260ms,
+  height var(--dur-med) var(--ease-sheet),border-radius var(--dur-med) var(--ease-standard)}
+.sheet.open{transition:transform 340ms var(--ease-sheet),
+  opacity var(--dur-short) var(--ease-standard),visibility 340ms,
+  height var(--dur-med) var(--ease-sheet),border-radius var(--dur-med) var(--ease-standard);
+  will-change:transform}
+.sheet.dragging{transition:none}
+.sheet-backdrop{transition:opacity var(--dur-short) var(--ease-standard)}
+
+/* ── 4. Tab switch (M3 shared-axis: slide + fade along the axis of
+   travel; Instagram tab crossfade). Redefines app.css tabInNext/Prev
+   keyframes with emphasized decelerate. Nav icon pop on activation
+   (follow-through: icon settles into the active pill). ── */
+@keyframes tabInNext{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@keyframes tabInPrev{from{opacity:0;transform:translateX(-18px)}to{opacity:1;transform:none}}
+.screen.tab-anim-next{animation:tabInNext 280ms var(--ease-emph-decel)}
+.screen.tab-anim-prev{animation:tabInPrev 280ms var(--ease-emph-decel)}
+.pill-btn .pill-ico{display:inline-block}
+@keyframes navIcoPop{0%{transform:scale(.8)}55%{transform:scale(1.18)}100%{transform:scale(1)}}
+.pill-btn.active .pill-ico{animation:navIcoPop 240ms var(--ease-emph-decel)}
+
+/* ── 5. Toast (M3 container transform: rises + fades from the nav
+   edge it belongs to). Success checkmark: Stripe/Apple Pay
+   stroke-draw, wired by ui.js (adds .toast-success + inline SVG
+   when a toast message carries ✅). ── */
+.toast{transition:transform 260ms var(--ease-emph-decel),opacity var(--dur-short) var(--ease-standard)}
+.net-toast{transition:transform 320ms var(--ease-emph-decel)}
+.toast-check{display:inline-flex;vertical-align:-3px;margin-inline-end:6px}
+.toast-check svg{display:block}
+.toast-check .tc-circle{stroke-dasharray:63;stroke-dashoffset:63;animation:tcDraw 320ms var(--ease-emph-decel) forwards}
+.toast-check .tc-tick{stroke-dasharray:14;stroke-dashoffset:14;animation:tcDraw 180ms var(--ease-emph-decel) 160ms forwards}
+@keyframes tcDraw{to{stroke-dashoffset:0}}
+
+/* ── 6. Skeleton shimmer (Instagram pattern; transform-only sweep on
+   the existing ::after — app.css already moved it off
+   background-position; this retimes it to a slow-in/out sweep and
+   pauses it when the tab is hidden via body.anim-paused). ── */
+.skeleton::after{animation:shimmerX 1.2s cubic-bezier(.4,0,.2,1) infinite}
+body.anim-paused .skeleton::after,
+body.anim-paused .scan-line,
+body.anim-paused .barcode-frame .bc,
+body.anim-paused #ai-working .sheet-sub::after{animation-play-state:paused}
+
+/* ── 7. Map pins (Airbnb pin drop: inner .map-pin only — Leaflet owns
+   the marker icon's transform and is never touched). Drop + settle
+   overshoot = follow-through. Clusters pop in place. ── */
+@keyframes pinDrop{
+  0%{opacity:0;transform:translateY(-14px) scale(.9)}
+  60%{opacity:1;transform:translateY(2px) scale(1.03)}
+  100%{opacity:1;transform:translateY(0) scale(1)}}
+.map-pin{animation:pinDrop 320ms var(--ease-emph-decel) backwards}
+@keyframes clusterPop{0%{opacity:0;transform:scale(.6)}70%{transform:scale(1.08)}100%{opacity:1;transform:scale(1)}}
+.pin-cluster{animation:clusterPop 260ms var(--ease-emph-decel) backwards}
+@keyframes userDotIn{from{opacity:0;transform:scale(.5)}to{opacity:1;transform:scale(1)}}
+.user-dot{animation:userDotIn 240ms var(--ease-emph-decel) backwards}
+
+/* ── 8. Favourite / like heart pop (Instagram double-tap heart:
+   scale .7 → 1.25 → .95 → 1 with spring overshoot). Defines the
+   `pop` keyframes app.css referenced (.btn-fav.popping,
+   .btn-like.popping .like-ico) but never defined — those pops
+   previously did nothing. ── */
+@keyframes pop{
+  0%{transform:scale(.7)}45%{transform:scale(1.25)}
+  70%{transform:scale(.95)}100%{transform:scale(1)}}
+.btn-fav.popping{animation:pop 350ms var(--ease-heart)}
+.btn-like.popping .like-ico{animation:pop 350ms var(--ease-heart)}
+
+/* ── 9. Scanner (staging: corners breathe slowly to say "aim here";
+   scan line retimed transform-only — replaces app.css's `top`
+   animation, same 1.8s sweep). Success flash hook:
+   .scan-success-flash on .barcode-frame (barcode agent/parent to
+   toggle; remove after ~600ms by timer, never animationend). ── */
+@keyframes scanY{0%,100%{transform:translateY(0)}50%{transform:translateY(144px)}}
+.scan-line{top:9px;animation:scanY 1.8s cubic-bezier(.45,0,.55,1) infinite}
+@keyframes bcPulse{from{opacity:.55}to{opacity:1}}
+.barcode-frame .bc{animation:bcPulse 1.6s var(--ease-standard) infinite alternate}
+.barcode-frame.scan-stalled .bc{border-color:var(--amber,#E8A100);animation:none;opacity:1}
+.barcode-frame.scan-success-flash::after{content:'';position:absolute;inset:0;
+  border-radius:12px;background:rgba(34,168,92,.28);animation:scanFlash 500ms var(--ease-emph-decel) forwards}
+@keyframes scanFlash{from{opacity:1}to{opacity:0}}
+.barcode-frame.scan-success-flash .bc{border-color:#22A85C;animation:bcFlash 450ms var(--ease-emph-decel)}
+@keyframes bcFlash{0%{transform:scale(1.18);opacity:1}100%{transform:scale(1);opacity:1}}
+
+/* ── 10. AI extraction progress (shimmer sweep across the working
+   label; transform-only, pauses when hidden; container is
+   display:none via [hidden] when idle so it costs nothing). ── */
+#ai-working .sheet-sub{position:relative;overflow:hidden}
+#ai-working .sheet-sub::after{content:'';position:absolute;inset:0;
+  background:linear-gradient(90deg,transparent,rgba(235,91,56,.14),transparent);
+  transform:translateX(-100%);animation:shimmerX 1.2s cubic-bezier(.4,0,.2,1) infinite}
+
+/* ── 11. Image fade-in (opacity only over neutral placeholder boxes;
+   containers already have fixed aspect/background in app.css —
+   background added here where missing: cover banner, post/group
+   images, carousel slides). Active only under html.js-anim (set by
+   ui.js); ui.js adds .img-loaded on load. A 600ms CSS fallback
+   fades opacity to 1 regardless, so a missed load event can never
+   strand an invisible image. ── */
+.cover-banner,.pd-slide{background:var(--surface-2)}
+.post-img,.group-cover,#group-cover{background:var(--surface-2)}
+html.js-anim .store-thumb img,html.js-anim .prod-thumb img,
+html.js-anim .offer-thumb img,html.js-anim .drawer-ico img,
+html.js-anim .cover-banner img,html.js-anim .pd-img,
+html.js-anim .pd-slide img,html.js-anim .post-img,
+html.js-anim .group-cover,html.js-anim #group-cover,
+html.js-anim .fav-ico img,html.js-anim .inv-thumb img,
+html.js-anim .admin-thumb img{
+  opacity:0;transition:opacity var(--dur-short) var(--ease-standard);
+  animation:imgFallback var(--dur-short) var(--ease-standard) 600ms forwards}
+html.js-anim .store-thumb img.img-loaded,html.js-anim .prod-thumb img.img-loaded,
+html.js-anim .offer-thumb img.img-loaded,html.js-anim .drawer-ico img.img-loaded,
+html.js-anim .cover-banner img.img-loaded,html.js-anim .pd-img.img-loaded,
+html.js-anim .pd-slide img.img-loaded,html.js-anim .post-img.img-loaded,
+html.js-anim .group-cover.img-loaded,html.js-anim #group-cover.img-loaded,
+html.js-anim .fav-ico img.img-loaded,html.js-anim .inv-thumb img.img-loaded,
+html.js-anim .admin-thumb img.img-loaded{opacity:1}
+@keyframes imgFallback{to{opacity:1}}
+
+/* ── Reduced motion: every decorative animation above off; state
+   changes stay instant (JS timers unchanged). ── */
+@media (prefers-reduced-motion:reduce){
+  .store-card,.prod-card,.group-card,.post-card,.offer-card,.fav-card,
+  .comp-card,.also-card,.map-pin,.pin-cluster,.user-dot,
+  .pill-btn.active .pill-ico,.btn-fav.popping,.btn-like.popping .like-ico,
+  .screen.tab-anim-next,.screen.tab-anim-prev{animation:none}
+  .skeleton::after,.scan-line,.barcode-frame .bc,
+  #ai-working .sheet-sub::after,.toast-check .tc-circle,
+  .toast-check .tc-tick,.barcode-frame.scan-success-flash::after,
+  .barcode-frame.scan-success-flash .bc{animation:none}
+  .toast-check .tc-circle,.toast-check .tc-tick{stroke-dashoffset:0}
+  .sheet,.sheet.open,.sheet-backdrop,.toast,.net-toast,
+  .btn-primary,.btn-soft,.btn-ghost,.btn-wa,.btn-join,.chip,.chip-toggle,
+  .seg-btn,.pill-btn,.icon-btn,.fab,.sheet-x,.menu-row,.cat-cell,
+  .store-card,.prod-card,.group-card,.offer-card,.fav-card,.comp-card{
+    transition:none}
+  html.js-anim .store-thumb img,html.js-anim .prod-thumb img,
+  html.js-anim .offer-thumb img,html.js-anim .drawer-ico img,
+  html.js-anim .cover-banner img,html.js-anim .pd-img,
+  html.js-anim .pd-slide img,html.js-anim .post-img,
+  html.js-anim .group-cover,html.js-anim #group-cover,
+  html.js-anim .fav-ico img,html.js-anim .inv-thumb img,
+  html.js-anim .admin-thumb img{opacity:1;transition:none;animation:none}
+}
