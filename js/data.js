@@ -128,13 +128,40 @@ class FirebaseData {
      anonymous account (same uid) so group ownership survives. */
   async ensureAuth() {
     if (!this.A) await new Promise(res => this._whenReady(res));
-    if (this.auth?.currentUser) return this.auth.currentUser.uid;
+    const cur = this.auth?.currentUser;
+    if (cur) {
+      // Await a usable ID token so the RTDB connection is authenticated
+      // with THIS user before any write (right after sign-out/sign-in the
+      // connection can lag the auth state and writes hit PERMISSION_DENIED).
+      await cur.getIdToken().catch(() => {});
+      return cur.uid;
+    }
     if (!this._anonPromise) {
-      this._anonPromise = this.A.signInAnonymously(this.auth)
-        .then(c => c.user.uid)
-        .finally(() => { this._anonPromise = null; });
+      this._anonPromise = (async () => {
+        const c = await this.A.signInAnonymously(this.auth);
+        await c.user.getIdToken(true); // force fresh token → connection re-auths now
+        // Wait until auth state has settled on the new user (bounded).
+        await new Promise(res => {
+          const un = this.A.onAuthStateChanged(this.auth, u => { if (u && u.uid === c.user.uid) { un(); res(); } });
+          setTimeout(() => { un(); res(); }, 1500);
+        });
+        return c.user.uid;
+      })().finally(() => { this._anonPromise = null; });
     }
     return this._anonPromise;
+  }
+  /* Run a rules-guarded write; on PERMISSION_DENIED force a token refresh
+     and retry once (covers the post-sign-out connection re-auth lag). */
+  async _withAuthRetry(fn) {
+    try { return await fn(); }
+    catch (e) {
+      if (!/PERMISSION_DENIED|permission denied/i.test(`${e?.code || ''} ${e?.message || ''}`)) throw e;
+      const u = this.auth?.currentUser;
+      if (u) await u.getIdToken(true).catch(() => {});
+      else await this.ensureAuth();
+      await new Promise(r => setTimeout(r, 350));
+      return fn();
+    }
   }
   async isAdmin(uid) {
     if (!uid || !this.D) return false;
@@ -247,21 +274,26 @@ class FirebaseData {
   }
   async createGroup(data) {
     const { ref, push, set } = this.D;
-    const me = await this.ensureAuth(); // rules: groups/$gid requires owner === auth.uid
-    const gid = push(ref(this.db, 'groups'), { ...data, owner: me }).key;
-    await set(ref(this.db, `groups/${gid}/members/${me}`), true);
-    return gid;
+    return this._withAuthRetry(async () => {
+      const me = await this.ensureAuth(); // rules: groups/$gid requires owner === auth.uid
+      const gref = push(ref(this.db, 'groups'));
+      await set(gref, { ...data, owner: me }); // awaited: members write must see the group
+      await set(ref(this.db, `groups/${gref.key}/members/${me}`), true);
+      return gref.key;
+    });
   }
   async joinGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`), true); }
   async leaveGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`)); }
   async deleteGroup(gid) {
-    await this.ensureAuth();
-    await Promise.all([
-      this.D.remove(this.D.ref(this.db, `groups/${gid}`)),
-      this.D.remove(this.D.ref(this.db, `community/${gid}`))
-    ]);
+    return this._withAuthRetry(async () => {
+      await this.ensureAuth();
+      await Promise.all([
+        this.D.remove(this.D.ref(this.db, `groups/${gid}`)),
+        this.D.remove(this.D.ref(this.db, `community/${gid}`))
+      ]);
+    });
   }
-  async updateGroup(gid, patch) { await this.ensureAuth(); await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }
+  async updateGroup(gid, patch) { return this._withAuthRetry(async () => { await this.ensureAuth(); await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }); }
   async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`), { alias: alias || '', ts: Date.now() }); }
   async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`)); }
   async approveJoin(gid, uid) {

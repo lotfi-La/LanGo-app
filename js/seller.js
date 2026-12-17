@@ -747,8 +747,11 @@ async function onAiFile(file) {
     $('ai-error-msg').textContent = byCode[e?.code] || e?.userMessage || t.aiErrGeneric;
     const det = $('ai-error-detail');
     if (det) {
-      det.textContent = e?.detail ? `${t.aiErrDetails}: ${e.detail}` : '';
-      det.hidden = !e?.detail;
+      // The detail line must ALWAYS render on failure: stage + SDK code +
+      // HTTP status + message, so live failures are diagnosable on sight.
+      const detailText = e?.detail || `${e?.stage ? `stage=${e.stage} ` : ''}[${e?.code || 'AI_UNKNOWN'}] ${e?.message || String(e || '')}`.trim();
+      det.textContent = `${t.aiErrDetails}: ${detailText}`;
+      det.hidden = false;
     }
     $('ai-error').hidden = false;
   } finally { $('ai-working').hidden = true; }

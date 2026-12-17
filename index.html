@@ -756,6 +756,7 @@
     <label class="f-label"><span data-i18n="groupRules">قوانين المجموعة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label>
     <textarea class="f-input" id="g-rules" rows="3" maxlength="1000"></textarea>
     <button class="btn-primary big" id="btn-create-group-submit" data-i18n="createGroup">إنشاء مجموعة</button>
+    <button class="btn-danger big" id="btn-delete-group" data-i18n="delGroup" hidden>🗑️ حذف المجموعة</button>
   </div>
 </section>
 
@@ -889,6 +890,7 @@
   <div class="ie-stage" id="ie-stage">
     <canvas id="ie-canvas"></canvas>
     <div class="ie-grid" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <div class="ie-loading" id="ie-loading" hidden><span class="spinner"></span><span data-i18n="imgEditLoading">جارٍ تحميل الصورة…</span></div>
   </div>
   <div class="ie-hint" data-i18n="imgEditHint">اسحب الصورة لتحريكها، وقرّب بإصبعين أو بالمنزلق</div>
   <div class="ie-aspects" id="ie-aspects">

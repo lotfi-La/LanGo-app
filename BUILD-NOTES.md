@@ -274,3 +274,23 @@ sheet/tab 60 fps before and after.
     building/services/sports added). Demo seed +2 stores (appliances, cars).
 
 Languages es/hi/zh: PARKED per Lotfi («ذو فيما بعد») — next stage after publish.
+
+Round 5 (17 Dec 2026, live-verification fixes; SW lango-v2.1.3; tests 127/127):
+13. AI App Check diagnostics: token prefetch (getToken standard, 3 attempts
+    backoff) before the first model call; token modes standard → limited-use;
+    stage-tagged errors (appcheck-token / model-call / sdk-load) and the UI
+    تفاصيل line ALWAYS renders stage + SDK code + HTTP status + message.
+    If live extraction still fails, the detail line names the exact stage —
+    check App Check metrics (invalid requests) + Enterprise key domains.
+14. Group delete: «حذف المجموعة» in the edit form for owner/admin (confirm;
+    removes groups/$gid + community/$gid). Guest-create timing: ensureAuth
+    awaits a forced ID-token refresh + auth-state settle, createGroup awaits
+    the group write before members, and PERMISSION_DENIED retries once after
+    token refresh (post-sign-out connection re-auth lag).
+15. Tab swipe: Pointer Events for mouse/pen drags (capture, selection
+    suppressed while dragging, interactive controls excluded, map edge rule
+    kept), wrap-around unchanged.
+16. Image editor: overlay opens IMMEDIATELY on pick (loading state), decode
+    chain createImageBitmap(orientation) → createImageBitmap → Image; decode
+    failure keeps the overlay with an error state («بدون قص»/cancel) — never
+    a silent fall-through to auto-processing.

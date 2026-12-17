@@ -56,10 +56,11 @@ const USER_MESSAGES = {
 
 export function userMessageFor(code) { return USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE; }
 
-/** Raw, diagnosable one-liner for a failure: SDK code + HTTP status + message head. */
+/** Raw, diagnosable one-liner for a failure: stage + SDK code + HTTP status + message head. */
 export function errorDetail(err) {
   if (!err) return '';
-  const raw = `${err.code ? `[${err.code}] ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
+  const status = httpStatus(err);
+  const raw = `${err.stage ? `stage=${err.stage} ` : ''}${err.code ? `[${err.code}] ` : ''}${status ? `HTTP ${status} ` : ''}${err.message || String(err)}`.replace(/\s+/g, ' ').trim();
   return raw.length > 240 ? raw.slice(0, 240) + '…' : raw;
 }
 
@@ -67,8 +68,16 @@ function aiError(code, detail, cause) {
   const e = new Error(detail || code);
   e.code = code;
   e.userMessage = USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE;
+  e.stage = cause?.stage || e.stage;
   e.detail = cause !== undefined ? errorDetail(cause) : errorDetail(e);
+  if (!e.detail) e.detail = `[${code}] ${e.message}`;
   if (cause !== undefined) e.cause = cause;
+  return e;
+}
+
+function stageError(stage, cause) {
+  const e = cause instanceof Error ? cause : new Error(String(cause || stage));
+  if (!e.stage) e.stage = stage;
   return e;
 }
 
@@ -305,7 +314,7 @@ function buildResponseSchema(aiMod, rootKind) {
 /* ───────────────────────── live Firebase AI Logic ───────────────────────── */
 
 const moduleCache = new Map();   // version -> Promise<{aiMod, acMod}>
-const appCheckDone = new WeakSet();
+const appCheckByApp = new WeakMap(); // app -> AppCheck instance
 let modelCache = null;           // {key, promise}
 
 function loadSdk(version) {
@@ -322,18 +331,44 @@ function loadSdk(version) {
 }
 
 function initAppCheckOnce(acMod, app, siteKey) {
-  if (!siteKey || appCheckDone.has(app)) return;
+  if (!siteKey) return null;
+  if (appCheckByApp.has(app)) return appCheckByApp.get(app);
   // App Check registration uses reCAPTCHA Enterprise (Fraud Defense);
   // Classic v3 is deprecated in the console.
   const Provider = acMod.ReCaptchaEnterpriseProvider;
   if (typeof Provider !== 'function') {
-    throw new Error('ReCaptchaEnterpriseProvider is not exported by this firebase-app-check build.');
+    throw stageError('appcheck-init', new Error('ReCaptchaEnterpriseProvider is not exported by this firebase-app-check build.'));
   }
-  acMod.initializeAppCheck(app, {
+  const instance = acMod.initializeAppCheck(app, {
     provider: new Provider(siteKey),
     isTokenAutoRefreshEnabled: true
   });
-  appCheckDone.add(app);
+  appCheckByApp.set(app, instance);
+  return instance;
+}
+
+/**
+ * Exchange a real App Check token BEFORE the first model call, with
+ * retry+backoff. This eliminates two live failure modes: (a) the model
+ * call racing the reCAPTCHA script load / first token exchange, and
+ * (b) token-exchange errors being reported as opaque model failures.
+ * Failures throw stage-tagged ('appcheck-token') so the UI تفاصيل line
+ * names the exact stage, SDK code and HTTP status.
+ */
+async function prefetchAppCheckToken(acMod, app, siteKey) {
+  const instance = initAppCheckOnce(acMod, app, siteKey);
+  if (!instance || typeof acMod.getToken !== 'function') return;
+  const delays = [0, 400, 1200];
+  let lastErr = null;
+  for (const delay of delays) {
+    if (delay) await new Promise(r => setTimeout(r, delay));
+    try {
+      const res = await acMod.getToken(instance, false); // standard token warms the exchange
+      if (res?.token) return;
+      lastErr = new Error('App Check returned an empty token.');
+    } catch (e) { lastErr = e; }
+  }
+  throw stageError('appcheck-token', lastErr || new Error('App Check token exchange failed.'));
 }
 
 function makeModel(aiMod, app, modelName, schema, useLimitedUseTokens) {
@@ -357,9 +392,12 @@ async function buildModel(opts, modelName, rootKind, useLimitedUseTokens) {
       const { aiMod, acMod } = await loadSdk(version);
       const schema = rootKind === 'none' ? undefined : buildResponseSchema(aiMod, rootKind);
       try {
-        initAppCheckOnce(acMod, opts.firebaseApp, opts.appCheckSiteKey);
+        await prefetchAppCheckToken(acMod, opts.firebaseApp, opts.appCheckSiteKey);
         return makeModel(aiMod, opts.firebaseApp, modelName, schema, useLimitedUseTokens);
       } catch (directErr) {
+        // A token-stage failure is not a module-copy problem — do not mask
+        // it behind the secondary-app fallback; surface it as-is.
+        if (directErr?.stage === 'appcheck-token') throw directErr;
         // The gstatic bundles import their own same-version firebase-app.js,
         // so their components cannot register on an app created by a
         // different module copy (e.g. the vendored 10.12.2). Fall back to a
@@ -369,15 +407,16 @@ async function buildModel(opts, modelName, rootKind, useLimitedUseTokens) {
         let secondary;
         try { secondary = appMod.getApp('lango-ai'); }
         catch { secondary = appMod.initializeApp(opts.firebaseApp.options, 'lango-ai'); }
-        initAppCheckOnce(acMod, secondary, opts.appCheckSiteKey);
+        await prefetchAppCheckToken(acMod, secondary, opts.appCheckSiteKey);
         return makeModel(aiMod, secondary, modelName, schema, useLimitedUseTokens);
       }
     } catch (e) {
       lastErr = e;
       moduleCache.delete(version); // allow a later retry to reload
+      if (e?.stage === 'appcheck-token') break; // token exchange is version-independent
     }
   }
-  throw lastErr || new Error('Firebase AI SDK failed to load.');
+  throw stageError(lastErr?.stage || 'sdk-load', lastErr || new Error('Firebase AI SDK failed to load.'));
 }
 
 function getModel(opts, modelName, rootKind, useLimitedUseTokens) {
@@ -398,8 +437,10 @@ export function classifyError(err) {
   const msg = `${err?.code || ''} ${err?.message || err || ''}`.toLowerCase();
   const status = httpStatus(err);
   // App Check first: token failures can carry 401/403/404 noise.
-  if (msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check') || msg.includes('recaptcha')
-    || msg.includes('token exchange') || msg.includes('invalid site key')) return 'AI_APPCHECK';
+  if (err?.stage === 'appcheck-token' || err?.stage === 'appcheck-init'
+    || msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check') || msg.includes('recaptcha')
+    || msg.includes('token exchange') || msg.includes('invalid site key')
+    || msg.includes('fetch-status-error') || msg.includes('fetch status') || msg.includes('initial-throttle')) return 'AI_APPCHECK';
   if (msg.includes('user location is not supported') || msg.includes('location is not supported') || msg.includes('not available in your country')) return 'AI_REGION';
   if (msg.includes('service_disabled') || msg.includes('has not been used') || msg.includes('api has not been enabled')
     || msg.includes('api key not valid') || msg.includes('api_key_invalid') || msg.includes('api key not found')
@@ -446,10 +487,15 @@ export function parseAiText(text) {
 async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens, secondChance = false) {
   const model = await getModel(opts, modelName, rootKind, useLimitedUseTokens);
   const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind === 'object' ? 'object' : 'array', secondChance);
-  const result = await Promise.race([
-    model.generateContent([prompt, { inlineData: inline }]),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('AI request timed out.')), AI_TIMEOUT_MS))
-  ]);
+  let result;
+  try {
+    result = await Promise.race([
+      model.generateContent([prompt, { inlineData: inline }]),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('AI request timed out.')), AI_TIMEOUT_MS))
+    ]);
+  } catch (e) {
+    throw stageError('model-call', e);
+  }
   const text = result?.response?.text?.();
   return parseAiText(text);
 }
@@ -483,9 +529,10 @@ async function extractLive(file, opts) {
   const inline = opts.inlineData || await fileToInlineData(file);
   const primary = opts.model || DEFAULT_AI_MODEL;
   const modelChain = [primary, ...AI_MODEL_CHAIN].filter((m, i, a) => a.indexOf(m) === i);
-  // Limited-use App Check tokens first (stronger); if the token path itself
-  // is rejected, retry the whole chain once with standard tokens.
-  const tokenModes = opts.appCheckSiteKey ? [true, false] : [false];
+  // Standard App Check tokens first (matches Basic enforcement and the
+  // prefetched exchange); if the token path itself is rejected, retry the
+  // whole chain once with limited-use tokens.
+  const tokenModes = opts.appCheckSiteKey ? [false, true] : [false];
   let lastErr = null;
   for (const useLimitedUseTokens of tokenModes) {
     for (const modelName of modelChain) {
@@ -497,7 +544,7 @@ async function extractLive(file, opts) {
         lastErr = e;
         console.error('[LanGo AI] model', modelName, useLimitedUseTokens ? '(limited-use tokens)' : '(standard tokens)', 'failed:', errorDetail(e));
         const cls = classifyError(e);
-        if (cls === 'AI_APPCHECK' && useLimitedUseTokens) break; // retry chain with standard tokens
+        if (cls === 'AI_APPCHECK') break; // retry chain with the other token mode
         if (cls === 'AI_MODEL' || isTransientServerError(e)) continue; // next model
         throw aiError(cls, e?.message || 'Firebase AI Logic request failed.', e);
       }

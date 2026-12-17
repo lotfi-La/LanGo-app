@@ -289,6 +289,8 @@ function openGroupForm(gid = null) {
   const g = gid ? S.groups[gid] : null;
   $('g-form-title').textContent = g ? t.editGroup : t.createGroup;
   $('btn-create-group-submit').textContent = g ? t.saveGroup : t.createGroup;
+  // Owner/admin delete lives in the edit form (Facebook-style manage area).
+  $('btn-delete-group').hidden = !(g && canModerate(g) && !g.official);
   $('g-templates').innerHTML = g ? '' : `<span class="sheet-sub" style="width:100%">${t.templates}</span>` +
     GROUP_TEMPLATES.map((tpl, i) => `<button class="tpl-chip" data-tpl="${i}">${tpl.icon} ${t[tpl.key]}</button>`).join('');
   $('g-templates').querySelectorAll('[data-tpl]').forEach(b => b.addEventListener('click', () => {
@@ -439,6 +441,21 @@ export function initCommunityEvents() {
     } catch { toast(t.uploadFail); }
   });
   $('btn-create-group-submit').addEventListener('click', submitGroup);
+  $('btn-delete-group').addEventListener('click', async () => {
+    if (!editingGid) return;
+    if (!confirm(t.delGroupConfirm)) return;
+    const btn = $('btn-delete-group');
+    setBusy(btn, true, t.saving);
+    try {
+      await Data.deleteGroup(editingGid); // removes groups/$gid + community/$gid
+      closeSheet('group-form-sheet');
+      toast(t.groupDeleted);
+      S.currentGroupId = null;
+      showScreen('community');
+      await renderGroups();
+    } catch (e) { toast(saveErrText(e)); }
+    finally { setBusy(btn, false); }
+  });
   $('g-icons').addEventListener('click', e => {
     const b = e.target.closest('[data-icon]'); if (!b) return;
     pickedIcon = b.dataset.icon;

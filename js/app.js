@@ -254,18 +254,16 @@ async function boot() {
      work — including from the account sheet (horizontal swipe closes it
      and moves on) and from either map edge. */
   let swipeStart = null;
-  document.addEventListener('touchstart', e => {
+  function beginSwipe(x, y) {
     const accountOpen = document.getElementById('account-sheet')?.classList.contains('open');
     if (anySheetOpen() && !accountOpen) { swipeStart = null; return; }
     const scr = document.querySelector('.screen.active')?.id;
     if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
-    const t0 = e.touches[0];
-    swipeStart = { x: t0.clientX, y: t0.clientY, time: Date.now(), tab: accountOpen ? 'account' : currentTab(), fromAccount: accountOpen };
-  }, { passive: true });
-  document.addEventListener('touchend', e => {
+    swipeStart = { x, y, time: Date.now(), tab: accountOpen ? 'account' : currentTab(), fromAccount: accountOpen };
+  }
+  function endSwipe(x, y) {
     if (!swipeStart) return;
-    const t0 = e.changedTouches[0];
-    const dx = t0.clientX - swipeStart.x, dy = t0.clientY - swipeStart.y;
+    const dx = x - swipeStart.x, dy = y - swipeStart.y;
     const dt = Date.now() - swipeStart.time;
     const startX = swipeStart.x, fromTab = swipeStart.tab, fromAccount = swipeStart.fromAccount;
     swipeStart = null;
@@ -279,7 +277,50 @@ async function boot() {
     const idx = (TABS.indexOf(fromTab) + dir + TABS.length) % TABS.length; // wrap-around
     if (fromAccount) closeSheet('account-sheet');
     goTab(TABS[idx], dir);
+  }
+  document.addEventListener('touchstart', e => {
+    const t0 = e.touches[0];
+    beginSwipe(t0.clientX, t0.clientY);
   }, { passive: true });
+  document.addEventListener('touchend', e => {
+    const t0 = e.changedTouches[0];
+    endSwipe(t0.clientX, t0.clientY);
+  }, { passive: true });
+  /* Desktop mouse/pen drags: same swipe via Pointer Events (touch keeps
+     the touch handlers above). Capture the pointer, suppress text
+     selection while dragging, and ignore drags that start on interactive
+     controls so clicks/inputs keep working. */
+  let mouseSwipe = null;
+  document.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' || e.button !== 0) return;
+    if (e.target.closest('input, textarea, select, button, a, label, [data-no-swipe]')) { mouseSwipe = null; return; }
+    // On the map, mouse drags pan — only edge starts may become tab swipes.
+    if (e.target.closest('.leaflet-container') && e.clientX > 24 && e.clientX < innerWidth - 24) { mouseSwipe = null; return; }
+    beginSwipe(e.clientX, e.clientY);
+    if (!swipeStart) { mouseSwipe = null; return; }
+    mouseSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
+    try { e.target.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
+  });
+  document.addEventListener('pointermove', e => {
+    if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
+    const dx = e.clientX - mouseSwipe.x, dy = e.clientY - mouseSwipe.y;
+    if (!mouseSwipe.dragging && Math.hypot(dx, dy) > 8) {
+      mouseSwipe.dragging = true;
+      document.body.classList.add('tab-swiping'); // CSS: user-select none while dragging
+      window.getSelection?.()?.removeAllRanges();
+    }
+    if (mouseSwipe.dragging) e.preventDefault();
+  });
+  const endMouseSwipe = e => {
+    if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
+    const wasDragging = mouseSwipe.dragging;
+    mouseSwipe = null;
+    document.body.classList.remove('tab-swiping');
+    if (wasDragging) endSwipe(e.clientX, e.clientY);
+    else swipeStart = null;
+  };
+  document.addEventListener('pointerup', endMouseSwipe);
+  document.addEventListener('pointercancel', endMouseSwipe);
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
   $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
   $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });

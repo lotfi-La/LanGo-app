@@ -36,7 +36,7 @@ function clampOffsets(fw, fh) {
   s.oy = Math.min(maxY, Math.max(-maxY, s.oy));
 }
 function draw() {
-  const s = session; if (!s) return;
+  const s = session; if (!s || !s.img) return;
   const { w: fw, h: fh } = frameSize();
   const canvas = $('ie-canvas');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -90,8 +90,12 @@ function close(result) {
   s?.resolve(result);
 }
 async function loadBitmap(file) {
-  try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-  catch { /* fall through */ }
+  // Decode chain: orientation-aware bitmap → plain bitmap → Image element.
+  // Some phone files (HEIC-derived, odd EXIF) reject one path but not others.
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { /* next */ }
+    try { return await createImageBitmap(file); } catch { /* next */ }
+  }
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -101,23 +105,47 @@ async function loadBitmap(file) {
   });
 }
 
-/** Open the editor. Resolves: cropped File | original File (skip) | null (cancel). */
+function setEditorLoading(on, failed = false) {
+  const box = $('ie-loading');
+  if (box) {
+    box.hidden = !on && !failed;
+    box.querySelector('[data-i18n]')?.replaceChildren(document.createTextNode(failed ? t.imgEditLoadFail : t.imgEditLoading));
+    box.querySelector('.spinner')?.toggleAttribute('hidden', failed);
+  }
+  $('ie-confirm').disabled = on || failed;
+  $('ie-zoom').disabled = on || failed;
+}
+
+/** Open the editor. Resolves: cropped File | original File (skip) | null (cancel).
+    The overlay appears IMMEDIATELY (loading state) so a pick can never fall
+    through to silent auto-processing; if decoding truly fails, the overlay
+    stays with an error state and «بدون قص»/cancel choices. */
 export function editImage(file, { aspect = 'free' } = {}) {
   return new Promise(async (resolve) => {
-    let img;
-    try { img = await loadBitmap(file); }
-    catch { resolve(file); return; } // undecodable here → let the pipeline try
     session = {
-      resolve, file, img,
-      natW: img.width, natH: img.height,
+      resolve, file, img: null,
+      natW: 0, natH: 0,
       rot: 0, zoom: 1, ox: 0, oy: 0,
       aspect: ASPECTS[aspect] !== undefined ? aspect : 'free'
     };
     document.querySelectorAll('#ie-aspects [data-aspect]').forEach(b =>
       b.classList.toggle('active', b.dataset.aspect === session.aspect));
     $('ie-zoom').value = '1';
+    $('ie-dims').textContent = '';
     $('img-editor').hidden = false;
     document.body.style.overflow = 'hidden';
+    setEditorLoading(true);
+    let img;
+    try { img = await loadBitmap(file); }
+    catch {
+      if (session?.resolve !== resolve) return; // superseded/closed meanwhile
+      setEditorLoading(false, true); // error state: skip (original) or cancel
+      return;
+    }
+    if (session?.resolve !== resolve) return;
+    session.img = img;
+    session.natW = img.width; session.natH = img.height;
+    setEditorLoading(false);
     requestAnimationFrame(draw);
   });
 }
@@ -185,7 +213,7 @@ export function initImageEditor() {
     session.rot = (session.rot + 90) % 360;
     draw();
   });
-  $('ie-confirm').addEventListener('click', async () => { if (session) close(await renderOutput()); });
+  $('ie-confirm').addEventListener('click', async () => { if (session?.img) close(await renderOutput()); });
   $('ie-skip').addEventListener('click', () => { if (session) close(session.file); });
   $('ie-cancel').addEventListener('click', () => close(null));
   window.addEventListener('resize', () => { if (session) draw(); });
