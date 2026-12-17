@@ -1,5 +1,6 @@
 // LanGo v2 — icons (round 10 F): Lucide-style 24×24 strokes, source of truth for path data.
 // index.html inlines spriteMarkup(); mountIcons() = fallback.
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const ICON_PATHS = {
 search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.5-4.5"/>',
 x:'<path d="M18 6 6 18m0-12 12 12"/>',
@@ -124,11 +125,11 @@ split:'<path d="M16 3h5v5M8 3H3v5m13 13h5v-5M8 21H3v-5"/><circle cx="12" cy="12"
 export const ICON_NAMES = Object.keys(ICON_PATHS);
 const ATTRS = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
 export function icon(name, cls = '') {
-  return `<svg class="ic ${cls}" width="20" height="20" viewBox="0 0 24 24" ${ATTRS} aria-hidden="true"><use href="#ic-${name}"/></svg>`;
+  return `<svg class="ic ${esc(cls)}" width="20" height="20" viewBox="0 0 24 24" ${ATTRS} aria-hidden="true"><use href="#ic-${esc(name)}"/></svg>`;
 }
 export function spriteMarkup() {
   return Object.entries(ICON_PATHS)
-    .map(([n, p]) => `<symbol id="ic-${n}" viewBox="0 0 24 24">${p}</symbol>`).join('');
+    .map(([n, p]) => `<symbol id="ic-${esc(n)}" viewBox="0 0 24 24">${p}</symbol>`).join('');
 }
 export function mountIcons() {
   if (document.getElementById('lango-icons')) return true;

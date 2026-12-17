@@ -39,7 +39,7 @@ export async function loadGroups() {
     .map(g => g.id));
   return S.groups;
 }
-const memberCount = g => Object.keys(g.members || {}).length + (g.official ? 0 : 0);
+const memberCount = g => g.memberCount ?? Object.keys(g.members || {}).length;
 const isMember = g => S.myGroups.has(g.id);
 const isPrivate = g => g.privacy === 'private';
 const canModerate = g => !!g && (g.owner === uid() || isAdmin());
@@ -58,20 +58,20 @@ export async function renderGroups() {
     return;
   }
   grid.innerHTML = list.map(g => `
-    <div class="group-card" data-group="${g.id}" role="button" tabindex="0">
-      ${g.cover ? `<img class="group-cover" src="${safeImg(g.cover)}" alt="">` : ''}
+    <div class="group-card" data-group="${esc(g.id)}" role="button" tabindex="0">
+      ${g.cover ? `<img class="group-cover" src="${esc(safeImg(g.cover))}" alt="">` : ''}
       <span class="group-ico">${groupIcon(g)}</span>
       <span class="group-name">${esc(g.name)} ${g.official ? `<span class="badge-official">${t.officialGroup}</span>` : ''}</span>
       <span class="group-desc">${esc(g.desc || '')}</span>
       <span class="group-meta">
-        ${!g.official ? `<span class="privacy-badge ${isPrivate(g) ? 'priv' : ''}">${icon(isPrivate(g) ? 'lock' : 'globe')} ${isPrivate(g) ? t.groupPrivate : t.groupPublic}</span>` : ''}
+        ${!g.official ? `<span class="privacy-badge ${esc(isPrivate(g) ? 'priv' : '')}">${icon(isPrivate(g) ? 'lock' : 'globe')} ${isPrivate(g) ? t.groupPrivate : t.groupPublic}</span>` : ''}
         ${g.city ? `<span>${icon('map-pin')} ${esc(g.city)}</span>` : ''}
         ${g.category ? `<span>${icon(CAT_ICON[g.category] || 'tag')} ${esc(catLabel(g.category))}</span>` : ''}
         ${!g.official && g.members ? `<span>${icon('users')} ${t.members(memberCount(g))}</span>` : ''}
       </span>
       <span class="group-foot">
-        <span class="group-count" id="gc-${g.id}">…</span>
-        ${g.official ? '' : `<button class="btn-join ${isMember(g) ? 'joined' : ''}" data-join="${g.id}">${joinLabel(g)}</button>`}
+        <span class="group-count" id="gc-${esc(g.id)}">…</span>
+        ${g.official ? '' : `<button class="btn-join ${esc(isMember(g) ? 'joined' : '')}" data-join="${esc(g.id)}">${joinLabel(g)}</button>`}
       </span>
     </div>`).join('');
   await Promise.all(list.map(async g => {
@@ -94,7 +94,7 @@ async function renderMostMentioned() {
     box.hidden = false;
     $('mentioned-list').innerHTML = top.map(([sid, n]) => {
       const s = S.stores[sid]; if (!s) return '';
-      return `<button class="mentioned-card" data-mentioned="${sid}">
+      return `<button class="mentioned-card" data-mentioned="${esc(sid)}">
         <span class="nm">${icon('store')} ${esc(s.name)}</span>
         <span class="ct">${bdi(t.mentions(n))} · ${t.viewOnMap}</span>
       </button>`;
@@ -125,7 +125,7 @@ export async function openGroup(gid) {
   const cover = $('group-cover');
   if (g.cover) { cover.src = safeImg(g.cover); cover.hidden = false; } else cover.hidden = true;
   $('group-head-meta').innerHTML = g.official ? '' : `
-    <span class="privacy-badge ${isPrivate(g) ? 'priv' : ''}">${icon(isPrivate(g) ? 'lock' : 'globe')} ${isPrivate(g) ? t.groupPrivate : t.groupPublic}</span>
+    <span class="privacy-badge ${esc(isPrivate(g) ? 'priv' : '')}">${icon(isPrivate(g) ? 'lock' : 'globe')} ${isPrivate(g) ? t.groupPrivate : t.groupPublic}</span>
     <span>${icon('users')} ${t.members(memberCount(g))}</span>
     ${g.city ? `<span>${icon('map-pin')} ${esc(g.city)}</span>` : ''}
     ${g.category ? `<span>${icon(CAT_ICON[g.category] || 'tag')} ${esc(catLabel(g.category))}</span>` : ''}
@@ -169,8 +169,8 @@ function renderJoinRequests(g) {
   box.hidden = false;
   box.innerHTML = `<b>${t.joinRequests(reqs.length)}</b>` + reqs.map(([ruid, r]) => `
     <div class="req-row"><span class="who">${icon('user')} ${esc(r.alias || ruid)}</span>
-      <button class="btn-primary small" data-approve="${ruid}">${t.approve}</button>
-      <button class="btn-soft small" data-reject="${ruid}">${t.reject}</button>
+      <button class="btn-primary small" data-approve="${esc(ruid)}">${t.approve}</button>
+      <button class="btn-soft small" data-reject="${esc(ruid)}">${t.reject}</button>
     </div>`).join('');
   box.querySelectorAll('[data-approve]').forEach(b => b.addEventListener('click', async () => {
     try { await Data.approveJoin(g.id, b.dataset.approve); toast(t.approved); }
@@ -191,33 +191,33 @@ function postHTML(p) {
   const badges = badgesFor(p.userId, allPostsCache);
   const commentCount = p.comments ? Object.keys(p.comments).length : 0;
   const wa = store?.whatsapp ? String(store.whatsapp).replace(/[^0-9]/g, '') : '';
-  return `<article class="post-card" id="post-${p.id}">
+  return `<article class="post-card" id="post-${esc(p.id)}">
     <div class="post-head">
       <span class="post-avatar">${esc((p.alias || '?').charAt(0).toUpperCase())}</span>
       <span style="flex:1;min-width:0">
         <span class="post-alias">${bdi(p.alias || t.guest)} ${badges[0] ? `<span class="user-badge">${esc(badges[0])}</span>` : ''}</span><br>
         <span class="post-time" title="${esc(exactDate(p.ts))}">${timeSince(p.ts, curLang)}</span>
       </span>
-      ${canModerate(p) ? `<button class="btn-icon-sm del" data-del-post="${p.id}" aria-label="${esc(t.delPost)}" title="${esc(t.delPost)}">${icon('trash')}</button>` : ''}
+      ${canModerate(p) ? `<button class="btn-icon-sm del" data-del-post="${esc(p.id)}" aria-label="${esc(t.delPost)}" title="${esc(t.delPost)}">${icon('trash')}</button>` : ''}
     </div>
     <div class="post-body">
       ${p.stars ? `<div class="post-stars">${starsHTML(p.stars)}</div>` : ''}
       <div class="post-text">${esc(p.text || '')}</div>
-      ${img ? `<img class="post-img" src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : ''}
-      ${store ? `<button class="post-store-link" data-post-store="${p.storeId}">
+      ${img ? `<img class="post-img" src="${esc(img)}" alt="" loading="lazy">` : ''}
+      ${store ? `<button class="post-store-link" data-post-store="${esc(p.storeId)}">
         <span>${icon('store')}</span>
         <span class="nm">${esc(store.name)} ${store.isVip ? `<span class="vip-badge">${t.vipBadge}</span>` : ''}</span>
         <span class="go">${icon('map-pin')} ${t.viewOnMap}</span><span class="menu-arrow">${icon('chevron-right')}</span>
       </button>` : ''}
     </div>
     <div class="post-actions">
-      ${store ? `<button class="post-act primary" data-post-gps="${p.storeId}">${icon('compass')} ${t.gpsBtn}</button>` : ''}
-      ${wa ? `<a class="post-act wa" href="https://wa.me/${wa}" target="_blank" rel="noopener">${icon('message-circle')} ${t.waBtn}</a>` : ''}
-      <button class="post-act" data-comments="${p.id}">${icon('message-circle')} ${commentCount || ''}</button>
-      <button class="post-act" data-share-post="${p.id}">${icon('share')} ${t.sharePost}</button>
+      ${store ? `<button class="post-act primary" data-post-gps="${esc(p.storeId)}">${icon('compass')} ${t.gpsBtn}</button>` : ''}
+      ${wa ? `<a class="post-act wa" href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">${icon('message-circle')} ${t.waBtn}</a>` : ''}
+      <button class="post-act" data-comments="${esc(p.id)}">${icon('message-circle')} ${commentCount || ''}</button>
+      <button class="post-act" data-share-post="${esc(p.id)}">${icon('share')} ${t.sharePost}</button>
     </div>
     <div class="post-foot">
-      <button class="btn-like ${liked ? 'liked' : ''}" data-like="${p.id}">
+      <button class="btn-like ${esc(liked ? 'liked' : '')}" data-like="${esc(p.id)}">
         <span class="like-ico">${icon(liked ? 'heart-filled' : 'heart')}</span>
         <span class="like-count">${p.likeCount || ''}</span>
       </button>
@@ -259,7 +259,7 @@ async function renderComments() {
           <span class="comment-text" style="display:block">${esc(c.text)}</span>
           ${official ? `<span class="official-reply"><b>${icon('store')} ${t.replyOfficial}</b></span>` : ''}
         </span>
-        ${canDel ? `<button class="btn-icon-sm del" data-del-comment="${c.id}" aria-label="${esc(t.deleteComment)}" title="${esc(t.deleteComment)}">${icon('trash')}</button>` : ''}
+        ${canDel ? `<button class="btn-icon-sm del" data-del-comment="${esc(c.id)}" aria-label="${esc(t.deleteComment)}" title="${esc(t.deleteComment)}">${icon('trash')}</button>` : ''}
       </div>`;
     }).join('') : emptyState('message-circle', t.noComments);
   } catch { $('comments-list').innerHTML = emptyState('x-circle', t.loadErr); }
@@ -298,7 +298,7 @@ function openGroupForm(gid = null) {
   // Owner/admin delete lives in the edit form (Facebook-style manage area).
   $('btn-delete-group').hidden = !(g && canModerate(g) && !g.official);
   $('g-templates').innerHTML = g ? '' : `<span class="sheet-sub" style="width:100%">${t.templates}</span>` +
-    GROUP_TEMPLATES.map((tpl, i) => `<button class="tpl-chip" data-tpl="${i}">${icon(tpl.icon)} ${t[tpl.key]}</button>`).join('');
+    GROUP_TEMPLATES.map((tpl, i) => `<button class="tpl-chip" data-tpl="${esc(i)}">${icon(tpl.icon)} ${t[tpl.key]}</button>`).join('');
   $('g-templates').querySelectorAll('[data-tpl]').forEach(b => b.addEventListener('click', () => {
     const tpl = GROUP_TEMPLATES[+b.dataset.tpl];
     $('g-name').value = t[tpl.key]; pickedIcon = tpl.icon;
@@ -307,7 +307,7 @@ function openGroupForm(gid = null) {
   }));
   $('g-name').value = g?.name || ''; $('g-desc').value = g?.desc || ''; $('g-rules').value = g?.rules || '';
   $('g-cat').innerHTML = `<option value="">${t.noCategory}</option>` +
-    CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${esc(catLabel(c))}</option>`).join('');
+    CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${esc(c)}">${esc(catLabel(c))}</option>`).join('');
   $('g-cat').value = g?.category || '';
   setGroupPrivacy(g?.privacy || 'public');
   pendingCoverData = g?.cover || null;
@@ -321,7 +321,7 @@ function openGroupForm(gid = null) {
     onPick: c => { groupCity = c; const { main, sub } = cityLabel(c); $('g-city-chosen').textContent = t.cityChosen(main + (sub ? ` · ${sub}` : '')); }
   });
   pickedIcon = groupIconName(g?.icon || 'tag');
-  $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
+  $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${esc(i === pickedIcon ? 'on' : '')}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
   // Start at the top so the «إنشاء مجموعة» header is fully visible —
   // a retained scroll position from a previous open pushed it off-screen.
   const gfScroll = $('group-form-sheet')?.querySelector('.sheet-scroll');
@@ -400,7 +400,7 @@ function filterPicker() {
     .filter(([, s]) => !s.suspended && (!q || (s.name || '').toLowerCase().includes(q)))
     .slice(0, 30);
   $('picker-list').innerHTML = stores.length ? stores.map(([id, s]) => `
-    <button class="fav-card" data-pick="${id}">
+    <button class="fav-card" data-pick="${esc(id)}">
       <span class="fav-ico">${icon('store')}</span>
       <span class="fav-info"><span class="fav-name">${esc(s.name)}</span>
       <span class="fav-addr">${s.location?.address_name ? `${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span></span>
@@ -573,7 +573,7 @@ export function initCommunityEvents() {
   on('lang:changed', () => {
     renderGroups();
     // r13: group-form icon picker keeps its accessible names in sync
-    if ($('g-icons')?.children.length) $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
+    if ($('g-icons')?.children.length) $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${esc(i === pickedIcon ? 'on' : '')}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
     if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
     else { // r13: clear stale AR-rendered posts/comments; they re-render on open
       $('posts-list').innerHTML = ''; $('comments-list').innerHTML = '';

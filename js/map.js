@@ -3,7 +3,7 @@
 // with all stores off-screen); zoom controls visible & reachable; distances are
 // never presented as real when location is a fallback.
 import { TILE_LAYERS, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
-import { S, emit, on, storeIsOpen } from './state.js';
+import { S, emit, on, storeIsOpen, storeThumb, tierOf, tierActive } from './state.js';
 import { $, esc, calcDist, fmtDist, toast, safeImg, boundsContain } from './utils.js';
 import { openSheet, closeSheet } from './ui.js';
 import { pinDrop } from './motion.js';
@@ -12,6 +12,17 @@ import { storeVisible, matchedProductsFor, storeVerified } from './stores.js';
 import { icon } from './icons.js';
 
 let map = null, markers = {}, userMarker = null, accCircle = null;
+/* Diff-based pin rendering (round 19 flicker fix): markers live in
+   one persistent layer group and are pooled by key. A render only
+   creates/removes markers whose membership changed and only calls
+   setIcon when the icon content actually changed — an unchanged
+   photo-pin <img> is never recreated, so base64 thumbs never
+   re-decode mid-pan. Cluster membership recomputes on
+   moveend/zoomend (debounced), never during move. */
+let pinLayer = null;
+const pinPool = new Map(); // key -> {marker, iconKey, lat, lng}
+let spiderKey = '';
+let pinRenderTimer = null;
 let baseLayers = {}, currentLayer = 'streets';
 let fittedOnce = false;
 /* Last fit request (points + mode) so tab switches / resizes / panel
@@ -133,8 +144,9 @@ export function initMap() {
     wireTileLoading(baseLayers[k]);
   }
   baseLayers.streets.addTo(map);
-  map.on('zoomend', () => { renderPins(); emit('map:moved'); });
-  map.on('moveend', () => { renderPins(); emit('map:moved'); });
+  pinLayer = L.layerGroup().addTo(map);
+  map.on('zoomend', () => { scheduleRenderPins(); emit('map:moved'); });
+  map.on('moveend', () => { scheduleRenderPins(); emit('map:moved'); });
   map.on('click', () => { if (spiderfyState) { spiderfyState = null; renderPins(); } });
   // A manual drag takes ownership of the view: pending settle refits and
   // resize refits must not yank the map back.
@@ -385,18 +397,41 @@ function decideLabels(visible, zoom, navDestId) {
   }
   return show;
 }
+export function scheduleRenderPins() {
+  if (pinRenderTimer) return;
+  pinRenderTimer = setTimeout(() => { pinRenderTimer = null; renderPins(); }, 120);
+}
+function pinIconFor(id, s, withLabel, zoom) {
+  const open = storeIsOpen(s), sel = id === S.selectedStoreId;
+  const cls = sel ? 'selected' : open ? 'open' : 'closed';
+  const cover = storeThumb(s);
+  const founder = tierActive(s) && tierOf(s) === 'founder';
+  const verified = storeVerified(id);
+  const bubbleInner = cover
+    ? `<img class="pin-photo" src="${esc(cover)}" alt="" loading="lazy" decoding="async">`
+    : icon('store');
+  const verifiedMark = verified ? `<span class="pin-verified" title="${esc(t.verifiedMerchant)}">${icon('badge-check')}</span>` : '';
+  const bubbleCls = `pin-bubble ${cls}${founder ? ' pin-founder' : ''}`;
+  const html = withLabel
+    ? `<div class="map-pin" data-pin-store="${esc(id)}"><div class="${esc(bubbleCls)}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${esc(cls)}"></div><div class="pin-label ${esc(cls)}">${esc(s.name)}</div></div>`
+    : `<div class="map-pin" data-pin-store="${esc(id)}"><div class="${esc(bubbleCls)}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${esc(cls)}"></div></div>`;
+  const size = founder ? [54, 57] : [44, 47];
+  const iconKey = [cls, withLabel ? s.name : '', cover ? cover.slice(0, 32) + cover.slice(-32) + cover.length : '', verified, founder, curLang].join('|');
+  return {
+    iconKey,
+    icon: L.divIcon({
+      className: '',
+      html,
+      iconSize: withLabel ? [130, 72] : size,
+      iconAnchor: withLabel ? [65, 72] : [size[0] / 2, size[1]]
+    })
+  };
+}
 export function renderPins() {
-  if (!map) return;
-  const prevPinIds = new Set(Object.keys(markers));
-  Object.values(markers).forEach(m => map.removeLayer(m));
-  markers = {};
-  spiderLines.forEach(l => map.removeLayer(l));
-  spiderLines = [];
+  if (!map || !pinLayer) return;
   const zoom = map.getZoom();
   const navDestId = (nav.coords.length && nav.destStoreId) ? nav.destStoreId : null;
   const pinned = id => id === S.selectedStoreId || id === navDestId;
-  // Visible = passes filters/search + viewport scope (storeVisible).
-  // The selected / navigation pins stay even if the user panned away.
   const visibleMap = new Map(Object.entries(S.stores).filter(([id, s]) => s.location?.lat && storeVisible(id)));
   for (const id of [S.selectedStoreId, navDestId]) {
     const s = id && S.stores[id];
@@ -407,40 +442,8 @@ export function renderPins() {
   const spiderIds = new Set(spiderfyState ? spiderfyState.ids.filter(id => visibleMap.has(id)) : []);
   if (spiderfyState && spiderIds.size < 2) spiderfyState = null;
 
-  const addPin = (id, s, latlng = null) => {
-    const open = storeIsOpen(s), sel = id === S.selectedStoreId;
-    const cls = sel ? 'selected' : open ? 'open' : 'closed';
-    const withLabel = labelIds.has(id);
-    const zOff = sel ? 1000 : id === navDestId ? 900 : (s.isVip || s.founder) ? 200 : 0;
-    // Photo pin (round 12 — «وش فائدة صورة المحل ان لم يظهر فالخريطة»):
-    // the store's cover photo clipped in the bubble circle with a state
-    // ring; category/store icon when the store has no photo (or it
-    // fails to load). Images are the already-compressed base64 thumbs.
-    const cover = safeImg(s.cover_image_url);
-    const bubbleInner = cover
-      ? `<img class="pin-photo" src="${esc(cover)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">`
-      : icon('store');
-    const verifiedMark = storeVerified(id) ? `<span class="pin-verified" title="${esc(t.verifiedMerchant)}">${icon('badge-check')}</span>` : '';
-    const m = L.marker(latlng || [s.location.lat, s.location.lng], {
-      zIndexOffset: zOff,
-      icon: L.divIcon({
-        className: '',
-        html: withLabel
-          ? `<div class="map-pin"><div class="pin-bubble ${cls}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${cls}"></div><div class="pin-label ${cls}">${esc(s.name)}</div></div>`
-          : `<div class="map-pin"><div class="pin-bubble ${cls}">${bubbleInner}</div>${verifiedMark}<div class="pin-tip ${cls}"></div></div>`,
-        iconSize: withLabel ? [130, 72] : [44, 47],
-        iconAnchor: withLabel ? [65, 72] : [22, 47]
-      })
-    }).addTo(map);
-    if (!withLabel) m.bindTooltip(esc(s.name), { direction: 'bottom', offset: [0, 2], opacity: 0.95 });
-    m.on('click', () => emit('store:open', id));
-    markers[id] = m;
-  };
-
-  /* Grid clustering (O(n), screen-space cells; re-runs on zoom/move/
-     data change only — no per-frame cost). Below z16 cells are 64px;
-     at z16+ only near-identical points (<28px) group, as spiderfy
-     candidates, so street zoom shows individual photo pins. */
+  /* Grid clustering (O(n), screen-space cells). Below z16 cells are
+     64px; at z16+ only near-identical points (<28px) group. */
   const cellPx = zoom >= 16 ? 28 : 64;
   const singles = [];
   const cells = new Map();
@@ -457,62 +460,130 @@ export function renderPins() {
     else clusters.push(group);
   }
   const labelIds = decideLabels(singles, zoom, navDestId);
-  // Spiderfied pins are added by the fan-out loop below at offset
-  // positions — adding them here too would double-render (and leak
-  // the first marker layer, since markers[id] keeps only the last).
-  singles.forEach(([id, s]) => { if (!spiderIds.has(id)) addPin(id, s); });
+
+  // Desired pin set: key -> {lat, lng, iconKey, makeIcon, zOff, onClick, storeId?}
+  const desired = new Map();
+  const addDesired = (id, s, latlng = null) => {
+    const { iconKey, icon: ic } = pinIconFor(id, s, labelIds.has(id), zoom);
+    const sel = id === S.selectedStoreId;
+    desired.set(`s:${id}`, {
+      lat: latlng ? latlng.lat : s.location.lat,
+      lng: latlng ? latlng.lng : s.location.lng,
+      iconKey, icon: ic,
+      zOff: sel ? 1000 : id === navDestId ? 900 : tierActive(s) ? 200 : 0,
+      storeId: id,
+      tooltip: labelIds.has(id) ? null : s.name,
+      onClick: () => emit('store:open', id)
+    });
+  };
+  singles.forEach(([id, s]) => { if (!spiderIds.has(id)) addDesired(id, s); });
 
   for (const group of clusters) {
     const n = group.length;
     const lat = group.reduce((a, [, s]) => a + s.location.lat, 0) / n;
     const lng = group.reduce((a, [, s]) => a + s.location.lng, 0) / n;
     const size = clusterSize(n);
-    const m = L.marker([lat, lng], {
-      zIndexOffset: 500,
+    const memberIds = group.map(([id]) => id).sort();
+    const key = `c:${memberIds.join(',')}`;
+    desired.set(key, {
+      lat, lng,
+      iconKey: `cluster|${n}|${size}`,
       icon: L.divIcon({
         className: '',
-        html: `<div class="pin-cluster" style="width:${size}px;height:${size}px" data-cluster-count="${n}">${n}</div>`,
+        html: `<div class="pin-cluster" style="width:${esc(size)}px;height:${esc(size)}px" data-cluster-count="${esc(n)}">${n}</div>`,
         iconSize: [size, size], iconAnchor: [size / 2, size / 2]
-      })
-    }).addTo(map);
-    m.on('click', () => {
-      const bounds = L.latLngBounds(group.map(([, s]) => [s.location.lat, s.location.lng]));
-      const diagM = bounds.getSouthWest().distanceTo(bounds.getNorthEast());
-      // Nearly identical coordinates (or already at street zoom):
-      // zooming further cannot separate them — spiderfy instead.
-      if (diagM < 25 || map.getZoom() >= 17) {
-        spiderfyState = { ids: group.map(([id]) => id), center: [lat, lng], zoom: map.getZoom() };
-        renderPins();
-        return;
+      }),
+      zOff: 500,
+      onClick: () => {
+        const bounds = L.latLngBounds(group.map(([, s]) => [s.location.lat, s.location.lng]));
+        const diagM = bounds.getSouthWest().distanceTo(bounds.getNorthEast());
+        if (diagM < 25 || map.getZoom() >= 17) {
+          spiderfyState = { ids: group.map(([id]) => id), center: [lat, lng], zoom: map.getZoom() };
+          renderPins();
+          return;
+        }
+        spiderfyState = null;
+        cancelSettle(); lastFit = null;
+        map.flyToBounds(bounds.pad(0.18), { animate: true, duration: 0.7, maxZoom: 17, ...mapViewportPadding() });
       }
-      spiderfyState = null;
-      cancelSettle(); lastFit = null;
-      map.flyToBounds(bounds.pad(0.18), { animate: true, duration: 0.7, maxZoom: 17, ...mapViewportPadding() });
     });
-    markers[`cluster:${group[0][0]}:${n}`] = m;
   }
 
-  /* Spiderfy: fan the grouped pins in a circle around their shared
-     point with leader lines back to the true location. */
+  /* Spiderfy: fan grouped pins around their shared point. Leader
+     lines rebuild only when the spider set/zoom/centre changes. */
   if (spiderfyState) {
     const ids = [...spiderIds];
     const center = L.latLng(spiderfyState.center);
     const cPt = map.latLngToContainerPoint(center);
+    const newSpiderKey = `${ids.join(',')}|${zoom}|${spiderfyState.center.join(',')}`;
+    if (newSpiderKey !== spiderKey) {
+      spiderKey = newSpiderKey;
+      spiderLines.forEach(l => pinLayer.removeLayer(l));
+      spiderLines = [];
+      ids.forEach((id, i) => {
+        const ang = (i / ids.length) * Math.PI * 2 - Math.PI / 2;
+        const radius = 46 + (ids.length > 8 ? (i % 2) * 26 : 0);
+        const pt = L.point(cPt.x + Math.cos(ang) * radius, cPt.y + Math.sin(ang) * radius);
+        const ll = map.containerPointToLatLng(pt);
+        const line = L.polyline([center, ll], { color: '#C94727', weight: 2, opacity: 0.75, dashArray: '3 4', interactive: false });
+        line.addTo(pinLayer);
+        spiderLines.push(line);
+      });
+    }
     ids.forEach((id, i) => {
       const ang = (i / ids.length) * Math.PI * 2 - Math.PI / 2;
       const radius = 46 + (ids.length > 8 ? (i % 2) * 26 : 0);
       const pt = L.point(cPt.x + Math.cos(ang) * radius, cPt.y + Math.sin(ang) * radius);
-      const ll = map.containerPointToLatLng(pt);
-      const line = L.polyline([center, ll], { color: '#C94727', weight: 2, opacity: 0.75, dashArray: '3 4', interactive: false }).addTo(map);
-      spiderLines.push(line);
-      addPin(id, S.stores[id], ll);
+      addDesired(id, S.stores[id], map.containerPointToLatLng(pt));
     });
+  } else if (spiderKey) {
+    spiderKey = '';
+    spiderLines.forEach(l => pinLayer.removeLayer(l));
+    spiderLines = [];
   }
 
+  // Diff-apply: reuse pooled markers; touch the DOM only on change.
+  const newKeys = [];
+  for (const [key, d] of desired) {
+    const pooled = pinPool.get(key);
+    if (!pooled) {
+      const m = L.marker([d.lat, d.lng], { zIndexOffset: d.zOff, icon: d.icon });
+      m.on('click', () => pinPool.get(key)?.onClick?.());
+      if (d.tooltip) m.bindTooltip(esc(d.tooltip), { direction: 'bottom', offset: [0, 2], opacity: 0.95 });
+      m.addTo(pinLayer);
+      pinPool.set(key, { marker: m, iconKey: d.iconKey, lat: d.lat, lng: d.lng, onClick: d.onClick, tooltip: d.tooltip });
+      newKeys.push(key);
+    } else {
+      pooled.onClick = d.onClick;
+      if (pooled.lat !== d.lat || pooled.lng !== d.lng) {
+        pooled.marker.setLatLng([d.lat, d.lng]);
+        pooled.lat = d.lat; pooled.lng = d.lng;
+      }
+      if (pooled.iconKey !== d.iconKey) {
+        pooled.marker.setIcon(d.icon);
+        pooled.iconKey = d.iconKey;
+      }
+      if (pooled.tooltip !== d.tooltip) {
+        pooled.marker.unbindTooltip();
+        if (d.tooltip) pooled.marker.bindTooltip(esc(d.tooltip), { direction: 'bottom', offset: [0, 2], opacity: 0.95 });
+        pooled.tooltip = d.tooltip;
+      }
+      pooled.marker.setZIndexOffset(d.zOff);
+    }
+  }
+  for (const [key, pooled] of [...pinPool.entries()]) {
+    if (!desired.has(key)) {
+      pinLayer.removeLayer(pooled.marker);
+      pinPool.delete(key);
+    }
+  }
+  markers = {};
+  for (const [key, pooled] of pinPool) markers[key.startsWith('s:') ? key.slice(2) : key] = pooled.marker;
+
   if (!fittedOnce) fitStores(false);
-  // Pin drop for newly-appearing pins only (WAAPI — shows at ×0 too).
-  for (const [id, m] of Object.entries(markers)) {
-    if (!prevPinIds.has(id)) pinDrop(m.getElement()?.querySelector('.map-pin'));
+  // Pin drop for genuinely new pins only (WAAPI — shows at ×0 too).
+  for (const key of newKeys) {
+    pinDrop(pinPool.get(key)?.marker.getElement()?.querySelector('.map-pin'));
   }
 }
 

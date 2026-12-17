@@ -1267,3 +1267,103 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .icon-btn{width:44px;height:44px}
 .icon-btn.small{width:40px;height:40px}
 .btn-nav .ic{width:21px;height:21px}
+
+/* ── Round 19 ── */
+/* Empty-area hint: tappable pill above the bottom nav (map tab only). */
+.empty-area-hint {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  z-index: 640; display: flex; align-items: center; gap: 7px;
+  max-width: min(92vw, 420px); padding: 10px 16px; border-radius: 999px;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border);
+  box-shadow: 0 6px 22px rgba(0,0,0,.18); font: inherit; font-size: 13px; font-weight: 600;
+  cursor: pointer;
+}
+.empty-area-hint[hidden] { display: none; }
+body[data-tab="stores"] .empty-area-hint,
+body[data-tab="community"] .empty-area-hint,
+body.sheet-open .empty-area-hint { display: none !important; }
+/* Unpriced chips + drawer section */
+.chip-noprice {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+  border-radius: 999px; background: var(--surface-2, rgba(128,128,128,.14));
+  color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap;
+}
+.chip-noprice.lg { font-size: 13px; padding: 5px 12px; }
+.sec-unpriced { opacity: .85; }
+.sec-unpriced .prod-card { filter: saturate(.7); }
+.btn-list-more {
+  display: block; width: calc(100% - 24px); margin: 10px 12px 18px;
+  padding: 12px; border-radius: 14px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font: inherit; font-weight: 700; cursor: pointer;
+}
+.sug-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+  border-radius: 999px; background: rgba(232,163,61,.16); color: #b57708;
+  font-size: 11px; font-weight: 600;
+}
+.sug-row { display: flex; align-items: center; gap: 6px; padding: 6px 2px 2px; flex-wrap: wrap; }
+.pd-suggest { margin-top: 10px; }
+.pd-suggest .btn-soft { display: inline-flex; align-items: center; gap: 6px; }
+.comp-approx { display: block; font-size: 11px; color: var(--muted); font-weight: 600; }
+.basket-unpriced-info { padding: 8px 2px; font-size: 12.5px; color: var(--muted); }
+/* Tiers */
+.founder-badge {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px;
+  border-radius: 999px; background: linear-gradient(135deg, #f6c453, #d99a16);
+  color: #3d2c00; font-size: 10.5px; font-weight: 800; white-space: nowrap;
+}
+.founder-badge.tier-frozen { background: #b9bec7; color: #3c4149; }
+.store-number {
+  display: inline-flex; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-2, rgba(128,128,128,.14)); color: var(--muted);
+  font-size: 11px; font-weight: 700; direction: ltr;
+}
+.pin-bubble.pin-founder { box-shadow: 0 0 0 2.5px #f6c453, 0 4px 14px rgba(0,0,0,.28); transform: scale(1.14); }
+.pin-bubble.pin-founder .pin-cover { border-color: #f6c453; }
+.btn-follow { display: inline-flex; align-items: center; gap: 6px; }
+.btn-follow.on { background: var(--primary); color: #fff; }
+.cover-banner { position: relative; }
+.drawer-accent-bar { height: 5px; border-radius: 999px; margin-bottom: 8px; }
+.accent-row { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 0 10px; }
+.accent-dot { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.accent-dot.on { border-color: var(--text); transform: scale(1.12); }
+.badge-pin { display: inline-flex; align-items: center; gap: 3px; font-size: 10.5px; font-weight: 700; color: #b57708; }
+.pricing-box { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 12px; }
+.tier-frozen-note { color: #b57708; font-weight: 600; }
+/* Founders wall + strip */
+.founder-card {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: start;
+  padding: 9px 10px; border-radius: 14px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); font: inherit; cursor: pointer; margin-bottom: 8px;
+}
+.founder-thumb { width: 46px; height: 46px; border-radius: 12px; overflow: hidden; flex: 0 0 46px; display: grid; place-items: center; background: var(--surface-2, rgba(128,128,128,.12)); }
+.founder-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.founder-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.founder-name { font-weight: 700; font-size: 14px; }
+.founder-meta { font-size: 11.5px; color: var(--muted); }
+.founders-strip .founder-card { width: auto; min-width: 190px; margin-bottom: 0; }
+.founders-strip .offers-scroll { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+/* Notifications */
+.notif-item { display: flex; justify-content: space-between; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.notif-item.unread .notif-text { font-weight: 700; }
+.notif-time { color: var(--muted); font-size: 11px; white-space: nowrap; }
+/* QR poster (A5 print) */
+.qr-poster { text-align: center; padding: 28px 18px; }
+.qr-poster-name { font-size: 30px; font-weight: 800; margin-bottom: 6px; }
+.qr-poster-badge { display: inline-block; padding: 4px 14px; border-radius: 999px; background: linear-gradient(135deg, #f6c453, #d99a16); color: #3d2c00; font-weight: 800; margin-bottom: 14px; }
+.qr-poster-code svg { width: min(72vw, 320px); height: auto; }
+.qr-poster-tag { font-size: 19px; font-weight: 700; margin-top: 16px; }
+.qr-poster-foot { margin-top: 10px; font-weight: 800; letter-spacing: 1px; }
+@media print {
+  .qr-poster { page-break-after: avoid; }
+}
+/* List paint budget (round 19): off-screen cards skip rendering. */
+.store-card { content-visibility: auto; contain-intrinsic-size: auto 92px; }
+
+/* ── Round 19 additions: slogan + rank review ── */
+.about-slogan { font-weight: 700; color: var(--primary, #0f7a4d); margin: 2px 0 8px; }
+.ob-slogan { font-weight: 700; opacity: .9; margin: 4px 0 10px; }
+.qr-slogan { font-weight: 600; opacity: .85; }
+.qr-poster-num { font-weight: 700; }
+.rank-flag { display: inline-block; background: #fde8e8; color: #9b1c1c; border-radius: 999px; padding: 1px 8px; font-size: .78rem; font-weight: 700; margin-inline-start: 6px; }

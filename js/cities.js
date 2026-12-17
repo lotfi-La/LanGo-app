@@ -147,7 +147,7 @@ export function mountCityPicker(container, { onPick, gps = null, initialCountry 
   const renderCountries = () => {
     const list = DATA ? DATA.countries : [['DZ', 'Algeria']];
     ccSel.innerHTML = list.map(([code, name]) =>
-      `<option value="${code}" ${code === cc ? 'selected' : ''}>${esc(countryName(code) || name)}</option>`).join('');
+      `<option value="${esc(code)}" ${code === cc ? 'selected' : ''}>${esc(countryName(code) || name)}</option>`).join('');
     if (!DATA) ccSel.innerHTML = `<option value="DZ" selected>${esc(countryName('DZ'))}</option>`;
   };
 
@@ -165,7 +165,7 @@ export function mountCityPicker(container, { onPick, gps = null, initialCountry 
     const hits = searchCities(q, { cc, limit: 30 });
     html += hits.map((c, i) => {
       const { main, sub } = cityLabel(c);
-      return `<button type="button" class="city-opt" data-i="${i}"><b>${esc(main)}</b>${sub ? ` <span>${esc(sub)}</span>` : ''}</button>`;
+      return `<button type="button" class="city-opt" data-i="${esc(i)}"><b>${esc(main)}</b>${sub ? ` <span>${esc(sub)}</span>` : ''}</button>`;
     }).join('');
     if (q) {
       html += `<button type="button" class="city-opt other" data-other="1">${icon('pencil')} ${esc(t.cityOther)}: <b>${esc(q)}</b></button>`;

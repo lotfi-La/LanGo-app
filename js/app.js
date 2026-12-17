@@ -1,7 +1,7 @@
 // LanGo v2 — app boot: splash, theme, tabs, onboarding+legal disclaimer,
 // ratings modal, settings, location help, product requests, PWA, offline handling.
-import { S, emit, on } from './state.js';
-import { $, $$, esc, toast, toastAction, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
+import { S, emit, on, storeThumb } from './state.js';
+import { $, $$, esc, safeId, toast, toastAction, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
 import { t, setLang, curLang, saveErrText } from './i18n.js';
 import { CITIES, DEMO, APP_VERSION } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
@@ -15,8 +15,51 @@ import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
-if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; } }; // test hook (demo only)
+if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, state: null }; // test hook (demo only)
+if (DEMO) import('./state.js').then(m => { window.__lango.state = m; });
 
+/* Founders wall (round 19): public list of founder stores with
+   seniority numbers; home strip mirrors it when founders exist. */
+async function renderFounders() {
+  const founders = await Data.getFounders().catch(() => []);
+  const card = f => {
+    const cover = storeThumb(f);
+    return `<button class="founder-card" data-founder-store="${esc(f.id)}">
+      <span class="founder-thumb">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">` : icon('store')}</span>
+      <span class="founder-info"><span class="founder-name">${esc(f.name)}</span>
+      <span class="founder-meta">${esc(f.location?.city || '')} · ${esc(t.storeNumber(f.tierRank || 0))}</span></span>
+    </button>`;
+  };
+  const wall = $('founders-wall');
+  if (wall) wall.innerHTML = founders.length ? founders.map(card).join('') : `<div class="sheet-sub">${esc(t.noFoundersYet)}</div>`;
+  const strip = $('founders-strip');
+  if (strip) {
+    strip.hidden = !founders.length;
+    $('founders-strip-scroll').innerHTML = founders.map(card).join('');
+  }
+  document.querySelectorAll('[data-founder-store]').forEach(b => b.addEventListener('click', () => {
+    closeSheet('settings-sheet');
+    ensureStore(b.dataset.founderStore).then(s => { if (s) { flyToStore(b.dataset.founderStore); openDrawer(b.dataset.founderStore); } }).catch(() => {});
+  }));
+}
+/* In-app notifications (round 19): follower offer notifications.
+   Newest unread toasts once per visit; the settings list shows all. */
+async function checkNotifications() {
+  if (!S.user) return;
+  const list = await Data.getMyNotifications().catch(() => []);
+  const box = $('notif-list');
+  if (box) {
+    box.innerHTML = list.length ? list.map(n => `<div class="notif-item${esc(n.read ? '' : ' unread')}">
+      <span class="notif-text"><b>${esc(n.storeName || '')}</b> — ${esc(n.text || '')}</span>
+      <span class="notif-time">${timeSince(n.ts, curLang)}</span>
+    </div>`).join('') : `<div class="sheet-sub">${esc(t.noNotifications)}</div>`;
+  }
+  const unread = list.filter(n => !n.read);
+  if (unread.length) {
+    toast(`${unread[0].storeName || ''}: ${unread[0].text || ''}`, 5000);
+    Data.markNotificationsRead().catch(() => {});
+  }
+}
 /* ── theme ── */
 function applyTheme(mode) {
   const dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -526,13 +569,18 @@ async function boot() {
     if (localStorage.getItem('lango_welcomed_v2')) requestLocation(true);
     // Group deep link (#group/<gid>) — how private groups are reached to request joining
     const gm = location.hash.match(/^#group\/(.+)$/);
-    if (gm) openGroup(decodeURIComponent(gm[1]));
+    if (gm && safeId(decodeURIComponent(gm[1]))) openGroup(decodeURIComponent(gm[1]));
     // Store deep link (#store/<id>) — target of the printed store QR.
     // The store may be outside the loaded regions: fetch it by id.
     const sm = location.hash.match(/^#store\/(.+)$/);
-    if (sm) {
+    if (sm && safeId(decodeURIComponent(sm[1]))) {
       const sid = decodeURIComponent(sm[1]);
       ensureStore(sid).then(s => { if (s) { flyToStore(sid); openDrawer(sid); } }).catch(() => {});
+    }
+    // Founders wall deep link (#founders).
+    if (location.hash === '#founders') {
+      openSheet('settings-sheet');
+      setTimeout(() => $('founders-wall')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350);
     }
   };
   let splashDone = false;
@@ -577,6 +625,9 @@ async function boot() {
   };
   on('map:ready', startInitialLoad);
   startInitialLoad();
+  renderFounders().catch(() => {});
+  checkNotifications().catch(() => {});
+  on('auth:changed', () => checkNotifications().catch(() => {}));
   if (!navigator.onLine) showOfflineBanner();
   on('auth:changed', renderAccount);
   on('favorites', () => { $('menu-fav-n').textContent = S.favorites.length || ''; });

@@ -13,7 +13,71 @@ export const FIREBASE_CONFIG = {
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 // App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
-export const APP_VERSION = '2.2.7';
+export const APP_VERSION = '2.2.8';
+
+/* Per-store currency (round 19). Prices are stored and shown in the
+   store's own currency; cross-currency comparison converts to the
+   base (DZD) with these static rates and labels converted values «≈».
+   Rates are editable constants — update them here as markets move
+   (EUR 260 DZD = parallel-market approximation, Dec 2026). */
+export const BASE_CURRENCY = 'DZD';
+export const CURRENCIES = {
+  DZD: { rate: 1, ar: 'د.ج', en: 'DZD' },
+  EUR: { rate: 260, ar: '€', en: '€' },
+  USD: { rate: 240, ar: '$', en: '$' },
+  GBP: { rate: 305, ar: '£', en: '£' },
+  MAD: { rate: 24, ar: 'د.م.', en: 'MAD' },
+  TND: { rate: 78, ar: 'د.ت', en: 'TND' },
+};
+/* Default currency by ISO country for backfill of stores that never
+   picked one (Algeria stays DZD). */
+export const CURRENCY_BY_COUNTRY = { ES: 'EUR', FR: 'EUR', DE: 'EUR', IT: 'EUR', PT: 'EUR', BE: 'EUR', NL: 'EUR', US: 'USD', GB: 'GBP', MA: 'MAD', TN: 'TND' };
+
+/* VIP tiers (round 19, Lotfi-approved): Founder = first 100 stores
+   (2 years), VIP = ranks 101–3000 (1 year). Both auto-renew free
+   while active (≥1 price update in the last 30 days) and freeze
+   (benefits paused) after 30 inactive days. */
+export const FOUNDER_LIMIT = 100;
+export const FOUNDER_MS = 2 * 365 * 86400000;
+export const VIP_MS = 365 * 86400000;
+export const TIER_ACTIVE_MS = 30 * 86400000;
+/* Monthly AI shelf-extraction quota per merchant account. */
+export const AI_QUOTAS = { founder: 100, vip: 30, free: 5 };
+/* Offers-strip frequency per tier (ms between featured offers). */
+export const OFFER_INTERVAL_MS = { founder: 7 * 86400000, vip: 30 * 86400000 };
+/* Capacity-test stores (17 Dec 2026) belong to this anonymous uid;
+   they are marked testStore and excluded from tier ranks/counter so
+   real merchants keep the founder slots. */
+export const TEST_OWNER_UID = 'LCGKQLGDXmPkF1XjQ7PBN42wyFw1';
+
+/* Launch pricing (Lotfi, 17 Dec 2026). No checkout yet — prices are
+   displayed with «الدفع قريبًا»; admin marks payments manually. */
+export const PRICING = {
+  founderRenewalYear: 4000, // DZD/year, price locked for life
+  vipYear: 7000,
+  vipMonth: 800,
+  aiTopUp: { price: 500, extractions: 50 },
+};
+/* Founder accent palette for the store drawer header. */
+export const ACCENT_PALETTE = ['#EB5B38', '#0E7C66', '#2563EB', '#7C3AED', '#B45309', '#BE185D', '#15803D', '#334155'];
+/* Ad content policy (Lotfi, 17 Dec 2026 — permanent): merchant-
+   sponsored only, never third-party ad networks. Prohibited:
+   gambling/betting, adult/+18, alcohol, tobacco & vaping,
+   interest-based lending (riba), deceptive health claims,
+   counterfeit goods. Keyword scan (ar/fr/en) flags requests for
+   admin review; every ad still needs admin approval. */
+export const PROHIBITED_AD_TERMS = [
+  'قمار', 'مراهنات', 'مراهنة', 'كازينو', 'رهان', 'يانصيب', 'لوتو',
+  'خمر', 'كحول', 'نبيذ', 'بيرة', 'ويسكي', 'فودكا',
+  'سجائر', 'سيجارة', 'تبغ', 'شيشة', 'فيب', 'معسل', 'نيكوتين',
+  'قروض بفائدة', 'قرض بفائدة', 'ربا', 'فوائد بنكية',
+  '+18', 'للكبار فقط', 'محتوى إباحي', 'إباحي',
+  'casino', 'gambling', 'betting', 'poker', 'lottery', 'pari sportif',
+  'alcool', 'vin rouge', 'biere', 'whisky', 'vodka',
+  'cigarette', 'tabac', 'vape', 'chicha', 'narguile',
+  'pret avec interet', 'crédit usuraire', 'usure',
+  'adult only', 'porn', 'xxx', 'counterfeit', 'contrefacon', 'تقليد ماركة',
+];
 
 // Default map framing: Tiaret (Lotfi's city) — used only as a labeled fallback
 export const FALLBACK_POS = { lat: 35.3710, lng: 1.3146, label: 'تيارت' };

@@ -120,10 +120,10 @@ function setEditorLoading(on, failed = false) {
     The overlay appears IMMEDIATELY (loading state) so a pick can never fall
     through to silent auto-processing; if decoding truly fails, the overlay
     stays with an error state and «بدون قص»/cancel choices. */
-export function editImage(file, { aspect = 'free' } = {}) {
+export function editImage(file, { aspect = 'free', founder = false } = {}) {
   return new Promise(async (resolve) => {
     session = {
-      resolve, file, img: null,
+      resolve, file, img: null, founder,
       natW: 0, natH: 0,
       rot: 0, zoom: 1, ox: 0, oy: 0,
       aspect: ASPECTS[aspect] !== undefined ? aspect : 'free'
@@ -131,6 +131,7 @@ export function editImage(file, { aspect = 'free' } = {}) {
     document.querySelectorAll('#ie-aspects [data-aspect]').forEach(b =>
       b.classList.toggle('active', b.dataset.aspect === session.aspect));
     $('ie-zoom').value = '1';
+    const enhBtn = $('ie-enhance'); if (enhBtn) enhBtn.hidden = !founder;
     $('ie-dims').textContent = '';
     $('img-editor').hidden = false;
     document.body.style.overflow = 'hidden';
@@ -152,12 +153,57 @@ export function editImage(file, { aspect = 'free' } = {}) {
 
 /** Edit (or skip) then run the standard pipeline. Returns processImageFile
     result, or null when the user cancelled. */
-export async function pickAndProcessImage(file, { aspect = 'free', maxDim, quality } = {}) {
-  const edited = await editImage(file, { aspect });
+export async function pickAndProcessImage(file, { aspect = 'free', maxDim, quality, founder = false } = {}) {
+  const edited = await editImage(file, { aspect, founder });
   if (!edited) return null;
   return processImageFile(edited, { maxDim, quality });
 }
 
+/* Founder «تحسين الصورة» (round 19): local canvas enhancement —
+   auto levels (2–98 percentile stretch), mild contrast/brightness
+   lift, 3x3 sharpen. No model, no network, free for founders. */
+function enhanceSession() {
+  const s = session; if (!s?.img) return;
+  const w = s.natW, h = s.natH;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); x.drawImage(s.img, 0, 0);
+  const img = x.getImageData(0, 0, w, h);
+  const d = img.data;
+  const hist = new Array(256).fill(0);
+  for (let i = 0; i < d.length; i += 4) hist[Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2])]++;
+  const total = w * h;
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.02) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= total * 0.02) { hi = v; break; } }
+  const scale = hi > lo ? 255 / (hi - lo) : 1;
+  for (let i = 0; i < d.length; i += 4) {
+    for (let ch = 0; ch < 3; ch++) {
+      let v = (d[i + ch] - lo) * scale;
+      v = (v - 128) * 1.06 + 132;
+      d[i + ch] = Math.max(0, Math.min(255, v));
+    }
+  }
+  x.putImageData(img, 0, 0);
+  const sd = x.getImageData(0, 0, w, h).data;
+  const out = x.createImageData(w, h), od = out.data;
+  const K = [0, -1, 0, -1, 5, -1, 0, -1, 0];
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+    const idx = (yy * w + xx) * 4;
+    for (let ch = 0; ch < 3; ch++) {
+      let v = 0;
+      for (let ky = -1; ky <= 1; ky++) for (let kx = -1; kx <= 1; kx++) {
+        const nx = Math.min(w - 1, Math.max(0, xx + kx)), ny = Math.min(h - 1, Math.max(0, yy + ky));
+        v += sd[(ny * w + nx) * 4 + ch] * K[(ky + 1) * 3 + (kx + 1)];
+      }
+      od[idx + ch] = Math.max(0, Math.min(255, v));
+    }
+    od[idx + 3] = sd[idx + 3];
+  }
+  x.putImageData(out, 0, 0);
+  s.img = c;
+  draw();
+}
 export function initImageEditor() {
   const canvas = $('ie-canvas'); if (!canvas) return;
   const pointers = new Map();
@@ -208,6 +254,7 @@ export function initImageEditor() {
     document.querySelectorAll('#ie-aspects [data-aspect]').forEach(x => x.classList.toggle('active', x === b));
     draw();
   });
+  $('ie-enhance')?.addEventListener('click', () => { if (session?.img && session.founder) enhanceSession(); });
   $('ie-rotate').addEventListener('click', () => {
     if (!session) return;
     session.rot = (session.rot + 90) % 360;

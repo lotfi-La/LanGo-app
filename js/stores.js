@@ -1,7 +1,7 @@
 // LanGo v2 — store discovery: filters, list, offers, drawer, product detail
-import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites } from './state.js';
+import { S, emit, on, storeIsOpen, effPrice, hasOffer, discountPct, saveFavorites, isPriced, isUnpriced, isNegotiableCat, priceInBase, storeCurrency, storeThumb, prodThumb, tierOf, tierState, tierActive, tierRankOrder } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, debounce, fmtDist, walkEta, timeSince, exactDate, storesAvailText, sparklineSVG, starsHTML, shareText, getUserId, getAlias, cellsForBounds, padBounds, boundsContain, geohashEncode, normSearch } from './utils.js';
-import { t, fmt, catLabel, subcatLabel, specLabel, storeCatLabel, curLang, saveErrText } from './i18n.js';
+import { t, fmt, fmtCur, fmtApprox, catLabel, subcatLabel, specLabel, storeCatLabel, curLang, saveErrText } from './i18n.js';
 import { staggerIn, heartPop } from './motion.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
 import { icon } from './icons.js';
@@ -79,15 +79,17 @@ export function storeVisible(id) {
   if (f.delivery && !s.has_delivery) return false;
   if (f.cod && !s.cod) return false;
   if (f.radius > 0) { const d = distTo(s); if (d == null || d > f.radius) return false; }
-  if (f.offersOnly || f.inStockOnly || f.minPrice > 0 || f.maxPrice > 0) {
+  if (f.offersOnly || f.inStockOnly || f.pricedOnly || f.minPrice > 0 || f.maxPrice > 0) {
     const prods = Object.values(S.productsCache[id] || {});
     if (!prods.length) return !S.productsLoadedFor.has(id); // until this store's products load, don't hide it
     if (f.offersOnly && !prods.some(hasOffer)) return false;
     if (f.inStockOnly && !prods.some(p => p.in_stock)) return false;
+    if (f.pricedOnly && !prods.some(isPriced)) return false;
     if (f.minPrice > 0 || f.maxPrice > 0) {
+      // Price range is in base currency (DZD): foreign prices convert.
       const ok = prods.some(p => {
-        if (p.hide_price) return false;
-        const pr = effPrice(p);
+        if (!isPriced(p)) return false;
+        const pr = priceInBase(p, s);
         return (f.minPrice <= 0 || pr >= f.minPrice) && (f.maxPrice <= 0 || pr <= f.maxPrice);
       });
       if (!ok) return false;
@@ -110,14 +112,18 @@ export function visibleStoreIds() {
   let ids = Object.keys(S.stores).filter(storeVisible);
   const f = S.filters;
   const byDist = (a, b) => (distTo(S.stores[a]) ?? 1e9) - (distTo(S.stores[b]) ?? 1e9);
-  // VIP visibility advantage (spec): VIP/Founder stores surface first within equal sort keys
-  const vipBoost = (a, b) => ((S.stores[b].isVip || S.stores[b].founder) ? 1 : 0) - ((S.stores[a].isVip || S.stores[a].founder) ? 1 : 0);
+  // Tier priority (round 19): within an equal distance band (±200m)
+  // active founders come first, then VIP, then others. A clearly
+  // nearer store still wins its band; comparison ranking (compare.js)
+  // stays price-true and never uses this.
+  const tierBoost = (a, b) => tierRankOrder(S.stores[a]) - tierRankOrder(S.stores[b]);
+  const band = id => Math.floor((distTo(S.stores[id]) ?? 1e9) / 0.2);
   const openBoost = (a, b) => (isOpenForGrouping(S.stores[b]) ? 1 : 0) - (isOpenForGrouping(S.stores[a]) ? 1 : 0);
   let cmp;
-  if (f.sort === 'rated') cmp = (a, b) => (S.ratingsCache[b]?.avg || 0) - (S.ratingsCache[a]?.avg || 0) || vipBoost(a, b) || byDist(a, b);
-  else if (f.sort === 'offers') cmp = (a, b) => offerCount(b) - offerCount(a) || vipBoost(a, b) || byDist(a, b);
-  else if (openFirstActive()) cmp = (a, b) => openBoost(a, b) || vipBoost(a, b) || byDist(a, b);
-  else cmp = (a, b) => vipBoost(a, b) || byDist(a, b);
+  if (f.sort === 'rated') cmp = (a, b) => (S.ratingsCache[b]?.avg || 0) - (S.ratingsCache[a]?.avg || 0) || tierBoost(a, b) || byDist(a, b);
+  else if (f.sort === 'offers') cmp = (a, b) => offerCount(b) - offerCount(a) || tierBoost(a, b) || byDist(a, b);
+  else if (openFirstActive()) cmp = (a, b) => (band(a) - band(b)) || tierBoost(a, b) || openBoost(a, b) || byDist(a, b);
+  else cmp = (a, b) => (band(a) - band(b)) || tierBoost(a, b) || byDist(a, b);
   const q = norm(f.q);
   if (q) {
     // While searching, stores carrying a matching product surface first,
@@ -127,7 +133,13 @@ export function visibleStoreIds() {
   } else ids.sort(cmp);
   return ids;
 }
-export const vipBadgesHTML = s => `${s?.isVip ? `<span class="vip-badge" title="${esc(t.vipTitle)}">${t.vipBadge}</span>` : ''}${s?.founder ? `<span class="founder-badge">${t.founderBadge}</span>` : ''}`;
+export const vipBadgesHTML = s => {
+  const tier = tierOf(s);
+  if (!tier) return '';
+  const frozen = tierState(s) === 'frozen';
+  if (tier === 'founder') return `<span class="founder-badge ${esc(frozen ? 'tier-frozen' : '')}">${icon('crown')} ${esc(t.founderBadge)}${frozen ? ` · ${esc(t.tierFrozen)}` : ''}</span>`;
+  return `<span class="vip-badge ${esc(frozen ? 'tier-frozen' : '')}" title="${esc(t.vipTitle)}">${esc(t.vipBadge)}${frozen ? ` · ${esc(t.tierFrozen)}` : ''}</span>`;
+};
 const offerCount = id => Object.values(S.productsCache[id] || {}).filter(hasOffer).length;
 /* P1 offer alerts: new offers at favorite stores (in-app; push is phase 2) */
 export function checkOfferAlerts() {
@@ -148,7 +160,7 @@ export function checkOfferAlerts() {
 }
 export function activeFilterCount() {
   const f = S.filters;
-  return [f.q, f.cat !== 'all', !!f.subcat, f.openOnly, f.offersOnly, f.inStockOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
+  return [f.q, f.cat !== 'all', !!f.subcat, f.openOnly, f.offersOnly, f.inStockOnly, f.pricedOnly, f.delivery, f.cod, f.radius > 0, f.minPrice > 0 || f.maxPrice > 0].filter(Boolean).length;
 }
 /* ═══════════ VIEWPORT LOADING (round 17) ═══════════
    Stores load only for the current map viewport (bounds + 30% pad),
@@ -170,7 +182,7 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
   const cells = cellsForBounds(bounds, m.getZoom());
   const now = Date.now();
   const missing = force ? cells : cells.filter(c => now - (S.loadedCells.get(c) || 0) > CELL_TTL_MS);
-  if (!missing.length) { renderStoreList(); emit('stores:changed'); return 0; }
+  if (!missing.length) { renderStoreList(); emit('stores:changed'); refreshEmptyHint(); return 0; }
   const seq = ++viewportSeq;
   S.viewportLoading = true;
   renderStoreList();
@@ -190,10 +202,12 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
       return missing.some(c => gh.startsWith(c));
     };
     for (const [id, s] of Object.entries(S.stores)) if (inFetchedCells(s) && !stores[id]) delete S.stores[id];
+    evictFarStores();
     saveToCache(S.stores);
     S.viewportLoading = false;
     renderStoreList();
     emit('stores:changed');
+    refreshEmptyHint();
     // Empty region (e.g. GPS landed far from any store): widen the net
     // once for this centre so the user still lands on stores.
     if (!viewportStoreIds().length && !expand) {
@@ -215,13 +229,121 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
     return 0;
   }
 }
-/* First load: frame the user's region; if it is empty, widen the net
-   (×~3, then ×~9) so a user far from any store still lands on stores. */
+/* First load (round 19): frame the user's region; widen while empty;
+   if the first view is sparse but a dense cluster sits nearby, frame
+   that cluster once — the map must never open on a near-empty view
+   while dozens of stores wait just outside it (Lotfi: stores
+   «disappeared» NE of the test neighbourhood). */
 export async function loadInitialViewport() {
   await loadViewportStores();
   if (!viewportStoreIds().length) await loadViewportStores({ expand: 2 });
   if (!viewportStoreIds().length) await loadViewportStores({ expand: 6 });
+  const m = getMap();
+  const inView = () => {
+    if (!m) return 0;
+    const b = m.getBounds();
+    const vb = { south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() };
+    return Object.values(S.stores).filter(s => s.location && boundsContain(vb, s.location.lat, s.location.lng)).length;
+  };
+  if (inView() < 5 && Object.keys(S.stores).length >= 5) {
+    const cluster = nearestCluster();
+    if (cluster) { fitStoreIds(cluster.ids); return; }
+  }
   fitStores(false);
+}
+/* Densest nearby cluster among loaded stores: score each store by
+   neighbours within 1.5km; ties go to the cluster nearest the map
+   centre. Returns {ids, lat, lng} or null. */
+function nearestCluster() {
+  const m = getMap();
+  const c = m?.getCenter();
+  const stores = Object.entries(S.stores).filter(([, s]) => s.location && !s.suspended);
+  if (!stores.length) return null;
+  let best = null;
+  for (const [id, s] of stores) {
+    const near = stores.filter(([, o]) => Math.abs(o.location.lat - s.location.lat) < 0.02 && Math.abs(o.location.lng - s.location.lng) < 0.02);
+    const dC = c ? Math.hypot(s.location.lat - c.lat, s.location.lng - c.lng) : 0;
+    const score = near.length;
+    if (!best || score > best.score || (score === best.score && dC < best.dC)) best = { score, dC, ids: near.map(([i]) => i), lat: s.location.lat, lng: s.location.lng };
+  }
+  return best;
+}
+/* Evict stores >50km from the viewport centre (round 19): memory and
+   list DOM stay bounded on long pans. Favourites, the open drawer,
+   search extras, watchlist stores and the merchant's own stores are
+   protected; fetched-cell timestamps stay so returning revalidates. */
+function evictFarStores() {
+  const m = getMap(); if (!m) return;
+  if (norm(S.filters.q)) return; // search results may legitimately be far
+  const c = m.getCenter();
+  const keep = new Set([...S.favorites, S.selectedStoreId, S.drawerStoreId, ...S.searchExtraIds, ...S.watchlist.map(w => w.storeId)]);
+  for (const [id, s] of Object.entries(S.stores)) {
+    if (keep.has(id) || !s.location) continue;
+    if (S.user && s.owner === S.user.uid) continue;
+    const dLat = (s.location.lat - c.lat) * 111, dLng = (s.location.lng - c.lng) * 85;
+    if (Math.hypot(dLat, dLng) > 50) {
+      delete S.stores[id];
+      delete S.productsCache[id];
+      S.productsLoadedFor.delete(id);
+    }
+  }
+}
+/* Empty-viewport hint (round 19): when the current view holds no
+   stores but stores exist nearby, a tappable chip flies to the
+   nearest cluster — zooming into an empty area never strands the
+   user. Probes widen rings (without moving the viewport) when the
+   loaded set has nothing. */
+let hintTarget = null;
+let hintProbeKey = '';
+export async function refreshEmptyHint() {
+  const el = $('empty-area-hint'); if (!el) return;
+  const m = getMap();
+  // Emptiness is judged on the RAW visible viewport, not the padded
+  // fetch bounds (which widen to find stores — the user still sees an
+  // empty map and needs the hint).
+  const inView = () => {
+    if (!m) return true;
+    const b = m.getBounds();
+    return Object.values(S.stores).some(s => s.location && !s.suspended &&
+      s.location.lat >= b.getSouth() && s.location.lat <= b.getNorth() &&
+      s.location.lng >= b.getWest() && s.location.lng <= b.getEast());
+  };
+  if (!m || norm(S.filters.q) || S.viewportLoading || inView()) {
+    el.hidden = true; hintTarget = null; return;
+  }
+  let cluster = nearestCluster();
+  if (!cluster) {
+    const c = m.getCenter();
+    const key = `${c.lat.toFixed(2)},${c.lng.toFixed(2)},${m.getZoom()}`;
+    if (key !== hintProbeKey) {
+      hintProbeKey = key;
+      for (const expand of [2, 6, 20]) {
+        const b = m.getBounds();
+        const bounds = padBounds(padBounds({ south: b.getSouth(), north: b.getNorth(), west: b.getWest(), east: b.getEast() }, 0.3), expand);
+        const cells = cellsForBounds(bounds, m.getZoom());
+        const missing = cells.filter(cl => Date.now() - (S.loadedCells.get(cl) || 0) > CELL_TTL_MS);
+        if (missing.length) {
+          try {
+            const { stores } = await Data.getStoresInCells(missing, bounds);
+            for (const cl of missing) S.loadedCells.set(cl, Date.now());
+            for (const [id, s] of Object.entries(stores)) S.stores[id] = s;
+          } catch { /* probe is best-effort */ }
+        }
+        cluster = nearestCluster();
+        if (cluster) break;
+      }
+      if (cluster) { renderStoreList(); emit('stores:changed'); }
+    }
+  }
+  if (!cluster || inView()) { el.hidden = true; hintTarget = null; return; }
+  hintTarget = cluster;
+  el.hidden = false;
+}
+function onHintTap() {
+  if (!hintTarget) return;
+  const el = $('empty-area-hint'); if (el) el.hidden = true;
+  fitStoreIds(hintTarget.ids);
+  hintTarget = null;
 }
 export function mergeStore(id, store) {
   if (!id || !store) return;
@@ -272,7 +394,7 @@ export function applyFilters() {
   // region: fetch them bounded (per-store, cached), widen search via
   // the server product index, then re-apply list + pins + fit.
   const f = S.filters, q = norm(f.q);
-  const needsProducts = q || f.offersOnly || f.inStockOnly || f.minPrice > 0 || f.maxPrice > 0 || f.subcat;
+  const needsProducts = q || f.offersOnly || f.inStockOnly || f.pricedOnly || f.minPrice > 0 || f.maxPrice > 0 || f.subcat;
   if (needsProducts) {
     const run = q ? ensureSearchProducts(f.q) : ensureProductsFor(viewportStoreIds(), 200);
     run.then(() => { renderStoreList(); renderOffers(); emit('filters:changed'); fitToVisible(); }).catch(() => {});
@@ -280,7 +402,7 @@ export function applyFilters() {
   fitToVisible();
 }
 export function resetFilters() {
-  S.filters = { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
+  S.filters = { q: '', cat: 'all', subcat: '', openOnly: false, offersOnly: false, inStockOnly: false, pricedOnly: false, delivery: false, cod: false, radius: 0, minPrice: 0, maxPrice: 0, sort: 'nearest' };
   sortExplicit = false; // back to the open-first smart default
   syncFilterUI(); applyFilters();
 }
@@ -292,11 +414,12 @@ function renderChips() {
   if (f.openOnly) chips.push({ k: 'openOnly', label: t.open });
   if (f.offersOnly) chips.push({ k: 'offersOnly', label: t.offersLbl });
   if (f.inStockOnly) chips.push({ k: 'inStockOnly', label: t.inStock });
+  if (f.pricedOnly) chips.push({ k: 'pricedOnly', label: t.pricedOnlyLbl });
   if (f.delivery) chips.push({ k: 'delivery', label: t.deliversBadge });
   if (f.cod) chips.push({ k: 'cod', label: t.codBadge });
   if (f.radius > 0) chips.push({ k: 'radius', label: `≤ ${f.radius} ${curLang === 'ar' ? 'كم' : 'km'}` });
   if (f.minPrice > 0 || f.maxPrice > 0) chips.push({ k: 'price', label: `${f.minPrice || 0}–${f.maxPrice || '∞'} ${t.currency}` });
-  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${c.k}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">${icon('x')}</button></span>`).join('');
+  const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${esc(c.k)}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">${icon('x')}</button></span>`).join('');
   $('active-chips').innerHTML = html;
   $('header-chips').innerHTML = html;
 }
@@ -324,7 +447,7 @@ export function freshnessHTML(p) {
   const age = priceAgeMs(p);
   if (age == null) return '';
   const stale = age > STALE_MS;
-  return `<span class="fresh-tag ${stale ? 'stale' : ''}" ${stale ? `title="${esc(t.stalePriceTip)}"` : ''}>${icon('clock')} ${esc(t.updatedAgo(timeSince(p.updated_at || p.created_at, curLang)))}${stale ? ` · ${esc(t.stalePrice)}` : ''}</span>`;
+  return `<span class="fresh-tag ${esc(stale ? 'stale' : '')}" ${stale ? `title="${esc(t.stalePriceTip)}"` : ''}>${icon('clock')} ${esc(t.updatedAgo(timeSince(p.updated_at || p.created_at, curLang)))}${stale ? ` · ${esc(t.stalePrice)}` : ''}</span>`;
 }
 export function confirmStats(storeId) {
   const byProd = S.confirmations[storeId] || {};
@@ -385,10 +508,11 @@ function computeCheapestMatch(ids) {
   let best = Infinity, comparable = 0;
   for (const id of ids) {
     const prods = Object.values(S.productsCache[id] || {})
-      .filter(p => !p.hide_price && effPrice(p) > 0 && matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, q));
+      .filter(p => isPriced(p) && matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, q));
     if (!prods.length) continue;
     const inStock = prods.filter(p => p.in_stock);
-    const price = Math.min(...(inStock.length ? inStock : prods).map(effPrice));
+    // Cross-currency truth (round 19): compare in base currency.
+    const price = Math.min(...(inStock.length ? inStock : prods).map(p => priceInBase(p, S.stores[id])));
     comparable++;
     if (price < best) { best = price; cheapestMatchId = id; }
   }
@@ -399,7 +523,7 @@ export function storeCardHTML(id) {
   const d = distTo(s);
   const r = S.ratingsCache[id];
   const offers = offerCount(id);
-  const cover = safeImg(s.cover_image_url);
+  const cover = storeThumb(s);
   // While searching, name the matched product («Bifa — في محل Mud») so a
   // product hit is never mistaken for a store-name hit.
   const matches = norm(S.filters.q) ? matchedProductsFor(id) : [];
@@ -414,8 +538,8 @@ export function storeCardHTML(id) {
   // the old 80px side column clipped/wrapped «47 د مشيًا» badly).
   const routeLine = d != null
     ? `<span class="store-route"><span class="route-dist">${icon('route')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)}</span><span class="route-sep" aria-hidden="true">·</span><span class="route-eta">${icon('clock')} ${bdi(walkEta(d, curLang))}</span></span>` : '';
-  return `<button class="store-card ${id === S.selectedStoreId ? 'selected' : ''} ${isOpenForGrouping(s) ? '' : 'is-closed'}" data-store="${id}" role="listitem">
-    <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" onerror="this.remove()">` : icon('store')}</span>
+  return `<button class="store-card ${esc(id === S.selectedStoreId ? 'selected' : '')} ${esc(isOpenForGrouping(s) ? '' : 'is-closed')}" data-store="${esc(id)}" role="listitem">
+    <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">` : icon('store')}</span>
     <span class="store-info">
       <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${verifiedBadgeHTML(id)}${vipBadgesHTML(s)}${statusBadge(s)}</span>
       <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span>
@@ -432,6 +556,12 @@ export function storeCardHTML(id) {
   </button>`;
 }
 let lastListSig = '';
+let lastListBaseSig = '';
+/* List pagination (round 19): at most 100 cards render at once;
+   «عرض المزيد» reveals the next 100. DOM stays bounded at any
+   catalog size. */
+const LIST_PAGE = 100;
+let listShown = LIST_PAGE;
 export function renderStoreList() {
   const list = $('store-list'); if (!list) return;
   const ids = visibleStoreIds();
@@ -440,16 +570,15 @@ export function renderStoreList() {
   // r14 perf: tab returns re-rendered the whole list synchronously.
   // Skip the DOM rebuild when nothing visible changed.
   const prodVer = ids.reduce((a, id) => a + Object.values(S.productsCache[id] || {}).reduce((m, p) => Math.max(m, p.updated_at || 0), 0), 0);
-  const sig = [ids.join(','), S.filters.q, S.filters.cat, S.filters.sort, curLang,
+  const baseSig = [ids.join(','), S.filters.q, S.filters.cat, S.filters.sort, S.filters.pricedOnly, curLang,
     S.loc.state, S.loc.lat?.toFixed(3), S.loc.lng?.toFixed(3),
     ids.reduce((a, id) => a + (S.stores[id]?.updated_at || 0), 0), prodVer].join('|');
+  if (baseSig !== lastListBaseSig) { lastListBaseSig = baseSig; listShown = LIST_PAGE; }
+  const sig = baseSig + '|' + listShown;
   if (sig === lastListSig && list.children.length) return;
   lastListSig = sig;
   if (!Object.keys(S.stores).length || (S.viewportLoading && !ids.length)) { list.innerHTML = skeletonCards(4); return; }
   if (!ids.length) {
-    // Search no-match: say so plainly and point at clearing the search
-    // (the «q» chip above and this button both restore the full list).
-    // Empty region (round 17): point at moving/zooming the map instead.
     const sub = norm(S.filters.q)
       ? (t.searchNoMatchSub ?? (curLang === 'ar' ? 'لا توجد محلات أو منتجات مطابقة — امسح البحث لعرض كل المحلات' : 'No matching stores or products — clear the search to see all stores'))
       : (activeFilterCount() ? t.noResultsSub : (t.noStoresAreaSub ?? (curLang === 'ar' ? 'لا محلات في هذه المنطقة بعد — حرّك الخريطة أو قرّبها لاستكشاف مناطق أخرى' : 'No stores in this area yet — move or zoom the map to explore other areas')));
@@ -459,35 +588,47 @@ export function renderStoreList() {
     return;
   }
   computeCheapestMatch(ids);
-  // Open-now grouping (smart default only, not while searching — search
-  // keeps its relevance order): «مفتوح الآن» group first, closed after.
+  // Build render items (group headers + cards), then apply the
+  // 100-card budget.
+  const items = [];
   if (openFirstActive() && !norm(S.filters.q)) {
     const open = ids.filter(id => isOpenForGrouping(S.stores[id]));
     const closed = ids.filter(id => !isOpenForGrouping(S.stores[id]));
     if (open.length && closed.length) {
       const openLbl = t.openNowGroup ?? (curLang === 'ar' ? 'مفتوح الآن' : 'Open now');
       const closedLbl = t.closedNowGroup ?? (curLang === 'ar' ? 'مغلق الآن' : 'Closed now');
-      list.innerHTML =
-        `<div class="sec-title">${icon('check-circle')} ${esc(openLbl)} <span class="num" dir="ltr">(${open.length})</span></div>` +
-        open.map(storeCardHTML).join('') +
-        `<div class="sec-title">${icon('x-circle')} ${esc(closedLbl)} <span class="num" dir="ltr">(${closed.length})</span></div>` +
-        closed.map(storeCardHTML).join('');
-      staggerIn(list.querySelectorAll('.store-card'));
-      return;
-    }
+      items.push({ header: `<div class="sec-title">${icon('check-circle')} ${esc(openLbl)} <span class="num" dir="ltr">(${open.length})</span></div>` });
+      open.forEach(id => items.push({ id }));
+      items.push({ header: `<div class="sec-title">${icon('x-circle')} ${esc(closedLbl)} <span class="num" dir="ltr">(${closed.length})</span></div>` });
+      closed.forEach(id => items.push({ id }));
+    } else ids.forEach(id => items.push({ id }));
+  } else ids.forEach(id => items.push({ id }));
+  let html = '', cards = 0;
+  for (const it of items) {
+    if (cards >= listShown) break;
+    if (it.header) { html += it.header; continue; }
+    html += storeCardHTML(it.id);
+    cards++;
   }
-  list.innerHTML = ids.map(storeCardHTML).join('');
+  const totalCards = items.filter(i => i.id).length;
+  if (cards < totalCards || (items.filter(i => i.id).length > cards)) {
+    const remaining = ids.length - Math.min(ids.length, listShown);
+    if (remaining > 0) html += `<button class="btn-soft btn-list-more" id="btn-list-more">${esc(t.loadMore)} <span class="num" dir="ltr">(${remaining})</span></button>`;
+  }
+  list.innerHTML = html;
+  $('btn-list-more')?.addEventListener('click', () => { listShown += LIST_PAGE; lastListSig = ''; renderStoreList(); });
   staggerIn(list.querySelectorAll('.store-card'));
+  refreshEmptyHint();
 }
 export function renderCatRow() {
   const grid = $('f-cat-grid'); if (!grid) return;
   grid.innerHTML = CATEGORY_IDS.map(id =>
-    `<button class="cat-cell ${id === S.filters.cat ? 'active' : ''}" data-cat="${id}"><span class="ico">${id === 'all' ? icon('store') : catIcon(id)}</span><span class="lbl">${esc(catLabel(id))}</span></button>`).join('');
+    `<button class="cat-cell ${esc(id === S.filters.cat ? 'active' : '')}" data-cat="${esc(id)}"><span class="ico">${id === 'all' ? icon('store') : catIcon(id)}</span><span class="lbl">${esc(catLabel(id))}</span></button>`).join('');
   const subs = SUBCATS[S.filters.cat] || [];
   const row = $('f-subcat-row');
   if (row) {
     row.innerHTML = subs.length ? subs.map(sc =>
-      `<button class="chip ${S.filters.subcat === sc ? 'active' : ''}" data-subcat="${sc}">${esc(subcatLabel(sc))}</button>`).join('') : '';
+      `<button class="chip ${esc(S.filters.subcat === sc ? 'active' : '')}" data-subcat="${esc(sc)}">${esc(subcatLabel(sc))}</button>`).join('') : '';
     row.hidden = !subs.length;
   }
 }
@@ -497,12 +638,15 @@ export function renderOffers() {
   const strip = $('offers-strip');
   const deals = [];
   // Viewport-scoped (round 17): deals come from this region's stores.
+  // Round 19: only frequency-gated featured offers enter the strip
+  // (founders weekly, VIP monthly); other discounts still show on
+  // their cards and in the drawer.
   for (const sid of viewportStoreIds()) {
     const prods = S.productsCache[sid] || {};
     const s = S.stores[sid]; if (!s || s.suspended) continue;
     for (const [pid, p] of Object.entries(prods)) {
-      if (hasOffer(p) && p.in_stock && !p.hide_price)
-        deals.push({ sid, pid, p, pct: discountPct(p), storeName: s.name });
+      if (hasOffer(p) && p.in_stock && !p.hide_price && p.offerFeatured && tierActive(s))
+        deals.push({ sid, pid, p, pct: discountPct(p), storeName: s.name, cur: storeCurrency(s) });
     }
   }
   deals.sort((a, b) => b.pct - a.pct);
@@ -510,16 +654,13 @@ export function renderOffers() {
   strip.hidden = false;
   $('offers-count').textContent = deals.length;
   $('offers-scroll').innerHTML = deals.slice(0, 12).map(d => {
-    const img = safeImg(d.p.image_url);
-    // Bidi-safe price row (round 17): current price prominent, old price
-    // muted + struck beside it, each <bdi>-isolated so «60 د.ج» never
-    // renders reversed/garbled in RTL.
-    return `<button class="offer-card" data-offer-store="${d.sid}" data-offer-prod="${d.pid}">
-      <span class="offer-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : catIcon(d.p.category)}</span>
+    const img = prodThumb(d.p);
+    return `<button class="offer-card" data-offer-store="${esc(d.sid)}" data-offer-prod="${esc(d.pid)}">
+      <span class="offer-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async">` : catIcon(d.p.category)}</span>
       <span style="flex:1;min-width:0">
         <span class="offer-name">${esc(d.p.name)}</span>
         <span class="offer-store">${esc(d.storeName)}</span>
-        <span class="offer-prices"><span class="offer-price"><bdi>${fmt(effPrice(d.p))}</bdi></span><span class="offer-old"><bdi>${fmt(d.p.price)}</bdi></span><span class="offer-pct">-${d.pct}%</span></span>
+        <span class="offer-prices"><span class="offer-price"><bdi>${fmtCur(effPrice(d.p), d.cur)}</bdi></span><span class="offer-old"><bdi>${fmtCur(d.p.price, d.cur)}</bdi></span><span class="offer-pct">-${d.pct}%</span></span>
       </span>
     </button>`;
   }).join('');
@@ -637,16 +778,18 @@ export async function openDrawer(storeId) {
 }
 function renderDrawerHeader(s) {
   const d = distTo(s);
-  const cover = safeImg(s.cover_image_url);
+  const cover = storeThumb(s);
   const fav = S.favorites.includes(S.drawerStoreId);
+  const following = (S.myFollows || []).includes(S.drawerStoreId);
   const hours = s.status_mode === 'auto' && s.opening_time && s.closing_time
     ? `<div class="drawer-meta">${icon('clock')} ${t.hoursLbl}: ${num(`${s.opening_time} – ${s.closing_time}`)}</div>` : '';
+  const accent = s.accent && tierOf(s) === 'founder' ? ` style="--store-accent:${esc(s.accent)}"` : '';
   $('drawer-header').innerHTML = `
-    ${cover ? `<div class="cover-banner"><img src="${esc(cover)}" alt="" onerror="this.parentElement.remove()"><div class="cover-name">${esc(s.name)}</div></div>` : ''}
-    <div class="drawer-head">
-      <span class="drawer-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : icon('store')}</span>
+    ${cover ? `<div class="cover-banner"${accent}><img id="d-cover-img" src="${esc(cover)}" alt="" decoding="async" data-img-fallback="parent"><div class="cover-name">${esc(s.name)}</div></div>` : ''}
+    <div class="drawer-head"${accent}>
+      <span class="drawer-ico">${cover ? `<img id="d-ico-img" src="${esc(cover)}" alt="" decoding="async">` : icon('store')}</span>
       <div style="flex:1;min-width:0">
-        <div class="drawer-name">${esc(s.name)} ${verifiedBadgeHTML(S.drawerStoreId)} ${vipBadgesHTML(s)} ${statusBadge(s)}</div>
+        <div class="drawer-name">${esc(s.name)} ${verifiedBadgeHTML(S.drawerStoreId)} ${vipBadgesHTML(s)}${s.tierRank && !s.testStore ? `<span class="store-number" title="${esc(t.storeNumber(s.tierRank))}">#${s.tierRank}</span>` : ''} ${statusBadge(s)}</div>
         <div class="drawer-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</div>
         ${d != null ? `<div class="drawer-meta">${icon('route')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
         ${s.phone ? `<div class="drawer-meta">${icon('phone')} <a href="tel:${esc(s.phone)}" dir="ltr" class="num">${esc(s.phone)}</a></div>` : ''}
@@ -654,6 +797,7 @@ function renderDrawerHeader(s) {
         <span class="store-badges">
           ${s.has_delivery ? `<span class="badge b-del">${icon('truck')} ${t.deliversBadge}</span>` : ''}
           ${s.cod ? `<span class="badge b-cod">${icon('banknote')} ${t.codBadge}</span>` : ''}
+          <span class="badge b-followers" id="d-followers" hidden></span>
         </span>
       </div>
       <button class="btn-fav" id="d-fav-btn" aria-label="${esc(t.favorite)}" title="${esc(t.favorite)}">${icon(fav ? 'heart-filled' : 'heart')}</button>
@@ -663,6 +807,7 @@ function renderDrawerHeader(s) {
       ${s.whatsapp ? `<button class="btn-wa" id="d-wa">${icon('message-circle')} ${t.whatsapp}</button>` : ''}
       ${s.phone ? `<button class="btn-call" id="d-call">${icon('phone')} ${t.callBtn}</button>` : ''}
       ${s.location?.lat ? `<button class="btn-nav" id="d-nav">${icon('route')} ${t.navigate}</button>` : ''}
+      <button class="btn-follow ${esc(following ? 'on' : '')}" id="d-follow">${icon(following ? 'check' : 'bell')} ${esc(following ? t.followingLbl : t.followLbl)}</button>
       <button class="btn-share" id="d-share" aria-label="${esc(t.share)}" title="${esc(t.share)}">${icon('share')}</button>
     </div>
     <div class="rating-line" id="d-rating-line">
@@ -672,11 +817,33 @@ function renderDrawerHeader(s) {
       <button class="btn-rate" id="d-rate">${icon('star')} ${t.rateStore}</button>
     </div>`;
   $('d-fav-btn').addEventListener('click', () => toggleFavorite(S.drawerStoreId));
-  $('d-wa')?.addEventListener('click', () => window.open(`https://wa.me/${String(s.whatsapp).replace(/\D/g, '')}`, '_blank'));
-  $('d-call')?.addEventListener('click', () => { location.href = `tel:${s.phone}`; });
+  $('d-wa')?.addEventListener('click', () => { Data.bumpStoreStat(S.drawerStoreId, 'whatsapp'); window.open(`https://wa.me/${String(s.whatsapp).replace(/\D/g, '')}`, '_blank'); });
+  $('d-call')?.addEventListener('click', () => { Data.bumpStoreStat(S.drawerStoreId, 'calls'); location.href = `tel:${s.phone}`; });
   $('d-nav')?.addEventListener('click', () => { closeSheet('store-drawer'); startNavigation(S.drawerStoreId); });
   $('d-rate').addEventListener('click', () => emit('rating:open', S.drawerStoreId));
   $('d-share').addEventListener('click', () => shareText('LanGo', t.shareStoreText(s.name, s.location?.address_name), location.href.split('#')[0]));
+  $('d-follow')?.addEventListener('click', async () => {
+    const sid = S.drawerStoreId;
+    const isF = (S.myFollows || []).includes(sid);
+    try {
+      if (isF) { await Data.unfollowStore(sid); S.myFollows = (S.myFollows || []).filter(x => x !== sid); toast(t.unfollowedLbl); }
+      else { await Data.followStore(sid); S.myFollows = [...(S.myFollows || []), sid]; toast(t.followedLbl); }
+      if (S.drawerStoreId === sid) renderDrawerHeader(S.stores[sid]);
+    } catch (e) { toast(saveErrText(e)); }
+  });
+  // Full photo swap (round 19): thumb paints instantly, full loads on demand.
+  if (s.photoRef) {
+    const sid = S.drawerStoreId;
+    Data.getPhoto(s.photoRef).then(full => {
+      if (!full || S.drawerStoreId !== sid) return;
+      const ci = $('d-cover-img'); if (ci) ci.src = full;
+      const ii = $('d-ico-img'); if (ii) ii.src = full;
+    }).catch(() => {});
+  }
+  Data.getFollowerCount(S.drawerStoreId).then(n => {
+    const el = $('d-followers');
+    if (el && n > 0) { el.hidden = false; el.innerHTML = `${icon('users')} ${esc(t.followersN(n))}`; }
+  }).catch(() => {});
 }
 async function loadDrawerRating(storeId) {
   try {
@@ -739,23 +906,29 @@ async function annotatePriceDrops(storeId, prodIds) {
   for (const pid of prodIds) {
     const pct = dropCache.get(`${storeId}/${pid}`);
     if (!pct) continue;
-    const card = document.querySelector(`#d-products [data-prod="${pid}"] .prod-trust`);
+    const card = document.querySelector(`#d-products [data-prod="${CSS.escape(pid)}"] .prod-trust`);
     if (card && !card.querySelector('.price-drop-chip')) card.insertAdjacentHTML('beforeend', dropChipHTML(pct));
   }
 }
 function prodCardHTML(p) {
   const offer = hasOffer(p);
-  const img = safeImg(p.image_url);
+  const img = prodThumb(p);
   const store = S.stores[S.drawerStoreId];
+  const cur = storeCurrency(store);
   const dropPct = dropCache.get(`${S.drawerStoreId}/${p.id}`) || 0;
-  return `<button class="prod-card" data-prod="${p.id}">
-    <span class="prod-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" onerror="this.remove()">` : catIcon(p.category)}
-      ${offer ? `<span class="badge-offer">-${discountPct(p)}%</span>` : ''}${!p.in_stock ? `<span class="badge-out">${t.outStock}</span>` : ''}</span>
+  const unpriced = isUnpriced(p);
+  const priceHTML = p.hide_price
+    ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
+    : unpriced
+      ? `<span class="chip-noprice">${esc(isNegotiableCat(p.category || store?.category) ? t.negotiablePrice : t.noPrice)}</span>`
+      : `<span class="prod-price ${esc(priceAgeMs(p) > STALE_MS ? 'stale' : '')}"><bdi>${fmtCur(effPrice(p), cur)}</bdi></span>${offer ? `<span class="prod-old"><bdi>${fmtCur(p.price, cur)}</bdi></span>` : ''}`;
+  return `<button class="prod-card" data-prod="${esc(p.id)}">
+    <span class="prod-thumb">${img ? `<img src="${esc(img)}" alt="" loading="lazy" decoding="async">` : catIcon(p.category)}
+      ${offer ? `<span class="badge-offer">-${discountPct(p)}%</span>` : ''}${!p.in_stock ? `<span class="badge-out">${t.outStock}</span>` : ''}${p.pinned ? `<span class="badge-pin">${icon('pin')}</span>` : ''}</span>
     <span style="flex:1;min-width:0">
       <span class="prod-name">${esc(p.name)}</span>
       <span class="prod-cat">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.specs?.year ? ' · ' + esc(p.specs.year) : ''}${p.specs?.brand ? ' · ' + esc(p.specs.brand) : ''}</span><br>
-      ${p.hide_price ? `<span style="font-size:11.5px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
-        : `<span class="prod-price ${priceAgeMs(p) > STALE_MS ? 'stale' : ''}"><bdi>${fmt(effPrice(p))}</bdi></span>${offer ? `<span class="prod-old"><bdi>${fmt(p.price)}</bdi></span>` : ''}`}
+      ${priceHTML}
       <span class="prod-trust"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${freshnessHTML(p)}${underReviewHTML(S.drawerStoreId, p.id)}${dropChipHTML(dropPct)}</span>
     </span>
     ${store?.whatsapp && p.in_stock ? `<span class="btn-prod-wa" data-wa="${esc(store.whatsapp)}" aria-label="${esc(t.whatsapp)}" title="${esc(t.whatsapp)}">${icon('message-circle')}</span>` : ''}
@@ -796,11 +969,20 @@ export function renderDrawerProducts() {
   $('d-offers-n').textContent = prods.filter(hasOffer).length;
   const cats = ['all', ...new Set(prods.map(p => p.category).filter(Boolean))];
   $('d-cats').innerHTML = cats.map(c =>
-    `<button class="cat-chip ${c === S.drawerCat ? 'active' : ''}" data-dcat="${c}">${c === 'all' ? icon('store') : catIcon(c)} ${esc(catLabel(c))}</button>`).join('');
-  const avail = filtered.filter(p => p.in_stock), out = filtered.filter(p => !p.in_stock);
+    `<button class="cat-chip ${esc(c === S.drawerCat ? 'active' : '')}" data-dcat="${esc(c)}">${c === 'all' ? icon('store') : catIcon(c)} ${esc(catLabel(c))}</button>`).join('');
+  // Round 19 ordering: pinned first (tier benefit), then priced
+  // available, priced out-of-stock, and unpriced last in their own
+  // muted section — unpriced never outrank priced products.
+  const pinned = filtered.filter(p => p.pinned);
+  const rest = filtered.filter(p => !p.pinned);
+  const avail = rest.filter(p => p.in_stock && !isUnpriced(p));
+  const out = rest.filter(p => !p.in_stock && !isUnpriced(p));
+  const unpriced = rest.filter(isUnpriced);
   let html = '';
+  if (pinned.length) html += `<div class="prods-list">${pinned.map(prodCardHTML).join('')}</div>`;
   if (avail.length) html += `<div class="sec-title">${t.availSec(avail.length)}</div><div class="prods-list">${avail.map(prodCardHTML).join('')}</div>`;
   if (out.length) html += `<div class="sec-out"><div class="sec-title">${t.outSec(out.length)}</div><div class="prods-list">${out.map(prodCardHTML).join('')}</div></div>`;
+  if (unpriced.length) html += `<div class="sec-unpriced"><div class="sec-title">${esc(t.unpricedSection)} <span class="num" dir="ltr">(${unpriced.length})</span></div><div class="prods-list">${unpriced.map(prodCardHTML).join('')}</div></div>`;
   if (!filtered.length) {
     if (q) {
       // In-store dead end (round-10 defect: «Bifa» inside «New»): offer the
@@ -839,24 +1021,32 @@ export async function openProdDetail(storeId, prodId) {
   S.drawerStoreId = storeId; S.drawerProducts = prods;
   Data.incrementViews(storeId, prodId);
   const offer = hasOffer(p);
-  const img = safeImg(p.image_url);
+  const img = prodThumb(p);
+  const cur = storeCurrency(store);
+  const unpriced = isUnpriced(p);
+  const mySug = (() => { try { return JSON.parse(localStorage.getItem('lango_my_suggestions') || '{}')[`${storeId}/${prodId}`]; } catch { return null; } })();
   const d = distTo(store);
   const r = S.ratingsCache[storeId];
   const inB = isInBasket(p.name);
   const watching = isWatching(storeId, prodId);
   $('prod-sheet-body').innerHTML = `
     <div class="sheet-head"><span>${esc(store?.name || '')}</span><button class="sheet-x" data-close aria-label="${esc(t.close)}" title="${esc(t.close)}">${icon('x')}</button></div>
-    <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" onerror="this.style.display='none';this.nextElementSibling.hidden=false"><div class="pd-img-ph" hidden>${catIcon(p.category)}</div>`
+    <div id="pd-media">${img ? `<img class="pd-img" src="${esc(img)}" alt="" data-img-fallback="sibling"><div class="pd-img-ph" hidden>${catIcon(p.category)}</div>`
           : `<div class="pd-img-ph">${catIcon(p.category)}</div>`}</div>
     <div class="pd-name">${esc(p.name)}</div>
     <div class="drawer-meta">${esc(catLabel(p.category))}${p.subcategory ? ' · ' + esc(subcatLabel(p.subcategory)) : ''}${p.barcode ? ` · ${num(p.barcode)}` : ''}</div>
     ${p.specs && Object.keys(p.specs).length ? `<div class="spec-row">${Object.entries(p.specs).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `<span class="spec-chip"><b>${esc(specLabel(k))}:</b> ${bdi(v)}</span>`).join('')}</div>` : ''}
     <div style="display:flex;align-items:center;gap:11px;margin-top:9px;flex-wrap:wrap">
       ${p.hide_price ? `<span style="font-size:16px;color:var(--muted);font-weight:800">${t.callPrice}</span>`
-        : `<span class="pd-price"><bdi>${fmt(effPrice(p))}</bdi></span>${offer ? `<span class="prod-old" style="font-size:13px"><bdi>${fmt(p.price)}</bdi></span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
+        : unpriced ? `<span class="chip-noprice lg">${esc(isNegotiableCat(p.category || store?.category) ? t.negotiablePrice : t.noPrice)}</span>`
+        : `<span class="pd-price"><bdi>${fmtCur(effPrice(p), cur)}</bdi></span>${fmtApprox(effPrice(p), cur) ? `<span class="comp-approx"><bdi>${esc(fmtApprox(effPrice(p), cur))}</bdi></span>` : ''}${offer ? `<span class="prod-old" style="font-size:13px"><bdi>${fmtCur(p.price, cur)}</bdi></span><span class="offer-pct">-${discountPct(p)}%</span>` : ''}`}
       <span id="pd-drop-chip">${dropChipHTML(dropCache.get(`${storeId}/${prodId}`) || 0)}</span>
-      <span class="badge ${p.in_stock ? 'b-open' : 'b-closed'}">${p.in_stock ? t.inStock : t.outStock}</span>
+      <span class="badge ${esc(p.in_stock ? 'b-open' : 'b-closed')}">${p.in_stock ? t.inStock : t.outStock}</span>
     </div>
+    ${unpriced ? `<div class="pd-suggest">
+      ${mySug ? `<span class="sug-chip">${icon('tag')} ${esc(t.suggestedPrice(fmtCur(mySug, cur)))}</span>` : ''}
+      <button class="btn-soft2" id="pd-suggest">${icon('tag')} ${esc(t.sawPriceBtn)}</button>
+    </div>` : ''}
     <div class="prod-trust" style="margin-top:7px"><span class="trust-tag">${icon('check')} ${t.priceFromMerchant}</span>${freshnessHTML(p)}${underReviewHTML(storeId, prodId)}</div>
     ${p.description ? `<div class="pd-desc">${esc(p.description)}</div>` : ''}
     <div id="pd-history"></div>
@@ -876,7 +1066,7 @@ export async function openProdDetail(storeId, prodId) {
     </div>
     <div class="pd-actions">
       <span id="pd-basket-wrap">${basketControlHTML(p.name)}</span>
-      <button class="btn-soft2 ${watching ? 'on' : ''}" id="pd-watch">${icon('bell')} ${watching ? t.watching : t.watchPrice}</button>
+      <button class="btn-soft2 ${esc(watching ? 'on' : '')}" id="pd-watch">${icon('bell')} ${watching ? t.watching : t.watchPrice}</button>
       <button class="btn-soft2" id="pd-share">${icon('share')} ${t.share}</button>
     </div>
     <div class="pd-actions">
@@ -885,9 +1075,32 @@ export async function openProdDetail(storeId, prodId) {
     <div id="pd-also"></div>
     <button class="report-link" id="pd-report">${icon('flag')} ${t.reportPrice}</button>`;
   openSheet('prod-sheet');
+  // Full photo swap (round 19): thumb paints instantly, full on demand.
+  if (p.image_ref) {
+    Data.getPhoto(p.image_ref).then(full => {
+      if (!full) return;
+      const el = document.querySelector('#pd-media .pd-img');
+      if (el) el.src = full;
+    }).catch(() => {});
+  }
+  $('pd-suggest')?.addEventListener('click', async () => {
+    const raw = prompt(t.suggestPricePrompt);
+    const price = parseFloat(String(raw ?? '').replace(',', '.'));
+    if (!price || price <= 0) return;
+    try {
+      await Data.suggestPrice(storeId, prodId, price);
+      try {
+        const mine = JSON.parse(localStorage.getItem('lango_my_suggestions') || '{}');
+        mine[`${storeId}/${prodId}`] = price;
+        localStorage.setItem('lango_my_suggestions', JSON.stringify(mine));
+      } catch { /* ignore */ }
+      toast(t.suggestionSent);
+      openProdDetail(storeId, prodId);
+    } catch (e) { toast(saveErrText(e)); }
+  });
   $('pd-store-btn').addEventListener('click', () => { closeSheet('prod-sheet'); openDrawer(storeId); });
-  $('pd-wa')?.addEventListener('click', () => window.open(`https://wa.me/${String(store.whatsapp).replace(/\D/g, '')}`, '_blank'));
-  $('pd-call')?.addEventListener('click', () => { location.href = `tel:${store.phone}`; });
+  $('pd-wa')?.addEventListener('click', () => { Data.bumpStoreStat(storeId, 'whatsapp'); window.open(`https://wa.me/${String(store.whatsapp).replace(/\D/g, '')}`, '_blank'); });
+  $('pd-call')?.addEventListener('click', () => { Data.bumpStoreStat(storeId, 'calls'); location.href = `tel:${store.phone}`; });
   $('pd-nav')?.addEventListener('click', () => { closeSheet('prod-sheet'); closeSheet('store-drawer'); startNavigation(storeId); });
   const paintBasket = () => { const w = $('pd-basket-wrap'); if (w) w.innerHTML = basketControlHTML(p.name); };
   $('pd-basket-wrap').addEventListener('click', e => {
@@ -897,7 +1110,7 @@ export async function openProdDetail(storeId, prodId) {
     else if (step) { setBasketQty(p.name, basketQty(p.name) + (+step.dataset.pdQty)); paintBasket(); }
   });
   $('pd-watch').addEventListener('click', () => toggleWatch(storeId, prodId, p));
-  $('pd-share').addEventListener('click', () => shareText('LanGo', `${p.name} — ${p.hide_price ? t.callPrice : fmt(effPrice(p))} · ${store?.name || ''}`, location.href.split('#')[0]));
+  $('pd-share').addEventListener('click', () => shareText('LanGo', `${p.name} — ${p.hide_price ? t.callPrice : isUnpriced(p) ? t.noPrice : fmtCur(effPrice(p), cur)} · ${store?.name || ''}`, location.href.split('#')[0]));
   $('pd-confirm').addEventListener('click', async () => {
     try {
       const okNew = await Data.confirmPrice(storeId, prodId);
@@ -918,7 +1131,7 @@ export async function openProdDetail(storeId, prodId) {
     const chip = $('pd-drop-chip'); if (chip) chip.innerHTML = dropChipHTML(pct);
     const el = $('pd-history'); if (!el || hist.length < 2) return;
     const prices = hist.map(h => h.price);
-    el.innerHTML = `<div class="spark-wrap"><div class="spark-head"><span>${t.priceHistory}</span><span>${t.lowestPrice(fmt(Math.min(...prices)))}</span></div>${sparklineSVG(hist)}</div>`;
+    el.innerHTML = `<div class="spark-wrap"><div class="spark-head"><span>${t.priceHistory}</span><span>${t.lowestPrice(fmtCur(Math.min(...prices), cur))}</span></div>${sparklineSVG(hist)}</div>`;
   }).catch(() => {});
   renderAlsoAt(storeId, p);
   upgradeCarousel(storeId, p);
@@ -928,19 +1141,19 @@ async function upgradeCarousel(storeId, p) {
   await ensureSearchProducts(p.name).catch(() => {});
   const q = norm(p.name);
   const imgs = [];
-  const own = safeImg(p.image_url); if (own) imgs.push(own);
+  const own = prodThumb(p); if (own) imgs.push(own);
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     if (sid === storeId) continue;
     for (const op of Object.values(prods)) {
-      const im = safeImg(op.image_url);
+      const im = prodThumb(op);
       if (im && norm(op.name) === q && !imgs.includes(im)) imgs.push(im);
     }
   }
   const host = $('pd-media');
   if (!host || imgs.length < 2) return;
   host.innerHTML = `<div class="pd-carousel"><div class="pd-track">${imgs.map(u =>
-    `<div class="pd-slide"><img src="${esc(u)}" alt="" loading="lazy" onerror="this.parentElement.remove()"></div>`).join('')}</div>
-    <div class="pd-dots">${imgs.map((_, i) => `<span class="${i === 0 ? 'active' : ''}"></span>`).join('')}</div></div>`;
+    `<div class="pd-slide"><img src="${esc(u)}" alt="" loading="lazy" data-img-fallback="parent"></div>`).join('')}</div>
+    <div class="pd-dots">${imgs.map((_, i) => `<span class="${esc(i === 0 ? 'active' : '')}"></span>`).join('')}</div></div>`;
   const track = host.querySelector('.pd-track'), dots = [...host.querySelectorAll('.pd-dots span')];
   track.addEventListener('scroll', () => {
     const i = Math.round(Math.abs(track.scrollLeft) / Math.max(1, track.clientWidth));
@@ -959,15 +1172,15 @@ async function renderAlsoAt(storeId, p) {
     }
   }
   const el = $('pd-also'); if (!el || !others.length) return;
-  others.sort((a, b) => effPrice(a.op) - effPrice(b.op));
+  others.sort((a, b) => (isPriced(a.op) ? priceInBase(a.op, a.store) : Infinity) - (isPriced(b.op) ? priceInBase(b.op, b.store) : Infinity));
   el.innerHTML = `<div class="f-section">${t.alsoAt}</div>` + others.slice(0, 5).map(o => `
-    <button class="also-card" data-also-store="${o.sid}" data-also-prod="${o.pid}">
+    <button class="also-card" data-also-store="${esc(o.sid)}" data-also-prod="${esc(o.pid)}">
       <span>${icon('store')}</span>
       <span style="flex:1;min-width:0">
         <span style="display:block;font-size:12.5px;font-weight:800">${esc(o.store?.name || '')}</span>
         <span style="display:block;font-size:10.5px;color:var(--muted)">${distTo(o.store) != null ? bdi(fmtDist(distTo(o.store), curLang)) : ''} · ${storeIsOpen(o.store) ? t.open : t.closed}</span>
       </span>
-      <span class="pr">${o.op.hide_price ? t.callPrice : fmt(effPrice(o.op))}</span>
+      <span class="pr">${o.op.hide_price ? t.callPrice : isUnpriced(o.op) ? t.noPrice : fmtCur(effPrice(o.op), storeCurrency(o.store))}</span>
     </button>`).join('');
   el.querySelectorAll('[data-also-store]').forEach(b => b.addEventListener('click', () => {
     closeSheet('prod-sheet'); flyToStore(b.dataset.alsoStore); setTimeout(() => openDrawer(b.dataset.alsoStore), 700);
@@ -994,13 +1207,13 @@ export function renderFavorites() {
   $('menu-fav-n').textContent = favs.length || '';
   $('fav-list').innerHTML = favs.length ? favs.map(id => {
     const s = S.stores[id];
-    const cover = safeImg(s.cover_image_url);
-    return `<div class="fav-card" data-fav="${id}">
-      <span class="fav-ico">${cover ? `<img src="${esc(cover)}" alt="" onerror="this.remove()">` : icon('store')}</span>
+    const cover = storeThumb(s);
+    return `<div class="fav-card" data-fav="${esc(id)}">
+      <span class="fav-ico">${cover ? `<img src="${esc(cover)}" alt="">` : icon('store')}</span>
       <span class="fav-info"><span class="fav-name">${esc(s.name)}</span>
       <span class="fav-addr">${s.location?.address_name ? `${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span></span>
       ${statusBadge(s)}
-      <button class="fav-remove" data-fav-remove="${id}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
+      <button class="fav-remove" data-fav-remove="${esc(id)}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
     </div>`;
   }).join('') : emptyState('heart', t.favEmpty, t.favEmptySub);
 }
@@ -1010,7 +1223,7 @@ let fSwitches = {};
 export function syncFilterUI() {
   const f = S.filters;
   const hs = $('header-search-input'); if (hs && hs.value !== f.q) hs.value = f.q;
-  fSwitches.open?.set(f.openOnly); fSwitches.offers?.set(f.offersOnly); fSwitches.stock?.set(f.inStockOnly);
+  fSwitches.open?.set(f.openOnly); fSwitches.offers?.set(f.offersOnly); fSwitches.stock?.set(f.inStockOnly); fSwitches.priced?.set(f.pricedOnly);
   fSwitches.delivery?.set(f.delivery); fSwitches.cod?.set(f.cod);
   $$('#f-radius-row .chip').forEach(c => c.classList.toggle('active', +c.dataset.km === f.radius));
   $$('#f-sort-seg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.sort === f.sort));
@@ -1071,6 +1284,8 @@ function initRecentSearches() {
 }
 export function initStoreEvents() {
   initRecentSearches();
+  $('empty-area-hint')?.addEventListener('click', onHintTap);
+  Data.getMyFollows().then(f => { S.myFollows = f; }).catch(() => {});
   $('report-send')?.addEventListener('click', async () => {
     if (!reportCtx) return;
     const { storeId, prodId, p, store } = reportCtx;
@@ -1092,6 +1307,7 @@ export function initStoreEvents() {
     open: bindSwitch($('f-open'), false, v => S.filters.openOnly = v),
     offers: bindSwitch($('f-offers'), false, v => S.filters.offersOnly = v),
     stock: bindSwitch($('f-stock'), false, v => S.filters.inStockOnly = v),
+    priced: bindSwitch($('f-priced'), false, v => S.filters.pricedOnly = v),
     delivery: bindSwitch($('f-delivery'), false, v => S.filters.delivery = v),
     cod: bindSwitch($('f-cod'), false, v => S.filters.cod = v)
   };

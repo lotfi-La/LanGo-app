@@ -1,0 +1,28 @@
+LanGo — Proprietary Software License
+Copyright © 2026 Boudjelal Abdel Latif (بودجلال عبد اللطيف). All Rights Reserved.
+
+This software, including its source code, design, documentation, name,
+logo, and associated assets (collectively, "LanGo"), is the exclusive
+property of Boudjelal Abdel Latif.
+
+No license is granted. You may not use, copy, modify, merge, publish,
+distribute, sublicense, sell, or create derivative works from LanGo or
+any part of it, in whole or in part, without the prior written
+permission of the copyright holder.
+
+Viewing the publicly served web application in a web browser for its
+intended purpose (browsing stores and comparing prices) does not grant
+any right to reuse the underlying code, design, or content.
+
+Third-party components bundled with LanGo (including Leaflet, ZXing,
+the Firebase JavaScript SDK, qrcode-generator, read-excel-file, and
+the Cairo font) remain under their respective open-source licenses,
+which apply to those components only and do not extend to LanGo itself.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE
+FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE OF
+THE SOFTWARE.
+
+For licensing inquiries, contact the copyright holder through the
+LanGo application.

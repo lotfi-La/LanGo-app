@@ -294,3 +294,329 @@ Round 5 (17 Dec 2026, live-verification fixes; SW lango-v2.1.3; tests 127/127):
     chain createImageBitmap(orientation) → createImageBitmap → Image; decode
     failure keeps the overlay with an error state («بدون قص»/cancel) — never
     a silent fall-through to auto-processing.
+
+Round 15 (17 Dec 2026, micro-fix from round-14 live verification; SW lango-v2.2.4):
+17. Active nav icon hidden: the filled nav SVGs carried the `hidden`
+    attribute, and the global `[hidden]{display:none!important}` rule
+    beat `.pill-btn.active .ic-filled{display:block}` — the active tab
+    showed an empty orange pill. Fix: `hidden` removed from the four
+    filled SVGs; filled symbols no longer hardcode fill/stroke
+    presentation attributes; active glyph = fill+stroke currentColor
+    (stroke-width 1.3) in --on-primary on a --primary-d pill (white
+    glyph ≈4.6:1, up from 3.45:1 on flat --primary). Inactive
+    contrast unchanged (measured 8.83:1). Verified per tab with
+    pixel sampling + composite `screenshots/phone-bottomnav-active.png`
+    (account tab opens a sheet, so its active styling was verified by
+    direct class application).
+18. Toast hidden behind sheets: toast layering made explicit —
+    z-index 1900 (above sheets 610, dialogs 1500, image editor 900;
+    below barcode scanner 2000, onboarding 3000, splash 5000).
+    Positioning is footer-aware in JS (`positionToast` in utils.js):
+    while a sheet is open the toast sits 12px above the sheet's
+    action zone (sticky `.sheet-actions` top, else the highest
+    visible primary button — the group form's submit is in-flow),
+    repositioned on sheet open/close/expand/scroll. A first fixed
+    96px CSS lift covered the group form's submit button and broke
+    r4 edit-group save; the measured anchor fixed it. Verified:
+    favourite toast over the open store drawer is topmost
+    (elementFromPoint), overlaps the sheet, clears the footer zone,
+    auto-dismisses in ~2.1s (`screenshots/phone-toast-over-sheet.png`);
+    edit-group save works with the toast lifecycle active.
+    Regression test: `test-tools/test-r15.mjs` (18/18).
+
+Round 16 (17 Dec 2026, live-verification toast failure; SW lango-v2.2.5):
+19. Store-drawer favourite toast "not rendered" live: root cause was
+    NOT stacking (toast is body-level, z 1900 > sheet 610; r14 CSS
+    had z 4000 — stale cache ruled out). The favourite toast's
+    2000ms duration expired before the live agent's screenshot /
+    interaction landed; after dismissal elementFromPoint at the
+    invisible toast's centre returns the product card beneath
+    («something covers it»), and hideToast never cleared the
+    message, so the role=status text lingered >8s. Reproduced
+    exactly in `test-tools/diag-r16.mjs` (post-dismiss state:
+    topEl=BUTTON.prod-card, text still set). Fixes in utils.js:
+    toast durations perceptible (favourite 2000→3400ms; default
+    2800→3200; sub-3s callers raised to 3000; armToast clamps to
+    ≤4000ms), hideToast clears textContent + toast-success after
+    the 320ms fade with a generation guard (a replacement toast is
+    never wiped), toast node portaled to end of <body> on every
+    arm, positionToast top cap 64→120px (no longer parks under the
+    header chrome). Verified in the exact live scenario (EN,
+    540×1170, real tap): toast topmost over the drawer at +0.4s
+    AND +2.5s (old failure point), dismisses 3546ms, text cleared,
+    rapid re-toast survives the prior clear
+    (`screenshots/phone-toast-store-drawer.png`); group-form
+    submit regression re-run green. Tests: r16 10/10, r15 18/18,
+    browser 243/243, AI 105/105, barcode 22/22 + 14/14.
+
+Round 17 (17 Dec 2026, Lotfi live-test: map freedom, Stores-page
+usability, dense-city clustering, viewport loading, scanner
+single-shot; SW lango-v2.2.6):
+20. Map world freedom: maxBounds = world ([-85,-180],[85,180],
+    viscosity 1.0 so panning stops cleanly at the poles instead of
+    rubber-banding), minZoom 2, worldCopyJump, tiles noWrap:false
+    with wrapped-coordinate normalisation in the retry/fallback
+    path (wrapped tiles kept their x ≥ 2^z and 404'd). Initial
+    view still frames the loaded region's stores. Regression found
+    + fixed while testing: fitStores set fittedOnce AFTER
+    fitBounds, whose synchronous moveend re-entered renderPins →
+    auto-fit → stack overflow; flag now set before fitting.
+21. Stores-page usability: map-only chrome (FABs, layers pop,
+    zoom/scale, attribution pill, loading pill, nav HUD) hides on
+    the Stores tab under 1024px (body[data-tab]) and whenever any
+    sheet is open (body.sheet-open) — it can never float over
+    cards. The list gets a flex ::after spacer of nav height +
+    safe-area + 16px (padding alone is clipped from flex scroll
+    overflow — the half-hidden «3.0 (1)» defect), so the last card
+    scrolls fully clear of the floating nav. Store cards drop the
+    cramped side column: distance + walking time now sit on one
+    icon-led .store-route line that wraps cleanly at 320px.
+    Discount prices: current price prominent, old price muted +
+    struck in the same flex row, both <bdi>-isolated («60 د.ج» no
+    longer garbles). Filters button ≥44px; panel spacing raised.
+22. Marker clustering (grid-based, recomputed on moveend/zoomend/
+    filter change — no per-frame cost): 64px screen cells below
+    z16 collapse nearby pins into brand count bubbles (accent
+    gradient, white count, size 40→64px by member count); at ≥z16
+    28px cells keep individual photo pins except near-identical
+    coordinates. Tap a cluster → flyToBounds of its members
+    (padded for header/nav); at max zoom or <25m spread it
+    spiderfies: pins fan out on a circle with dashed leader lines,
+    tap map / zoom change collapses. Clustering respects active
+    filters/search (only visible stores cluster; counts recompute
+    on change); the selected/navigation store is always pinned
+    individually. Verified with a 200-store one-block fixture
+    incl. 5 identical coordinates.
+23. Viewport-based loading («ما نخلي لودينغ لكامل المحلات
+    بالعالم»): the app no longer subscribes to the whole stores
+    tree. Each store carries geohash(9) (written on every save);
+    the map viewport (bounds + 30% padding) maps to ≤64 geohash
+    prefix cells (precision by span); per cell one bounded query
+    (orderByChild('geohash') range, per-cell limit) plus ONE
+    lat-band query (orderByChild('location/lat')) as the legacy
+    fallback for stores saved before geohashes existed — results
+    are merged, lng-filtered, and capped at 500 nearest. Loads
+    are debounced 350ms after moveend/zoomend, fetch only cells
+    not yet loaded, and cache per session (panning back never
+    refetches). Products stay per-store on demand (drawer, ≤80
+    viewport stores warmed for offers/search); no global product
+    fetch remains. Search: substring over loaded stores first,
+    then widened server-side via product_index (name_lc prefix
+    ranges; each product also gets ≤3 suffix-token entries so any
+    name word prefix-matches within RTDB limits) — matching
+    stores outside the region are fetched by id (≤24) and join
+    the results. Counts are viewport-scoped («…في هذه المنطقة» /
+    "…in this area"); an empty region auto-expands once per
+    centre. Admin store list is key-paginated (100/page, «تحميل
+    المزيد»), stats use a bounded distinct-pid index count.
+    RULES: firebase-rules.json gains product_index (public read,
+    owner/admin write, indexOn name_lc+storeId) and stores
+    indexOn [geohash, location/lat, owner] — republish in the
+    Firebase console for project lango-20732012-abe19. Until then
+    geohash queries still work (RTDB serves unindexed queries
+    with a warning) and index writes are best-effort.
+24. Scanner single-shot: after a decode the loop HOLDS — the same
+    code is ignored for the rest of the session (light full-frame
+    ticks watch only for a DIFFERENT code, which fires at once)
+    until «مسح آخر»/resume; identical decodes are also debounced
+    3s, and rapid-scan dedupes code+Enter within 2s with a «تمت
+    إضافته» note. The result state is explicit: found card (image
+    or icon, name, source, code, [إضافة هذا المنتج][مسح آخر],
+    no-image hint keeping the merchant-photo path) or not-found
+    card (big mono code, [أضفه يدويًا] prefilled, [مسح آخر]);
+    manual saves write barcode_index and confirm «سيتعرف عليه
+    المسح في المرة القادمة». Lookup chain: local index → Open
+    Food Facts → Open Products Facts (electronics) → Open Beauty
+    Facts (cosmetics, new) → UPCitemdb (best-effort; every
+    attempt's outcome logged to console as [LanGo barcode]).
+    Electronics/beauty keyword sets widened (headphones, earbuds,
+    سماعات, عطر…). Verified: 5s hold = exactly 1 lookup, resume
+    fires again, different code fires, mocked OPF headphones hit
+    prefills the form as electronics, not-found → manual add →
+    rescan finds it locally.
+
+Round 18 (17 Dec 2026, live-verification micro-fix; SW lango-v2.2.7):
+25. Map control overlap: the Leaflet zoom stack (bottomright) and the
+    layers/locate FAB column (.map-controls) shared the same bottom
+    offset (nav-h + 112px) on the same edge, so the FABs covered the
+    zoom-out button. Fix: one column on the inline-end edge — zoom
+    stack at the base (bottom: nav-h + 112px, above the install
+    banner), FABs 8px above it (bottom: nav-h + 112px + --map-zoom-h
+    + 8px). The zoom control is restyled to the app surface with
+    44×44px targets (stack height --map-zoom-h:90px) and pulled onto
+    the inline-end edge so RTL/LTR mirror together; layers popover
+    re-anchored to the raised FAB column; during navigation the whole
+    column lifts 8px to clear the HUD. Verified by
+    test-tools/test-r18.mjs (62/62): 320–1920px × RTL/LTR, pairwise
+    non-overlap, gap = 8px, elementFromPoint hits every centre,
+    centre clicks zoom in/out, popover clears the column
+    (screenshots phone-map-controls-ar/en.png,
+    desktop-map-controls.png).
+
+Round 19 (17 Dec 2026, capacity + live-feedback fixes; SW lango-v2.2.8):
+26. Initial view / empty viewport: first load widens (expand 2, then 6)
+    and, when the first view is sparse (<6 in raw bounds) but a dense
+    cluster sits nearby, refits once to frame that cluster — the map
+    never opens near-empty while dozens of stores wait just outside
+    (Lotfi: stores «disappeared» NE of the test neighbourhood). Empty
+    viewport shows a tappable chip «لا محلات في هذه المنطقة — اعرض
+    أقرب منطقة فيها محلات» flying to the nearest cluster; emptiness is
+    judged on RAW map bounds, not the padded fetch bounds.
+27. Geohash backfill + cheap legacy: legacy stores are now found via
+    orderByChild('geohash').endBefore(false) (verified live: returns
+    exactly the 7 legacy stores) instead of the lat-band query that
+    carried 71% of payload. Admin «إكمال بيانات المواقع» backfills
+    geohash(9), photo split, currency defaults, testStore marks,
+    seniority ranks + rank claims, one grandfathered legacy featured
+offer per eligible store (lastOfferAt stamped from that offer), and
+group-member migration for all
+    stores (admin rule permits). Owners also self-backfill on seller
+    load (ownerMaintenance).
+28. Nearest-500 recall: js/geo-fetch.js fetchNearestStores walks cells
+    nearest-first (min-distance to viewport centre), subdivides
+    truncated cells into 32 children (max precision 9), and stops when
+    unvisited cells cannot beat the cap-th nearest distance. RTDB-mock
+    sims: recall 1.000 at 1k/5k/20k stores (fetched ≤2,625 of a 4,000
+    budget, ≤86 queries) — was 1.0 → 0.12 → 0.0.
+29. List pagination + eviction: Stores list renders ≤100 cards +
+    «عرض المزيد» (budget resets on filter/search/viewport signature
+    change); stores >50km from the viewport centre are evicted from
+    memory (favourites, selected, drawer, search extras, watchlist and
+    own stores protected; skipped during search). Cards use
+    content-visibility:auto.
+30. Photo split (lag fix short of Storage): store records keep
+    photoThumb (≤128px JPEG, ≤12KB target) + photoRef; full photos in
+    photos/<sid> {full, thumb}; product fulls in photos/products/<pid>,
+    products keep image_thumb + image_ref. Full fetched on drawer /
+    product open (memory + SW runtime cache, stale-while-revalidate).
+    All save paths write split form; legacy inline photos still render
+    (fallback); writes degrade to inline if the photos node is denied
+    pre-rules-republish. Measured on the 37-store live mirror:
+    viewport payload 6,613KB → 208KB (÷32, target <600KB met);
+    pan/zoom frames at 4× CPU throttle in headless swiftshader:
+    round-18 baseline p50 50.0ms / p95 50.1ms → p50 16.7ms / p95
+    33.3ms (software tile compositing bounds p95 in headless; the
+    base64 decode/parse cost that dominated on the A24 is gone —
+    re-running round-19 code with inline photos already holds p95
+    33.4ms thanks to pin-diff + pagination, the split removes the
+    payload itself).
+31. Per-store currency: store.currency (DZD default; Madrid test store
+    EUR). Static rate table in config (EUR 260, USD 240, GBP 305,
+    MAD 24, TND 78 DZD — editable constants, review before real
+    cross-border use). Comparison, basket and cheapest sort by
+    converted DZD with «≈» labels; native contexts show the store's
+    own currency. €6 olive oil no longer beats 891 DZD.
+32. Price-optional policy: price never blocks saving (manual / AI /
+    import; import warns and imports unpriced). Unpriced products are
+    excluded from comparison and «الأرخص», sorted after priced, shown
+    with a muted «بدون سعر» chip («السعر بالتفاوض» for cars/services)
+    and a drawer section «منتجات بدون سعر». Basket totals count priced
+    only; unpriced-only availability shows «متوفر بدون سعر عند X».
+    «بأسعار فقط» filter (default ON in comparison, OFF browsing).
+    Merchant nudge with count + one-tap unpriced filter. Customers
+    suggest prices («رأيت سعره في المحل» → price_suggestions, read
+    owner+admin); merchant adopts («اعتماد») or dismisses; suggestions
+    never enter totals until confirmed.
+33. VIP tiers + seniority numbers: every real store gets a permanent
+    «محل رقم #N» (drawer chip, founders wall, seller dashboard; never
+    reused; test stores get none). Rank = tierRank via atomic claim
+    (meta/storeCounter + meta/rankClaims/<rank> + store fields in one
+    multi-path update; rules reject bare counter increments). Founder
+    = ranks 1–100 (2 years, renews free while active), VIP = 101–3000
+    (1 year); inactive >30 days (no price update) freezes benefits
+    (badge greyed «مجمّد»), next price update unfreezes. Benefits:
+    gold badge + larger ringed pin; list/search priority within
+    ±200m distance bands (comparison stays price-true); analytics
+    founder full / VIP views-only / others none; offers founder
+    1/week, VIP 1/month (lastOfferAt gate); feature-flag helper.
+    Admin: tier counts, manual grant/revoke, mark-paid, «مراجعة
+    الرتب» integrity list. Deviation note: claims are per-store, not
+    per-uid (seniority requires a number for every real store); burn
+    protection is the atomic binding + non-anonymous requirement +
+    the admin rank review as tripwire. Residual risk: a determined
+    attacker with many real accounts could still squat founder slots
+    at scale — server-side enforcement (Cloud Functions) is the
+    round-20 fix.
+34. AI quotas (monthly per merchant): free 5, VIP 30, Founder 100
+    extractions; counter ai_usage/<uid>/<yyyymm> (Africa/Algiers
+    month), +1 per attempt reaching a model; UI shows remaining +
+    reset date; demo unlimited. Rules enforce +1 steps and a 120
+    ceiling; exact per-tier caps are client-side (soft) until Cloud
+    Functions — acceptable pre-launch, documented.
+35. Founder/VIP benefits shipped: founders wall «مؤسسو LanGo» (About +
+    home strip + #founders deep link, with store numbers); followers
+    (follows/<uid>/<sid> + store_followers) with founder/VIP offer
+    notifications to followers (same frequency gates; free = follow
+    only); pinned products (founder 3, VIP 1); multi-branch
+    (store.branchOf, inherits tier, branch switcher); import limits
+    (free 50, VIP 500, founder unlimited); founder «تحسين الصورة»
+    canvas enhancement in the image editor (local, free; true
+    background removal needs a model — later); monthly market report
+    «تقرير السوق» (founders full incl. 30-day trend from price_history,
+    VIP averages only); QR A5 poster (founders+VIP, carries store
+    number + slogan); priority support queue (founder>VIP>others);
+    founder accent colour for the drawer header.
+36. Launch pricing (Lotfi approved 17 Dec 2026): Founder renewal
+    4,000 DZD/year locked for life; VIP 7,000 DZD/year or 800
+    DZD/month; AI top-up 500 DZD per 50 extractions. No checkout yet —
+    «الدفع قريبًا»; renewal reminder from 30 days before expiry; admin
+    marks paid manually (paid flag + tierUntil extension).
+37. Pin flicker («الدبابيس ترمش»): root cause was full pin-DOM rebuild
+    on every render (innerHTML-style layer churn + base64 img
+    re-decode). Fix: diff-based pin pool in one persistent layer,
+    keyed by store/cluster id; DOM nodes reused, setIcon only when
+    icon content changes (cls/label/cover/verified/founder key),
+    cluster recompute debounced 120ms on moveend/zoomend, pinDrop
+    animation only for genuinely new keys. Verified: scripted
+    pan/zoom at 4× throttle — pins staying in view keep identical DOM
+    nodes, 0 img src changes.
+38. Brand slogan (Lotfi): «كل المحلات في جيبك» / «Every store in your
+    pocket» — splash, About header, manifest + meta description,
+    share texts, QR card, onboarding first step. Logo untouched.
+39. Sponsored ads — PARKED indefinitely (Lotfi, 17 Dec 2026: «خل
+    الاعلانات لاجل غير محدد»). The ads implementation was built then
+    stripped from this publish (code preserved in
+    ~/workspace/lango-build/parked-ads/); shipped only: the «سياسة
+    الإعلانات» policy text in About + PROHIBITED_AD_TERMS in config.
+    Permanent policy (Lotfi, «ما ابغى احرم مالي»): merchant-sponsored
+    placements only, never third-party ad networks; any future
+    network needs category blocking + Lotfi's explicit approval.
+    Prohibited categories: gambling/betting, adult/+18, alcohol,
+    tobacco & vaping, interest-based lending (riba), deceptive health
+    claims, counterfeit goods.
+40. Security hardening (audit 17 Dec 2026, 36 findings — see
+    SECURITY-AUDIT.md): firebase-rules.json rebuilt. P0 fixes: store/
+    group takeover closed (create-own + owner immutable via
+    .validate); protected fields (suspended/isVip/founder/
+    verified_revoked/paid/testStore/tierRank/tier/tierUntil) locked
+    with unchanged-unless-admin validates (RTDB cascade-proof);
+    founder-rank integrity (counter bound to atomic rank claims);
+    requests parent .write:true removed (create-own + schema);
+    stored XSS ×2 fixed (every attribute interpolation esc()-wrapped
+    — systematic sweep + regression test with crafted keys; URL
+    scheme allowlist https/data:image/blob/#///./); CSP meta added
+    (GitHub Pages cannot set headers, so no frame-ancestors — move
+    hosting for that). P1 included: size caps everywhere, private-
+    group membership moved to group_members (not world-readable) with
+    memberCount denormalized + admin migration, AI-quota +1-step
+    validate, ratings/confirmations/reports/barcode_index hardening,
+    price_history append-only, notifications follower-gated, CSV
+    formula-injection guard. Leaflet 1.9.4: CVE-2025-69993 affects
+    bindPopup, which LanGo never calls (grep-guarded in tests); no
+    patched upstream release exists as of 17 Dec 2026 — upgrade when
+    ≥1.9.5 ships. LICENSE (proprietary, © 2026 Boudjelal Abdel
+    Latif) added at repo root. RULES MUST PUBLISH IMMEDIATELY after
+    push — live rules still allow store takeover (F-01). Round-20
+    security list: App Check RTDB enforcement + budget alerts
+    (console), Cloud Functions for rank/quota server enforcement,
+    Firebase SDK 10.12.2 → 12.x, email verification for store
+    creation, MFA for admin, backups/incident playbook, hosting move
+    for full CSP headers. Read-amplification note: rules cannot
+    paginate reads; App Check enforcement is the mitigation.
+41. Storage migration plan (not yet executed — needs Blaze + Lotfi
+    approval): paths stores/<sid>/cover.jpg and products/<pid>.jpg,
+    thumbnails at 128/320/640px generated client-side at save time;
+    store/product records keep URLs; photos node stays as fallback
+    during transition, then is retired. Current split already caps
+    viewport payload; Storage mainly removes base64 from RTDB reads
+    and enables CDN caching.

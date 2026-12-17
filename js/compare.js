@@ -1,10 +1,10 @@
 // LanGo v2 — price comparison, basket comparison, price watchlist
 // Audit ideas applied: §3.1 cheapest-total (price + travel), §3.2 basket totals,
 // §3.6 shareable comparison, B2 watchlist with target prices.
-import { S, emit, on, storeIsOpen, effPrice, hasOffer, saveBasket, saveWatchlist } from './state.js';
+import { S, emit, on, storeIsOpen, effPrice, hasOffer, saveBasket, saveWatchlist, isPriced, isUnpriced, priceInBase, storeCurrency } from './state.js';
 import { $, $$, esc, bdi, num, toast, toastAction, debounce, fmtDist, shareText } from './utils.js';
-import { t, fmt, curLang } from './i18n.js';
-import { openSheet, closeSheet, emptyState } from './ui.js';
+import { t, fmt, fmtCur, fmtApprox, curLang } from './i18n.js';
+import { openSheet, closeSheet, emptyState, bindSwitch } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
 import { ensureSearchProducts, ensureProductsFor, viewportStoreIds, openDrawer } from './stores.js';
 import { icon } from './icons.js';
@@ -44,12 +44,16 @@ export async function searchPrices(query) {
       if (!norm(p.name).includes(q)) continue;
       const dist = distTo(store);
       const price = effPrice(p);
+      const cur = storeCurrency(store);
+      const priced = isPriced(p);
+      const basePrice = priced ? priceInBase(p, store) : null;
       results.push({
         sid, pid, storeName: store.name, prodName: p.name,
         price, originalPrice: p.price, offer: hasOffer(p),
+        cur, basePrice, priced, unpriced: isUnpriced(p),
         inStock: !!p.in_stock, hidePrice: !!p.hide_price,
         isOpen: storeIsOpen(store), dist,
-        total: (!p.hide_price && dist != null) ? price + travelCost(dist) : null
+        total: (priced && dist != null) ? basePrice + travelCost(dist) : null
       });
     }
   }
@@ -57,10 +61,12 @@ export async function searchPrices(query) {
   renderCompResults();
 }
 function renderCompResults() {
-  const results = S.compResults;
   const q = $('comp-search').value.trim();
   $('comp-total-note').hidden = S.compSort !== 'total';
   if (S.compSort === 'total') $('comp-total-note').textContent = t.totalNote(S.travelCost);
+  // «بأسعار فقط» (round 19): comparison defaults to priced-only;
+  // unpriced products never rank and never win «الأرخص».
+  const results = S.compPricedOnly ? S.compResults.filter(r => !r.unpriced) : S.compResults;
   if (!results.length) {
     $('comp-summary').textContent = '';
     $('comp-results').innerHTML = emptyState('search', t.noProduct(q), t.tryOther);
@@ -69,35 +75,42 @@ function renderCompResults() {
   const sorted = [...results].sort((a, b) => {
     if (S.compSort === 'open' && a.isOpen !== b.isOpen) return b.isOpen - a.isOpen;
     if (S.compSort === 'dist') return (a.dist ?? 1e9) - (b.dist ?? 1e9);
-    if (a.hidePrice && !b.hidePrice) return 1;
-    if (!a.hidePrice && b.hidePrice) return -1;
+    if (a.priced !== b.priced) return a.priced ? -1 : 1;
     if (!a.inStock && b.inStock) return 1;
     if (a.inStock && !b.inStock) return -1;
     if (S.compSort === 'total') return (a.total ?? 1e12) - (b.total ?? 1e12);
-    return a.price - b.price;
+    return (a.basePrice ?? 1e12) - (b.basePrice ?? 1e12);
   });
-  const cheapest = sorted.find(r => !r.hidePrice && r.inStock);
-  $('comp-summary').textContent = t.foundIn(sorted.length, cheapest ? fmt(cheapest.price) : '—');
-  $('comp-results').innerHTML = sorted.map((r, i) => {
-    const isCheapest = i === 0 && !r.hidePrice && r.inStock;
-    return `<button class="comp-card ${isCheapest ? 'cheapest' : ''}" data-cheapest="${esc(t.cheapestBadge)}" data-comp-store="${r.sid}" data-comp-prod="${r.pid}">
-      <span class="comp-rank">${i + 1}</span>
+  const cheapest = sorted.find(r => r.priced && r.inStock);
+  $('comp-summary').textContent = t.foundIn(sorted.length, cheapest ? fmtCur(cheapest.price, cheapest.cur) : '—');
+  const cardHTML = (r, rank) => {
+    const isCheapest = cheapest && r.sid === cheapest.sid && r.pid === cheapest.pid;
+    return `<button class="comp-card ${esc(isCheapest ? 'cheapest' : '')}" data-cheapest="${esc(t.cheapestBadge)}" data-comp-store="${esc(r.sid)}" data-comp-prod="${esc(r.pid)}">
+      <span class="comp-rank">${rank}</span>
       <span class="comp-info">
         <span class="comp-prod">${esc(r.prodName)}</span>
         <span class="comp-store">${icon('store')} ${esc(r.storeName)}</span>
         <span class="comp-badges">
-          <span class="badge ${r.isOpen ? 'b-open' : 'b-closed'}">${r.isOpen ? t.open : t.closed}</span>
+          <span class="badge ${esc(r.isOpen ? 'b-open' : 'b-closed')}">${r.isOpen ? t.open : t.closed}</span>
           ${r.dist != null ? `<span class="badge b-dist">${icon('map-pin')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}</span>` : ''}
           ${!r.inStock ? `<span class="badge b-closed">${t.outStock}</span>` : ''}
+          ${r.unpriced ? `<span class="chip-noprice">${esc(t.noPrice)}</span>` : ''}
         </span>
       </span>
       <span class="comp-price">
         ${r.hidePrice ? `<span style="font-size:11px;color:var(--muted);font-weight:700">${t.callPrice}</span>`
-          : `<span class="main">${fmt(r.price)}</span>${r.offer ? `<br><span class="old">${fmt(r.originalPrice)}</span>` : ''}${S.compSort === 'total' && r.total != null ? `<br><span class="total">${t.totalCost}: ${fmt(r.total)}</span>` : ''}`}
+          : r.unpriced ? `<span class="chip-noprice">${esc(t.noPrice)}</span>`
+          : `<span class="main">${fmtCur(r.price, r.cur)}</span>${fmtApprox(r.price, r.cur) ? `<br><span class="comp-approx">${esc(fmtApprox(r.price, r.cur))}</span>` : ''}${r.offer ? `<br><span class="old">${fmtCur(r.originalPrice, r.cur)}</span>` : ''}${S.compSort === 'total' && r.total != null ? `<br><span class="total">${t.totalCost}: ${fmt(r.total)}</span>` : ''}`}
       </span>
       <span class="comp-go">${icon('chevron-right')}</span>
     </button>`;
-  }).join('');
+  };
+  let html = '', rank = 0;
+  for (const r of sorted) {
+    rank++;
+    html += cardHTML(r, rank);
+  }
+  $('comp-results').innerHTML = html;
 }
 
 /* ═══════════ BASKET ═══════════ */
@@ -149,16 +162,40 @@ function computeBasket() {
   const rows = [];
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     const store = S.stores[sid]; if (!store) continue;
+    const cur = storeCurrency(store);
     let sum = 0, missing = 0; const lines = [];
     for (const item of S.basket) {
-      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && !p.hide_price);
-      if (match) { const unit = effPrice(match); sum += unit * item.qty; lines.push({ name: item.name, qty: item.qty, unit, price: unit * item.qty }); }
-      else { missing++; lines.push({ name: item.name, qty: item.qty, price: null }); }
+      // Only priced products participate in totals (round 19).
+      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && isPriced(p));
+      if (match) {
+        const unit = effPrice(match);
+        const unitBase = priceInBase(match, store);
+        sum += unitBase * item.qty;
+        lines.push({ name: item.name, qty: item.qty, unit, unitBase, price: unitBase * item.qty, cur });
+      } else { missing++; lines.push({ name: item.name, qty: item.qty, price: null }); }
     }
     if (lines.some(l => l.price != null)) rows.push({ sid, store, sum, missing, lines, dist: distTo(store) });
   }
   rows.sort((a, b) => a.missing - b.missing || a.sum - b.sum);
   return rows;
+}
+/* Basket items available only unpriced somewhere: shown as info,
+   never in totals (round 19). */
+function basketUnpricedInfo() {
+  const out = [];
+  for (const item of S.basket) {
+    let pricedSomewhere = false, unpricedAt = null;
+    for (const [sid, prods] of Object.entries(S.productsCache)) {
+      const store = S.stores[sid]; if (!store) continue;
+      for (const p of Object.values(prods)) {
+        if (norm(p.name) !== norm(item.name) || !p.in_stock) continue;
+        if (isPriced(p)) pricedSomewhere = true;
+        else if (isUnpriced(p) && !unpricedAt) unpricedAt = store.name;
+      }
+    }
+    if (!pricedSomewhere && unpricedAt) out.push({ name: item.name, storeName: unpricedAt });
+  }
+  return out;
 }
 /* Split basket (round 12): assign every item to its cheapest store,
    capped at 3 stores (extra stores' items reassign to the cheapest
@@ -171,8 +208,8 @@ export function computeSplitBasket() {
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     const store = S.stores[sid]; if (!store || store.suspended) continue;
     for (const item of S.basket) {
-      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && !p.hide_price);
-      if (match) { (priceAt[item.name] = priceAt[item.name] || {})[sid] = effPrice(match); }
+      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && isPriced(p));
+      if (match) { (priceAt[item.name] = priceAt[item.name] || {})[sid] = priceInBase(match, store); }
     }
   }
   const items = S.basket.filter(i => priceAt[i.name]);
@@ -208,7 +245,7 @@ function splitBasketHTML(rows) {
   const singleTotal = single ? single.sum + (travelCost(single.dist) || 0) : null;
   const splitWins = singleTotal == null || split.total < singleTotal;
   const save = singleTotal != null && splitWins ? singleTotal - split.total : 0;
-  return `<div class="split-card ${splitWins ? 'best' : ''}">
+  return `<div class="split-card ${esc(splitWins ? 'best' : '')}">
     <div class="basket-total-head"><span>${icon('split')}</span><span class="nm">${esc(t.splitTitle)} ${splitWins ? `<span class="badge b-open">${icon('trophy')} ${esc(t.splitBest)}</span>` : ''}</span><span class="basket-sum">${fmt(split.total)}</span></div>
     ${split.groups.map(g => `<div class="basket-lines"><b>${esc(g.store.name)}</b><br>${g.lines.map(l => `${bdi(l.name)} ${num(`×${l.qty}`)} — ${bdi(fmt(l.price))}`).join('<br>')}<br>${icon('route')} ${esc(t.splitTravel)}: ${bdi(fmt(g.travel))}${g.dist != null ? ` (${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(g.dist, curLang)}`)})` : ''}</div>`).join('')}
     <div class="split-totals">
@@ -230,25 +267,27 @@ export function renderBasket() {
     <div class="basket-item">
       <span class="nm">${esc(i.name)}</span>
       <span class="qty-ctrl" role="group" aria-label="${esc(t.qtyLbl)}">
-        <button class="qty-btn" data-qty="${ix}:-1" aria-label="${esc(t.decrease)}" title="${esc(t.decrease)}">${icon('minus')}</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${ix}:1" aria-label="${esc(t.increase)}" title="${esc(t.increase)}">${icon('plus')}</button>
+        <button class="qty-btn" data-qty="${esc(ix)}:-1" aria-label="${esc(t.decrease)}" title="${esc(t.decrease)}">${icon('minus')}</button><b class="qty-n">${i.qty}</b><button class="qty-btn" data-qty="${esc(ix)}:1" aria-label="${esc(t.increase)}" title="${esc(t.increase)}">${icon('plus')}</button>
       </span>
-      <button class="fav-remove" data-basket-rm="${ix}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
+      <button class="fav-remove" data-basket-rm="${esc(ix)}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
     </div>`).join('') : `<div class="sheet-sub">${t.basketEmpty}</div>`;
   const rows = computeBasket();
-  $('basket-results').innerHTML = !S.basket.length ? '' : rows.length ? splitBasketHTML(rows) + rows.map((r, i) => `
-    <div class="basket-total-card ${i === 0 && r.missing === 0 ? 'best' : ''}">
+  const unpricedInfo = basketUnpricedInfo();
+  const unpricedHTML = unpricedInfo.length ? `<div class="basket-unpriced-info">${unpricedInfo.map(u => `<div>${icon('tag')} ${bdi(u.name)} — ${esc(t.availableNoPrice(u.storeName))}</div>`).join('')}</div>` : '';
+  $('basket-results').innerHTML = !S.basket.length ? '' : (rows.length ? splitBasketHTML(rows) + unpricedHTML + rows.map((r, i) => `
+    <div class="basket-total-card ${esc(i === 0 && r.missing === 0 ? 'best' : '')}">
       <div class="basket-total-head">
         <span>${icon('store')}</span>
         <span class="nm">${esc(r.store.name)} ${i === 0 && r.missing === 0 ? `<span class="badge b-open">${icon('trophy')} ${t.basketBest}</span>` : ''}</span>
         <span class="basket-sum">${fmt(r.sum)}</span>
       </div>
       <div class="basket-lines">
-        ${r.lines.map(l => l.price != null ? `${bdi(l.name)} ${num(`×${l.qty}`)}${l.qty > 1 ? ` (${bdi(fmt(l.unit))})` : ''} — ${bdi(fmt(l.price))}` : `<span class="basket-missing">${bdi(l.name)} — ${t.basketMissing}</span>`).join('<br>')}
+        ${r.lines.map(l => l.price != null ? `${bdi(l.name)} ${num(`×${l.qty}`)}${l.qty > 1 ? ` (${bdi(fmtCur(l.unit, l.cur))})` : ''} — ${bdi(fmt(l.price))}` : `<span class="basket-missing">${bdi(l.name)} — ${t.basketMissing}</span>`).join('<br>')}
         ${r.missing ? `<br><span class="basket-missing">${t.basketPartial(r.missing)}</span>` : ''}
         ${r.dist != null ? `<br>${icon('map-pin')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}` : ''}
       </div>
-      <button class="btn-soft" style="margin-top:9px" data-basket-open="${r.sid}">${t.viewOnMap} <span class="flip-rtl">${icon('chevron-right')}</span></button>
-    </div>`).join('') : emptyState('basket', t.noResults, t.noResultsSub);
+      <button class="btn-soft" style="margin-top:9px" data-basket-open="${esc(r.sid)}">${t.viewOnMap} <span class="flip-rtl">${icon('chevron-right')}</span></button>
+    </div>`).join('') : unpricedHTML + emptyState('basket', t.noResults, t.noResultsSub));
 }
 
 /* ═══════════ WATCHLIST ═══════════ */
@@ -275,11 +314,11 @@ export function checkWatchlist() {
   let hits = 0;
   for (const w of S.watchlist) {
     const p = S.productsCache[w.storeId]?.[w.productId];
-    if (!p || p.hide_price) continue;
+    if (!p || !isPriced(p)) continue;
     const cur = effPrice(p);
     if (cur <= w.target) {
       hits++;
-      if (w.lastPrice > w.target) toast(t.priceDropped(w.name, fmt(cur)), 4500);
+      if (w.lastPrice > w.target) toast(t.priceDropped(w.name, fmtCur(cur, storeCurrency(S.stores[w.storeId]))), 4500);
     }
     w.lastPrice = cur;
   }
@@ -294,15 +333,15 @@ export function renderWatchlist() {
   if (!S.watchlist.length) { el.innerHTML = emptyState('bell', t.watchEmpty, t.watchEmptySub); return; }
   el.innerHTML = S.watchlist.map((w, ix) => {
     const p = S.productsCache[w.storeId]?.[w.productId];
-    const cur = p && !p.hide_price ? effPrice(p) : null;
+    const cur = p && isPriced(p) ? effPrice(p) : null;
     const hit = cur != null && cur <= w.target;
-    return `<div class="watch-card ${hit ? 'hit' : ''}">
+    return `<div class="watch-card ${esc(hit ? 'hit' : '')}">
       <div class="watch-row">
         <span class="watch-name">${esc(w.name)}</span>
-        <span class="watch-price">${cur != null ? fmt(cur) : '—'}</span>
-        <button class="fav-remove" data-watch-rm="${ix}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
+        <span class="watch-price">${cur != null ? fmtCur(cur, storeCurrency(S.stores[w.storeId])) : '—'}</span>
+        <button class="fav-remove" data-watch-rm="${esc(ix)}" aria-label="${esc(t.removeLbl)}" title="${esc(t.removeLbl)}">${icon('x')}</button>
       </div>
-      <div class="watch-target">${t.watchTarget(fmt(w.target))} · ${esc(S.stores[w.storeId]?.name || '')} ${hit ? '· ' + t.watchHit : ''}</div>
+      <div class="watch-target">${t.watchTarget(fmtCur(w.target, storeCurrency(S.stores[w.storeId])))} · ${esc(S.stores[w.storeId]?.name || '')} ${hit ? '· ' + t.watchHit : ''}</div>
     </div>`;
   }).join('');
 }
@@ -315,6 +354,7 @@ export function initCompareEvents() {
   $('menu-basket').addEventListener('click', async () => { closeSheet('account-sheet'); await ensureBasketProducts(); renderBasket(); openSheet('basket-sheet'); });
   $('menu-watch').addEventListener('click', () => { closeSheet('account-sheet'); renderWatchlist(); openSheet('watch-sheet'); });
 
+  bindSwitch($('comp-priced'), true, v => { S.compPricedOnly = v; renderCompResults(); });
   const onComp = debounce(v => searchPrices(v), 500);
   $('comp-search').addEventListener('input', e => onComp(e.target.value));
   $('comp-sort-seg').addEventListener('click', e => {
@@ -325,8 +365,8 @@ export function initCompareEvents() {
   });
   $('btn-comp-share').addEventListener('click', () => {
     if (!S.compResults.length) return;
-    const top = [...S.compResults].filter(r => !r.hidePrice).sort((a, b) => a.price - b.price).slice(0, 5);
-    const lines = top.map((r, i) => `${i + 1}. ${r.storeName} — ${fmt(r.price)}${r.dist != null ? ` (${fmtDist(r.dist, curLang)})` : ''}`).join('\n');
+    const top = [...S.compResults].filter(r => r.priced).sort((a, b) => a.basePrice - b.basePrice).slice(0, 5);
+    const lines = top.map((r, i) => `${i + 1}. ${r.storeName} — ${fmtCur(r.price, r.cur)}${r.dist != null ? ` (${fmtDist(r.dist, curLang)})` : ''}`).join('\n');
     shareText('LanGo', t.shareCompText($('comp-search').value.trim(), lines));
   });
   document.addEventListener('click', e => {

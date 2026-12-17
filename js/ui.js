@@ -1,7 +1,7 @@
 // LanGo v2 — UI primitives: sheet manager (✕ / backdrop / Escape / swipe-down),
 // screens, switches, stars. Audit fix: v1 sheets often could not be closed and
 // closed sheets kept blocking clicks — here closed = visibility:hidden + no hit area.
-import { $, $$, repositionToast } from './utils.js';
+import { $, $$, esc, repositionToast } from './utils.js';
 import { emit } from './state.js';
 import { t } from './i18n.js';
 import { icon as iconSvg, ICON_NAMES } from './icons.js';
@@ -64,6 +64,15 @@ export const isSheetOpen = id => openStack.includes(id);
 export const anySheetOpen = () => openStack.length > 0;
 
 export function initSheets() {
+  // Delegated image-error fallback (round 19 CSP: no inline handlers).
+  document.addEventListener('error', e => {
+    const img = e.target;
+    if (!img || img.tagName !== 'IMG') return;
+    const mode = img.dataset?.imgFallback;
+    if (mode === 'parent') img.parentElement?.remove();
+    else if (mode === 'sibling') { img.style.display = 'none'; if (img.nextElementSibling) img.nextElementSibling.hidden = false; }
+    else if (!img.id) img.remove(); // template thumbs; id'd previews are app-managed
+  }, true);
   // Keep a visible toast clear of sheet actions while the sheet scrolls (r15).
   $$('.sheet-scroll').forEach(sc => sc.addEventListener('scroll', repositionToast, { passive: true }));
   $('sheet-backdrop').addEventListener('click', closeTopSheet);
@@ -168,7 +177,7 @@ export function bindSwitch(el, initial, onChange) {
 /* star selector */
 export function buildStars(container, onPick, initial = 0) {
   container.innerHTML = [1, 2, 3, 4, 5].map(n =>
-    `<button type="button" class="star-btn" data-star="${n}" aria-label="${n}">${iconSvg('star')}</button>`).join('');
+    `<button type="button" class="star-btn" data-star="${esc(n)}" aria-label="${esc(n)}">${iconSvg('star')}</button>`).join('');
   let value = initial;
   const paint = () => $$('.star-btn', container).forEach(b => {
     const s = +b.dataset.star;

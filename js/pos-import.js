@@ -341,9 +341,11 @@ export function buildPreview(rows, mapping, existingByBarcode) {
 
     const priceRaw = cellAt(cells, m.price);
     let price = parsePrice(priceRaw);
-    if (price === null) err(priceRaw.trim() === '' ? 'missing price' : 'invalid price');
-    else if (price < 0) { err('invalid price'); price = null; }
-    else if (price === 0) warn('price zero');
+    // Price-optional policy (round 19): a missing/invalid price warns
+    // and imports as unpriced — it never blocks the row.
+    if (price === null) warn(priceRaw.trim() === '' ? 'missing price' : 'invalid price');
+    else if (price < 0) { warn('invalid price'); price = null; }
+    else if (price === 0) { warn('price zero'); price = null; }
 
     let offerPrice = null;
     const offerRaw = cellAt(cells, m.offerPrice);
@@ -408,14 +410,15 @@ export function planImport(preview, mode = 'update') {
 // Preview item → LanGo product fields owned by the import (merge over the existing
 // product on updates so image_url/description survive). price 0 → hide_price (app convention).
 export function toProductData(item) {
-  const price = item.price ?? 0;
+  // Unpriced rows import with price: null (round 19 price-optional).
+  const price = (item.price != null && item.price > 0) ? item.price : null;
   return {
     name: item.name,
     price,
-    offer_price: (item.offerPrice && item.offerPrice > 0 && item.offerPrice < price) ? item.offerPrice : null,
+    offer_price: (price != null && item.offerPrice && item.offerPrice > 0 && item.offerPrice < price) ? item.offerPrice : null,
     category: CATEGORIES.includes(item.category) ? item.category : 'general',
     in_stock: item.inStock !== false,
-    hide_price: price === 0,
+    hide_price: false,
     barcode: item.barcode || null,
   };
 }

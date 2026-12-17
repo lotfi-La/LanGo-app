@@ -1,9 +1,9 @@
 // LanGo v2 — seller area: auth, dashboard, store/product management, barcode, admin
-import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
-import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML } from './utils.js';
+import { S, emit, on, storeIsOpen, effPrice, hasOffer, isPriced, isUnpriced, storeCurrency, priceInBase, storeThumb, prodThumb, tierOf, tierState, tierActive, tierUntil, hasFeature, merchantTier, aiQuotaFor, quotaMonth, quotaResetLabel } from './state.js';
+import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML, normSearch } from './utils.js';
 import { pickAndProcessImage } from './image-editor.js';
-import { t, fmt, catLabel, subcatLabel, specLabel, curLang, saveErrText } from './i18n.js';
-import { CAT_ICON, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
+import { t, fmt, fmtCur, catLabel, subcatLabel, specLabel, curLang, saveErrText } from './i18n.js';
+import { CAT_ICON, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, FOUNDER_LIMIT, AI_APPCHECK_SITE_KEY, CURRENCIES, BASE_CURRENCY, ACCENT_PALETTE, PRICING, OFFER_INTERVAL_MS } from './config.js';
 import { icon } from './icons.js';
 import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, loadRecentScans, pushRecentScan } from './barcode.js';
 import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
@@ -12,7 +12,7 @@ import { mountCityPicker, cityLabel } from './cities.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
-import { ensureProducts } from './stores.js';
+import { ensureProducts, vipBadgesHTML } from './stores.js';
 import { openGroup } from './community.js';
 
 let authMode = 'login';
@@ -31,6 +31,8 @@ let storeCity = null; // {name, ar, lat, lng, cc, wilaya?} from the city picker
 let switches = {};
 let sellerProducts = {};
 let staleOnly = false; // nudge jump: inventory filtered to >7-day prices
+let unpricedOnly = false; // nudge jump: inventory filtered to unpriced products
+let suggestionsCache = []; // customer price suggestions for the selected store
 let nudgeToastShown = false;
 let bulkMode = false;
 const bulkSelected = new Set();
@@ -124,17 +126,18 @@ async function renderSellerStores(ids) {
   if (!ids.length) { el.innerHTML = emptyState('store', t.noStores, t.noStoresSub); $('inv-section').hidden = true; $('attention-box').hidden = true; return; }
   el.innerHTML = ids.map(id => {
     const s = S.stores[id]; if (!s) return '';
-    return `<div class="store-sel ${id === S.selectedSellerStoreId ? 'on' : ''}" data-seller-store="${id}" role="button" tabindex="0">
+    return `<div class="store-sel ${esc(id === S.selectedSellerStoreId ? 'on' : '')}" data-seller-store="${esc(id)}" role="button" tabindex="0">
       <span>${icon('store')}</span>
       <span style="flex:1;min-width:0">
         <span style="display:block;font-size:13.5px;font-weight:800">${esc(s.name)}</span>
-        <span style="display:block;font-size:11px;color:var(--muted)">${t.manageProds}</span>
+        <span style="display:block;font-size:11px;color:var(--muted)">${t.manageProds}${s.branchOf ? ` · ${esc(t.branchOf)} ${esc(S.stores[s.branchOf]?.name || '')}` : ''}</span>
       </span>
       ${statusBadge(s)}
       <span class="acts">
-        <button class="btn-icon-sm" data-store-qr="${id}" aria-label="${esc(t.storeQr)}" title="${esc(t.storeQr)}">${icon('qr')}</button>
-        <button class="btn-icon-sm" data-edit-store="${id}" aria-label="${esc(t.editStore)}" title="${esc(t.editStore)}">${icon('pencil')}</button>
-        <button class="btn-icon-sm del" data-del-store="${id}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
+        ${!s.branchOf ? `<button class="btn-icon-sm" data-add-branch="${esc(id)}" aria-label="${esc(t.addBranch)}" title="${esc(t.addBranch)}">${icon('split')}</button>` : ''}
+        <button class="btn-icon-sm" data-store-qr="${esc(id)}" aria-label="${esc(t.storeQr)}" title="${esc(t.storeQr)}">${icon('qr')}</button>
+        <button class="btn-icon-sm" data-edit-store="${esc(id)}" aria-label="${esc(t.editStore)}" title="${esc(t.editStore)}">${icon('pencil')}</button>
+        <button class="btn-icon-sm del" data-del-store="${esc(id)}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
       </span>
     </div>`;
   }).join('');
@@ -147,17 +150,21 @@ async function selectSellerStore(id) {
   $('inv-list').innerHTML = skeletonCards(2);
   try {
     sellerProducts = await ensureProducts(id, { force: true });
-    staleOnly = false;
+    staleOnly = false; unpricedOnly = false;
     renderInventory();
     renderAttention();
+    renderSuggestions();
     renderPriceReports();
     renderSellerRatings();
     renderMentions();
     renderRequests();
+    renderTierCard();
     renderAnalytics();
+    renderMarketReport();
     maybeOpenWizard();
+    ownerMaintenance(id).catch(() => {});
   } catch {
-    $('inv-list').innerHTML = emptyState('x-circle', t.loadErr, '', `<br><button class="btn-soft" onclick="document.querySelector('[data-seller-store=\\'${id}\\']')?.click()">${t.retryLoad}</button>`);
+    $('inv-list').innerHTML = emptyState('x-circle', t.loadErr, '', `<br><button class="btn-soft" data-retry-store="${esc(id)}">${t.retryLoad}</button>`);
   }
 }
 function renderAttention() {
@@ -174,6 +181,8 @@ function renderAttention() {
     items.push(`${icon('clock')} ${esc(t.nudgeStale(stale7))} <button class="btn-soft sm" data-nudge-stale>${esc(t.nudgeGo)}</button>`);
     if (!nudgeToastShown) { nudgeToastShown = true; toast(t.nudgeStale(stale7), 4500); }
   }
+  const unpriced = prods.filter(isUnpriced).length;
+  if (unpriced) items.push(`${icon('tag')} ${esc(t.nudgeUnpriced(unpriced))} <button class="btn-soft sm" data-nudge-unpriced>${esc(t.nudgePriceNow)}</button>`);
   if (out) items.push(`${icon('package')} ${t.attOutStock(out)}`);
   if (noImg) items.push(`${icon('camera')} ${t.attNoImg(noImg)}`);
   if (stale) items.push(`${icon('clock')} ${t.attStale(stale)}`);
@@ -181,6 +190,47 @@ function renderAttention() {
   if (r && r.avg < 3.5 && r.count >= 2) items.push(`${icon('star')} ${t.attLowRated}`);
   $('attention-box').hidden = false;
   $('attention-list').innerHTML = items.length ? items.map(i => `<div>${i}</div>`).join('') : `<div>${t.attNone}</div>`;
+}
+/* Customer price suggestions (round 19): merchant adopts (sets the
+   real price, suggestion clears) or dismisses. Suggestions never
+   enter comparison until adopted. */
+async function renderSuggestions() {
+  let box = $('seller-suggestions');
+  if (!box) {
+    box = document.createElement('section');
+    box.id = 'seller-suggestions'; box.className = 'card';
+    $('attention-box').insertAdjacentElement('afterend', box);
+  }
+  try {
+    suggestionsCache = await Data.getSuggestionsForStore(S.selectedSellerStoreId);
+  } catch { suggestionsCache = []; }
+  const store = S.stores[S.selectedSellerStoreId];
+  const cur = storeCurrency(store);
+  box.hidden = false;
+  box.innerHTML = `<div class="sec-title">${icon('tag')} ${esc(t.suggestionsTitle)} <span class="num" dir="ltr">(${suggestionsCache.length})</span></div>` +
+    (suggestionsCache.length ? suggestionsCache.map(sg => `<div class="admin-row">
+      <span class="info"><span class="nm">${esc(sellerProducts[sg.pid]?.name || '')}</span>
+      <span class="mt" style="display:block">${esc(t.suggestedPrice(fmtCur(sg.price, cur)))} · ${timeSince(sg.ts, curLang)}</span></span>
+      <span class="admin-acts">
+        <button class="btn-admin-sm on" data-sug-adopt="${esc(sg.id)}">${esc(t.adoptSuggestion)}</button>
+        <button class="btn-admin-sm" data-sug-dismiss="${esc(sg.id)}">${esc(t.dismissSuggestion)}</button>
+      </span>
+    </div>`).join('') : `<div class="sheet-sub">${esc(t.noSuggestions)}</div>`);
+  renderInventory();
+}
+async function togglePin(prodId) {
+  const store = S.stores[S.selectedSellerStoreId];
+  const p = sellerProducts[prodId]; if (!p) return;
+  const tier = tierActive(store) ? tierOf(store) : null;
+  const limit = tier === 'founder' ? 3 : tier === 'vip' ? 1 : 0;
+  const pinnedCount = Object.values(sellerProducts).filter(x => x.pinned).length;
+  if (!p.pinned && pinnedCount >= limit) { toast(t.pinLimit(limit), 4000); return; }
+  try {
+    const { all } = await Data.saveProduct(S.selectedSellerStoreId, { ...p, pinned: !p.pinned, updated_at: Date.now() }, prodId, effPrice(p));
+    sellerProducts = all;
+    renderInventory();
+    emit('products:changed');
+  } catch (e) { toast(saveErrText(e)); }
 }
 /* Merchant price reports (round 12 report loop): open reports for the
    selected store with one-tap accept-correction / dismiss. */
@@ -199,8 +249,8 @@ async function renderPriceReports() {
         <span class="info"><span class="nm">${esc(r.productName || '')}</span>
         <span class="mt" style="display:block">${esc(t.reportFromBuyer)} · ${fmt(r.price)}${r.correctPrice ? ` · ${esc(t.buyerSuggests(fmt(r.correctPrice)))}` : ''} · ${timeSince(r.ts, curLang)}</span></span>
         <span class="admin-acts">
-          ${r.correctPrice ? `<button class="btn-admin-sm on" data-report-accept="${r.id}">${esc(t.acceptCorrection)}</button>` : ''}
-          <button class="btn-admin-sm" data-report-dismiss="${r.id}">${esc(t.dismissReport)}</button>
+          ${r.correctPrice ? `<button class="btn-admin-sm on" data-report-accept="${esc(r.id)}">${esc(t.acceptCorrection)}</button>` : ''}
+          <button class="btn-admin-sm" data-report-dismiss="${esc(r.id)}">${esc(t.dismissReport)}</button>
         </span></div>`).join('') : `<div class="sheet-sub">${esc(t.noReports)}</div>`);
   } catch { box.hidden = true; }
 }
@@ -236,6 +286,9 @@ function printStoreQR() {
 }
 function renderInventory() {
   let prods = Object.entries(sellerProducts).map(([id, p]) => ({ id, ...p }));
+  const store = S.stores[S.selectedSellerStoreId];
+  const cur = storeCurrency(store);
+  if (unpricedOnly) prods = prods.filter(isUnpriced);
   if (staleOnly) {
     const cutoff = Date.now() - 7 * 86400000;
     prods = prods.filter(p => (p.updated_at || p.created_at || 0) < cutoff);
@@ -243,12 +296,14 @@ function renderInventory() {
   $('inv-sub').textContent = t.prodCount(prods.length);
   $('bulk-bar').hidden = !bulkMode;
   if (!prods.length) { $('inv-list').innerHTML = emptyState('package', t.noProds, t.noProdsSub); return; }
-  Data.getViews(S.selectedSellerStoreId).then(views => {
-    $$('#inv-list [data-views]').forEach(el => {
-      const n = views[el.dataset.views] || 0;
-      el.innerHTML = n ? `${icon('eye')} ${esc(t.views(n))}` : '';
-    });
-  }).catch(() => {});
+  if (hasFeature(store, 'analytics-basic')) {
+    Data.getViews(S.selectedSellerStoreId).then(views => {
+      $$('#inv-list [data-views]').forEach(el => {
+        const n = views[el.dataset.views] || 0;
+        el.innerHTML = n ? `${icon('eye')} ${esc(t.views(n))}` : '';
+      });
+    }).catch(() => {});
+  }
   /* Two-row card (round 10, defects 11/12): the name owns a full-width
      row so it can never paint under the price input or widen the page;
      controls live on their own wrapping row below. All classes and
@@ -256,24 +311,28 @@ function renderInventory() {
      data-bulk-check / data-views) are unchanged for the delegated
      handlers. The amount+currency pair sits in a <bdi> so «2.400 د.ج»
      stays one bidi-isolated, unbreakable unit. */
+  const sugByPid = {};
+  for (const sg of suggestionsCache) (sugByPid[sg.pid] = sugByPid[sg.pid] || []).push(sg);
   $('inv-list').innerHTML = prods.map(p => {
-    const img = safeImg(p.image_url);
+    const img = prodThumb(p);
     return `<div class="inv-item">
       <div class="inv-top">
-        ${bulkMode ? `<input type="checkbox" class="inv-check" data-bulk-check="${p.id}" ${bulkSelected.has(p.id) ? 'checked' : ''}>` : ''}
-        <span class="inv-thumb">${img ? `<img src="${esc(img)}" alt="" onerror="this.remove()">` : icon(CAT_ICON[p.category] || 'tag')}</span>
+        ${bulkMode ? `<input type="checkbox" class="inv-check" data-bulk-check="${esc(p.id)}" ${bulkSelected.has(p.id) ? 'checked' : ''}>` : ''}
+        <span class="inv-thumb">${img ? `<img src="${esc(img)}" alt="">` : icon(CAT_ICON[p.category] || 'tag')}</span>
         <span class="inv-name">${esc(p.name)}</span>
       </div>
       <div class="inv-meta">
-        <span class="avail-tag ${p.in_stock ? 'avail-yes' : 'avail-no'}">${p.in_stock ? t.inStock : t.outStock}</span>
-        <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="${esc(t.colPrice)}">
-        <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old"><bdi>${fmt(p.price)}</bdi></span>` : ''}</span>
-        <span class="inv-views" data-views="${p.id}"></span>
+        <span class="avail-tag ${esc(p.in_stock ? 'avail-yes' : 'avail-no')}">${p.in_stock ? t.inStock : t.outStock}</span>
+        <input type="number" class="quick-price" data-quick="${esc(p.id)}" value="${esc(isPriced(p) ? effPrice(p) : '')}" ${p.hide_price ? 'disabled' : ''} placeholder="${esc(t.noPrice)}" aria-label="${esc(t.colPrice)}">
+        <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : isUnpriced(p) ? t.noPrice : fmtCur(effPrice(p), cur)}</bdi>${hasOffer(p) ? `<span class="prod-old"><bdi>${fmtCur(p.price, cur)}</bdi></span>` : ''}</span>
+        <span class="inv-views" data-views="${esc(p.id)}"></span>
         <span class="inv-acts">
-          <button class="btn-icon-sm" data-edit-prod="${p.id}" aria-label="${esc(t.editProduct)}" title="${esc(t.editProduct)}">${icon('pencil')}</button>
-          <button class="btn-icon-sm del" data-del-prod="${p.id}" aria-label="${esc(t.deleteProduct)}" title="${esc(t.deleteProduct)}">${icon('trash')}</button>
+          <button class="btn-icon-sm ${esc(p.pinned ? 'on' : '')}" data-pin-prod="${esc(p.id)}" aria-label="${esc(p.pinned ? t.unpinProduct : t.pinProduct)}" title="${esc(p.pinned ? t.unpinProduct : t.pinProduct)}">${icon('pin')}</button>
+          <button class="btn-icon-sm" data-edit-prod="${esc(p.id)}" aria-label="${esc(t.editProduct)}" title="${esc(t.editProduct)}">${icon('pencil')}</button>
+          <button class="btn-icon-sm del" data-del-prod="${esc(p.id)}" aria-label="${esc(t.deleteProduct)}" title="${esc(t.deleteProduct)}">${icon('trash')}</button>
         </span>
       </div>
+      ${(sugByPid[p.id] || []).map(sg => `<div class="sug-row"><span class="sug-chip">${icon('tag')} ${esc(t.suggestedPrice(fmtCur(sg.price, cur)))}</span><button class="btn-soft sm" data-sug-adopt="${esc(sg.id)}">${esc(t.adoptSuggestion)}</button><button class="btn-soft sm" data-sug-dismiss="${esc(sg.id)}">${esc(t.dismissSuggestion)}</button></div>`).join('')}
     </div>`;
   }).join('');
   updateBulkCount();
@@ -295,8 +354,8 @@ async function renderSellerRatings() {
         <div class="tm">${timeSince(r.ts, curLang)}</div>
         ${r.seller_reply ? `<div class="seller-reply"><b>${t.replyLbl}:</b> ${esc(r.seller_reply)}</div>`
           : `<div style="display:flex;gap:7px;margin-top:8px">
-               <input class="f-input" style="margin:0;height:38px" data-reply-input="${uid}" placeholder="${esc(t.replyPlaceholder)}">
-               <button class="btn-soft" data-reply="${uid}">${t.replyBtn}</button>
+               <input class="f-input" style="margin:0;height:38px" data-reply-input="${esc(uid)}" placeholder="${esc(t.replyPlaceholder)}">
+               <button class="btn-soft" data-reply="${esc(uid)}">${t.replyBtn}</button>
              </div>`}
       </div>`).join('');
   } catch { box.hidden = true; }
@@ -314,7 +373,7 @@ function fillSubcat(selectId, cat, current = '') {
   const sel = $(selectId); if (!sel) return;
   const subs = SUBCATS[cat] || [];
   sel.innerHTML = `<option value="">${esc(t.subcatNone)}</option>` + subs.map(sc =>
-    `<option value="${sc}" ${sc === current ? 'selected' : ''}>${esc(subcatLabel(sc))}</option>`).join('');
+    `<option value="${esc(sc)}" ${sc === current ? 'selected' : ''}>${esc(subcatLabel(sc))}</option>`).join('');
   sel.disabled = !subs.length;
 }
 function renderSpecs(cat, specs = {}) {
@@ -322,7 +381,7 @@ function renderSpecs(cat, specs = {}) {
   const fields = CAT_FIELDS[cat] || [];
   host.innerHTML = fields.length ? `<div class="f-section">${esc(t.specsLbl)}</div>` + fields.map(f => `
     <label class="f-label">${esc(specLabel(f))}</label>
-    <input class="f-input" data-spec="${f}" type="text" value="${esc(specs[f] || '')}">`).join('') : '';
+    <input class="f-input" data-spec="${esc(f)}" type="text" value="${esc(specs[f] || '')}">`).join('') : '';
 }
 function readSpecs() {
   const specs = {};
@@ -337,8 +396,23 @@ function syncStoreCatUI(cat, subcat = '', custom = '') {
   c.value = custom || '';
 }
 
-export function openStoreForm(editId = null, presetName = '') {
+let pendingBranchOf = null;
+export function openStoreForm(editId = null, presetName = '', branchOf = null) {
   editingStoreId = editId;
+  pendingBranchOf = branchOf;
+  // Currency choices (round 19).
+  $('s-currency').innerHTML = Object.keys(CURRENCIES).map(c => `<option value="${esc(c)}">${c}</option>`).join('');
+  // Founder accent palette (round 19).
+  const accentRow = $('s-accent-row');
+  const editingStore = editId ? S.stores[editId] : null;
+  const canAccent = tierOf(editingStore) === 'founder' || tierOf(S.stores[branchOf]) === 'founder';
+  accentRow.hidden = !canAccent;
+  accentRow.innerHTML = ACCENT_PALETTE.map(c => `<button type="button" class="accent-dot ${esc(editingStore?.accent === c ? 'on' : '')}" data-accent="${esc(c)}" style="background:${esc(c)}" aria-label="${esc(c)}"></button>`).join('');
+  accentRow.querySelectorAll('[data-accent]').forEach(b => b.addEventListener('click', () => {
+    accentRow.querySelectorAll('[data-accent]').forEach(x => x.classList.toggle('on', x === b));
+    accentRow.dataset.value = b.dataset.accent;
+  }));
+  accentRow.dataset.value = editingStore?.accent || '';
   storeCity = null; $('s-city-chosen').textContent = '';
   mountCityPicker($('s-city-picker'), {
     gps: S.loc?.lat ? { lat: S.loc.lat, lng: S.loc.lng } : null,
@@ -353,7 +427,7 @@ export function openStoreForm(editId = null, presetName = '') {
     }
   });
   $('store-form-title').textContent = editId ? t.editStoreTitle : t.addStoreTitle;
-  $('s-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${esc(catLabel(c))}</option>`).join('');
+  $('s-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${esc(c)}">${esc(catLabel(c))}</option>`).join('');
   pendingCoverData = null; $('s-cover-file').value = '';
   const cp = $('cover-preview');
   if (editId) {
@@ -361,6 +435,7 @@ export function openStoreForm(editId = null, presetName = '') {
     $('s-name').value = s.name || ''; $('s-addr').value = s.location?.address_name || '';
     $('s-phone').value = s.phone || ''; $('s-wa').value = s.whatsapp || '';
     $('s-cat').value = s.category || 'general';
+    $('s-currency').value = storeCurrency(s);
     syncStoreCatUI($('s-cat').value, s.subcategory || '', s.category_custom || '');
     setStatusMode(s.status_mode || 'manual');
     switches.open.set(!!s.is_open);
@@ -368,7 +443,7 @@ export function openStoreForm(editId = null, presetName = '') {
     $('s-close-time').value = s.closing_time || '22:00';
     switches.delivery.set(!!s.has_delivery); switches.cod.set(!!s.cod);
     modalLat = s.location?.lat || S.loc.lat; modalLng = s.location?.lng || S.loc.lng;
-    const cover = safeImg(s.cover_image_url);
+    const cover = storeThumb(s);
     if (cover) { cp.src = cover; cp.hidden = false; $('cover-hint').textContent = t.currentCover; }
     else { cp.hidden = true; cp.src = ''; $('cover-hint').textContent = t.tapCover; }
   } else {
@@ -394,8 +469,13 @@ async function saveStore() {
   setBusy(btn, true, t.saving);
   let coverUrl = editingStoreId ? S.stores[editingStoreId]?.cover_image_url || null : null;
   if (pendingCoverData) coverUrl = pendingCoverData;
+  const photoCarry = editingStoreId && !pendingCoverData
+    ? { photoThumb: S.stores[editingStoreId]?.photoThumb ?? null, photoRef: S.stores[editingStoreId]?.photoRef ?? null } : {};
   const data = {
     name, category: $('s-cat').value,
+    currency: $('s-currency').value || BASE_CURRENCY,
+    accent: $('s-accent-row').dataset.value || (editingStoreId ? S.stores[editingStoreId]?.accent || null : null),
+    branchOf: editingStoreId ? (S.stores[editingStoreId]?.branchOf || null) : pendingBranchOf,
     subcategory: $('s-subcat').value || null,
     category_custom: $('s-cat').value === 'other' ? ($('s-cat-custom').value.trim() || null) : null,
     status_mode: statusMode,
@@ -404,7 +484,7 @@ async function saveStore() {
     opening_time: $('s-open-time').value, closing_time: $('s-close-time').value,
     phone: $('s-phone').value.trim(), whatsapp: $('s-wa').value.trim(),
     has_delivery: switches.delivery.get(), cod: switches.cod.get(),
-    cover_image_url: coverUrl,
+    cover_image_url: coverUrl, ...photoCarry,
     location: { address_name: $('s-addr').value.trim(), lat: modalLat, lng: modalLng,
       city: storeCity ? (curLang === 'ar' && storeCity.ar ? storeCity.ar : storeCity.name) : (editingStoreId ? S.stores[editingStoreId]?.location?.city || null : null),
       country: storeCity?.cc || (editingStoreId ? S.stores[editingStoreId]?.location?.country || 'DZ' : 'DZ'),
@@ -487,7 +567,7 @@ async function applyExternalImageUrl(rawUrl) {
 function resetProductForm() {
   pendingImgData = null;
   imgUrlToken++; imgUrlState = { url: '', status: 'empty' }; basePreview = null; setImgUrlStatus('empty');
-  $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${esc(catLabel(c))}</option>`).join('');
+  $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${esc(c)}">${esc(catLabel(c))}</option>`).join('');
   ['p-name', 'p-price', 'p-offer', 'p-desc', 'p-img-url'].forEach(id => $(id).value = '');
   delete $('p-name').dataset.barcode;
   $('p-cat').value = S.stores[S.selectedSellerStoreId]?.category || 'general';
@@ -516,7 +596,7 @@ async function editProduct(storeId, prodId) {
   $('p-offer').value = p.offer_price || ''; $('p-desc').value = p.description || '';
   $('p-img-url').value = p.image_url && !String(p.image_url).startsWith('data:') ? p.image_url : '';
   if (p.barcode) $('p-name').dataset.barcode = p.barcode;
-  const img = safeImg(p.image_url);
+  const img = prodThumb(p);
   if (img) {
     basePreview = { src: img, hint: t.uploadHint };
     restoreBasePreview();
@@ -535,7 +615,8 @@ async function saveProduct() {
   const hidePrice = switches.hide.get();
   const price = parseFloat($('p-price').value);
   if (!name) { toast(t.errProd); return; }
-  if (!hidePrice && (isNaN(price) || price <= 0)) { toast(t.errPriceZero); return; }
+  // Price-optional policy (round 19): saving never blocks on price.
+  const priced = !hidePrice && !isNaN(price) && price > 0;
   const btn = $('btn-save-prod');
   setBusy(btn, true, t.saving);
   // External URL is accepted only after a successful load test. A
@@ -552,26 +633,34 @@ async function saveProduct() {
   if (editingProductId && !imageUrl) {
     const prev = sellerProducts[editingProductId];
     if (prev?.image_url && String(prev.image_url).startsWith('data:')) imageUrl = prev.image_url;
+    // Split-photo products: carry the stored trio through the edit.
+    if (prev?.image_ref) { imageUrl = null; }
   }
   if (pendingImgData) imageUrl = pendingImgData;
   const offer = parseFloat($('p-offer').value);
   const prev = editingProductId ? sellerProducts[editingProductId] : null;
   const data = {
-    name, price: hidePrice ? 0 : price,
-    offer_price: (!hidePrice && !isNaN(offer) && offer > 0 && offer < price) ? offer : null,
+    name, price: hidePrice ? 0 : (priced ? price : null),
+    offer_price: (priced && !isNaN(offer) && offer > 0 && offer < price) ? offer : null,
     image_url: imageUrl, description: $('p-desc').value.trim() || null,
     category: $('p-cat').value, subcategory: $('p-subcat').value || null, specs: readSpecs(),
     in_stock: switches.avail.get(), hide_price: hidePrice,
-    barcode: $('p-name').dataset.barcode || null, updated_at: Date.now()
+    barcode: $('p-name').dataset.barcode || null, updated_at: Date.now(),
+    pinned: prev?.pinned || false
   };
+  if (prev?.image_ref && !pendingImgData && !urlField) { data.image_thumb = prev.image_thumb ?? null; data.image_ref = prev.image_ref; }
   data.created_at = prev?.created_at || Date.now();
   try {
-    const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, editingProductId, prev ? effPrice(prev) : null);
-    sellerProducts = all;
+    const res = await Data.saveProduct(S.selectedSellerStoreId, data, editingProductId, prev ? effPrice(prev) : null);
+    sellerProducts = res.all;
     closeSheet('product-form-sheet');
     // A barcode save teaches LanGo's index: the next scan finds it locally.
     toast(data.barcode && !editingProductId ? t.bcSavedNext : editingProductId ? t.prodUpdated : t.prodAdded);
-    renderInventory(); renderAttention();
+    if (data.offer_price) {
+      if (res.offerFeatured) toast(t.offerFeaturedNote, 3500);
+      else if (res.nextOfferAt) toast(t.offerNextAt(new Date(res.nextOfferAt).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB')), 4500);
+    }
+    renderInventory(); renderAttention(); renderSuggestions();
     pendingImgData = null;
     emit('products:changed');
   } catch (e) { toast(saveErrText(e)); }
@@ -589,9 +678,13 @@ async function deleteProduct(storeId, prodId) {
 }
 async function quickPrice(prodId, input) {
   const p = sellerProducts[prodId]; if (!p) return;
-  const v = parseFloat(input.value);
-  if (isNaN(v) || v <= 0) { input.value = effPrice(p); return; }
-  const data = { ...p, price: v, offer_price: (p.offer_price && p.offer_price < v) ? p.offer_price : null, updated_at: Date.now() };
+  const raw = input.value.trim();
+  const v = parseFloat(raw);
+  // Empty field = remove the price (product becomes unpriced).
+  const data = raw === ''
+    ? { ...p, price: null, offer_price: null, hide_price: false, updated_at: Date.now() }
+    : { ...p, price: v, offer_price: (p.offer_price && p.offer_price < v) ? p.offer_price : null, hide_price: false, updated_at: Date.now() };
+  if (raw !== '' && (isNaN(v) || v <= 0)) { input.value = isPriced(p) ? effPrice(p) : ''; return; }
   try {
     const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, prodId, effPrice(p));
     sellerProducts = all; renderInventory(); renderAttention();
@@ -624,7 +717,10 @@ function exportCSV() {
   const rows = [['name', 'price', 'offer_price', 'category', 'in_stock', 'barcode', 'updated_at']];
   for (const p of Object.values(sellerProducts))
     rows.push([p.name, p.price, p.offer_price ?? '', p.category, p.in_stock ? 1 : 0, p.barcode ?? '', new Date(p.updated_at || 0).toISOString()]);
-  const csv = '﻿' + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  // CSV formula-injection guard: cells starting with = + - @ (or tab/CR)
+  // are prefixed with an apostrophe so Excel/Sheets never execute them.
+  const csvCell = c => { const s = String(c); return `"${(/^[=+\-@\t\r]/.test(s) ? "'" + s : s).replace(/"/g, '""')}"`; };
+  const csv = '﻿' + rows.map(r => r.map(csvCell).join(',')).join('\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `lango-${(S.stores[S.selectedSellerStoreId]?.name || 'store').replace(/\s+/g, '-')}.csv`;
@@ -696,7 +792,7 @@ async function handleScannedCode(code, { force = false } = {}) {
     const img = safeImg(out.image_url);
     res.innerHTML = `
       <div class="bc-found-row">
-        ${img ? `<img class="bc-found-img" src="${esc(img)}" alt="" onerror="this.remove()">` : `<span class="bc-found-ico">${icon('package')}</span>`}
+        ${img ? `<img class="bc-found-img" src="${esc(img)}" alt="">` : `<span class="bc-found-ico">${icon('package')}</span>`}
         <span class="bc-found-txt"><b>${esc(out.name || code)}</b>
         <span class="src">${esc(SRC_LABEL()[out.source] || '')} · <span class="num" dir="ltr">${esc(code)}</span></span></span>
       </div>
@@ -781,9 +877,9 @@ function renderImportMapping() {
   const lbl = { barcode: t.colBarcode, name: t.colName, price: t.colPrice, offerPrice: t.colOffer, category: t.colCategory, quantity: t.colQty };
   $('import-mapping').innerHTML = MAP_FIELDS.map(f => `
     <div class="map-row"><label>${lbl[f]}</label>
-      <select data-map="${f}">
+      <select data-map="${esc(f)}">
         <option value="-1">${t.colNone}</option>
-        ${headers.map((h, i) => `<option value="${i}" ${mapping[f] === i ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+        ${headers.map((h, i) => `<option value="${esc(i)}" ${mapping[f] === i ? 'selected' : ''}>${esc(h)}</option>`).join('')}
       </select>
     </div>`).join('');
   $$('#import-mapping [data-map]').forEach(sel => sel.addEventListener('change', () => {
@@ -800,7 +896,7 @@ function refreshImportPreview() {
   importState.plan = plan;
   $('import-stats').textContent = t.importStats(preview.stats.ok + preview.stats.warn, preview.stats.warn, preview.stats.error, preview.stats.duplicates);
   const rowsHtml = preview.items.slice(0, 60).map(it => `
-    <tr class="row-${it.status}">
+    <tr class="row-${esc(it.status)}">
       <td>${esc(it.name || '—')}${it.issues.length ? `<span class="issue">${esc(it.issues.map(x => t.issues?.[x] || x).join(' · '))}</span>` : ''}</td>
       <td class="num-cell">${it.barcode ? esc(it.barcode) : '—'}</td>
       <td class="num-cell">${it.price != null ? esc(fmt(it.price)) : '—'}</td>
@@ -811,8 +907,14 @@ function refreshImportPreview() {
   const n = plan.creates.length + plan.updates.length;
   const btn = $('btn-import-do');
   btn.textContent = t.importDo(n);
-  btn.disabled = n === 0 || mapping.name == null || mapping.price == null;
+  // Tier import limits (round 19): free 50 rows, VIP 500, founder unlimited.
+  const store = S.stores[S.selectedSellerStoreId];
+  const tier = tierActive(store) ? tierOf(store) : null;
+  const limit = tier === 'founder' ? Infinity : tier === 'vip' ? 500 : 50;
+  const overLimit = preview.stats.total > limit;
+  btn.disabled = n === 0 || mapping.name == null || mapping.price == null || overLimit;
   if (mapping.name == null || mapping.price == null) $('import-stats').textContent = t.importNeedMap;
+  else if (overLimit) $('import-stats').textContent = t.importLimit(limit);
 }
 async function doImport() {
   const plan = importState?.plan; if (!plan) return;
@@ -939,11 +1041,22 @@ async function onRapidCode(code) {
 
 /* ═══════════ AI SHELF EXTRACTION ═══════════ */
 let aiRows = [], aiOriginals = [];
-function openAi() {
+async function aiQuotaState() {
+  if (DEMO || !S.user) return { quota: Infinity, used: 0, left: Infinity };
+  const quota = aiQuotaFor(S.stores);
+  const used = await Data.getAiUsage(S.user.uid, quotaMonth()).catch(() => 0);
+  return { quota, used, left: Math.max(0, quota - used) };
+}
+async function openAi() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
   aiRows = []; aiOriginals = [];
   $('ai-step2').hidden = true; $('ai-working').hidden = true; $('ai-preview').hidden = true;
   openSheet('ai-sheet');
+  const el = $('ai-quota-line');
+  if (el) {
+    const { left } = await aiQuotaState();
+    el.textContent = left === Infinity ? '' : t.aiQuotaLeft(left);
+  }
 }
 let aiLastFile = null;
 /* Staged AI progress (round 10): 'preparing' while the photo is
@@ -968,9 +1081,18 @@ async function onAiFile(file) {
   const pv = $('ai-preview');
   $('ai-working').hidden = false; $('ai-step2').hidden = true;
   try {
+    // Monthly AI quota (round 19): counted when an attempt reaches a
+    // model. Demo mode is unlimited (mock extraction).
+    const { left } = await aiQuotaState();
+    if (left <= 0) {
+      $('ai-working').hidden = true;
+      toast(t.aiQuotaOut(quotaResetLabel(curLang)), 6000);
+      return;
+    }
     setAiStage('preparing');
     // Preview shows the exact processed image the AI will see (≤1280px).
     const inline = await fileToInlineData(file);
+    if (!DEMO && S.user) Data.bumpAiUsage(S.user.uid, quotaMonth()).catch(() => {});
     pv.src = `data:${inline.mimeType};base64,${inline.data}`; pv.hidden = false;
     const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline, onStage: setAiStage, onQuotaWait: setAiQuotaWait, isCancelled: () => !$('ai-sheet')?.classList.contains('open') });
     const rows = Array.isArray(out) ? out : (out?.rows || []);
@@ -1003,11 +1125,11 @@ function renderAiTable() {
   $('ai-table').innerHTML = `<tr><th>${t.colName}</th><th>${t.colPrice}</th><th>${t.colCategory}</th><th>${t.colBarcode}</th><th></th></tr>` +
     aiRows.map((r, i) => `
     <tr>
-      <td><input data-ai="name" data-i="${i}" value="${esc(r.name || '')}"></td>
-      <td class="num-cell"><input data-ai="price" data-i="${i}" type="number" min="0" value="${r.price ?? ''}">${r.priceVisible === false ? `<span class="ai-chip">${esc(t.aiPriceNotVisible)}</span>` : ''}</td>
-      <td><select data-ai="category" data-i="${i}">${CATEGORY_IDS.map(c => `<option value="${c}" ${r.category === c ? 'selected' : ''}>${esc(catLabel(c))}</option>`).join('')}</select></td>
-      <td class="num-cell"><input data-ai="barcode" data-i="${i}" value="${esc(r.barcode || '')}"></td>
-      <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${i}" aria-label="${esc(t.delRow)}" title="${esc(t.delRow)}">${icon('trash')}</button></td>
+      <td><input data-ai="name" data-i="${esc(i)}" value="${esc(r.name || '')}"></td>
+      <td class="num-cell"><input data-ai="price" data-i="${esc(i)}" type="number" min="0" value="${esc(r.price ?? '')}">${r.priceVisible === false ? `<span class="ai-chip">${esc(t.aiPriceNotVisible)}</span>` : ''}</td>
+      <td><select data-ai="category" data-i="${esc(i)}">${CATEGORY_IDS.map(c => `<option value="${esc(c)}" ${r.category === c ? 'selected' : ''}>${esc(catLabel(c))}</option>`).join('')}</select></td>
+      <td class="num-cell"><input data-ai="barcode" data-i="${esc(i)}" value="${esc(r.barcode || '')}"></td>
+      <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${esc(i)}" aria-label="${esc(t.delRow)}" title="${esc(t.delRow)}">${icon('trash')}</button></td>
     </tr>`).join('');
   $$('#ai-table [data-ai]').forEach(el => el.addEventListener('input', () => {
     const i = +el.dataset.i;
@@ -1082,6 +1204,33 @@ function maybeWizardDone() {
    query) instead of relying on a whole-tree client copy; product count
    comes from paginated product_index counting. */
 let adminCursor = null, adminStores = {};
+/* Rank review (round 19 security): flags duplicate ranks, ranks
+   above the counter, and ranks without a matching claim — the
+   squatting/forgery tripwire for Founder seats. */
+async function renderRankReview(storesSorted) {
+  const box = $('admin-ranks'); if (!box) return;
+  const claims = await Data.getRankClaims().catch(() => ({}));
+  const counter = await Data.getStoreCounter().catch(() => 0);
+  const byRank = new Map();
+  for (const [id, s] of storesSorted) if (s.tierRank) {
+    if (!byRank.has(s.tierRank)) byRank.set(s.tierRank, []);
+    byRank.get(s.tierRank).push(id);
+  }
+  const rows = storesSorted.filter(([, s]) => s.tierRank).sort((a, b) => a[1].tierRank - b[1].tierRank).map(([id, s]) => {
+    const flags = [];
+    if (byRank.get(s.tierRank).length > 1) flags.push(t.rankDup);
+    const claim = claims[s.tierRank];
+    // Admin-granted ranks (e.g. manual VIP) sit above the counter with
+    // a valid claim — only flag over-counter ranks lacking one.
+    if (s.tierRank > counter && (!claim || claim.sid !== id)) flags.push(t.rankOverCounter);
+    if (!claim || claim.sid !== id) flags.push(t.rankNoClaim);
+    return `<div class="admin-row">
+      <span class="info"><span class="nm"><span class="num" dir="ltr">#${esc(s.tierRank)}</span> ${esc(s.name)} ${vipBadgesHTML(s)}</span>
+      <span class="mt" style="display:block">${esc(s.owner || '—')} · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}${flags.length ? ` · <b class="rank-flag">${esc(flags.join(' · '))}</b>` : ''}</span></span>
+    </div>`;
+  });
+  box.innerHTML = rows.length ? rows.join('') : emptyState('crown', t.noStores);
+}
 async function openAdmin() {
   if (!isAdmin()) return;
   openSheet('admin-sheet');
@@ -1102,20 +1251,26 @@ async function loadAdminPage() {
   const sorted = Object.entries(adminStores).sort((a, b) => (b[1].created_at || 0) - (a[1].created_at || 0));
   $('admin-count').textContent = `${sorted.length}${adminCursor ? '+' : ''}`;
   const list = $('admin-list');
-  list.innerHTML = (sorted.length ? sorted.map(([id, s]) => `
+  list.innerHTML = (sorted.length ? sorted.map(([id, s]) => {
+    const tier = tierOf(s);
+    return `
     <div class="admin-row">
       <span class="info">
-        <span class="nm">${esc(s.name)} ${s.isVip ? `<span class="vip-badge">${t.vipBadge}</span>` : ''}${s.founder ? `<span class="founder-badge">${t.founderBadge}</span>` : ''}${s.suspended ? `<span class="badge b-closed">${t.suspendedLbl}</span>` : ''}</span>
+        <span class="nm">${esc(s.name)} ${vipBadgesHTML(s)}${s.tierRank ? ` <span class="num" dir="ltr">#${s.tierRank}</span>` : ''}${s.testStore ? ` <span class="badge b-closed">${esc(t.testStoreLbl)}</span>` : ''}${s.paid ? ` <span class="badge b-open">${esc(t.paidLbl)}</span>` : ''}${s.suspended ? `<span class="badge b-closed">${t.suspendedLbl}</span>` : ''}</span>
         <span class="mt" style="display:block">${esc(s.owner || '—')} · ${esc(s.location?.address_name || '')} · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}</span>
       </span>
       <span class="admin-acts">
-        <button class="btn-admin-sm ${s.isVip ? 'on' : ''}" data-admin-vip="${id}">${t.vipBadge}</button>
-        <button class="btn-admin-sm ${s.founder ? 'on' : ''}" data-admin-founder="${id}">${t.makeFounder}</button>
-        <button class="btn-admin-sm ${s.suspended ? 'on' : 'danger'}" data-admin-suspend="${id}">${s.suspended ? t.unsuspend : t.suspend}</button>
-        <button class="btn-admin-sm ${s.verified_revoked ? 'on' : ''}" data-admin-verified="${id}">${s.verified_revoked ? t.restoreVerified : t.revokeVerified}</button>
-        <button class="btn-del-sm" data-admin-del="${id}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
+        <button class="btn-admin-sm ${esc(tier === 'founder' ? 'on' : '')}" data-admin-tier="${esc(id)}:founder">${esc(t.tierGrantFounder)}</button>
+        <button class="btn-admin-sm ${esc(tier === 'vip' ? 'on' : '')}" data-admin-tier="${esc(id)}:vip">${esc(t.tierGrantVip)}</button>
+        <button class="btn-admin-sm ${esc(!tier ? 'on' : '')}" data-admin-tier="${esc(id)}:none">${esc(t.tierGrantNone)}</button>
+        <button class="btn-admin-sm ${esc(s.testStore ? 'on' : '')}" data-admin-test="${esc(id)}">${esc(t.testStoreLbl)}</button>
+        <button class="btn-admin-sm ${esc(s.paid ? 'on' : '')}" data-admin-paid="${esc(id)}">${esc(t.markPaid)}</button>
+        <button class="btn-admin-sm ${esc(s.suspended ? 'on' : 'danger')}" data-admin-suspend="${esc(id)}">${s.suspended ? t.unsuspend : t.suspend}</button>
+        <button class="btn-admin-sm ${esc(s.verified_revoked ? 'on' : '')}" data-admin-verified="${esc(id)}">${s.verified_revoked ? t.restoreVerified : t.revokeVerified}</button>
+        <button class="btn-del-sm" data-admin-del="${esc(id)}" aria-label="${esc(t.deleteStore)}" title="${esc(t.deleteStore)}">${icon('trash')}</button>
       </span>
-    </div>`).join('') : emptyState('store', t.noStores))
+    </div>`;
+  }).join('') : emptyState('store', t.noStores))
     + (adminCursor ? `<button class="btn-soft full" id="admin-more">${t.loadMore ?? (curLang === 'ar' ? 'تحميل المزيد' : 'Load more')}</button>` : '');
   $('admin-more')?.addEventListener('click', loadAdminPage);
 }
@@ -1124,32 +1279,38 @@ async function renderAdminStats() {
   try {
     const [{ count: prodCount, capped }, allPosts] = await Promise.all([Data.countProductIndex(), Data.getAllPosts()]);
     const ratingCount = Object.values(S.ratingsCache).reduce((a, r) => a + (r.count || 0), 0);
-    const vipCount = sorted.filter(s => s.isVip || s.founder).length;
+    const founderCount = sorted.filter(s => tierOf(s) === 'founder').length;
+    const vipCount = sorted.filter(s => tierOf(s) === 'vip').length;
     const suspCount = sorted.filter(s => s.suspended).length;
+    const counter = await Data.getStoreCounter().catch(() => 0);
     $('admin-stats').innerHTML = [
       [`${sorted.length}${adminCursor ? '+' : ''}`, t.statStores], [`${prodCount}${capped ? '+' : ''}`, t.statProducts], [ratingCount, t.statRatings],
-      [allPosts.length, t.statPosts], [`${vipCount}/${VIP_LIMIT}`, t.statVip], [suspCount, t.statSuspended]
+      [allPosts.length, t.statPosts], [`${founderCount}/${FOUNDER_LIMIT}`, t.founderBadge], [`${vipCount}/${VIP_LIMIT}`, t.statVip],
+      [counter, t.adminCounter], [suspCount, t.statSuspended]
     ].map(([n, l]) => `<div class="stat-box"><div class="n">${n}</div><div class="l">${l}</div></div>`).join('');
   } catch { $('admin-stats').innerHTML = ''; }
 }
 async function renderAdminReports() {
   try {
     const reports = await Data.getReports();
+    // Priority support (round 19): founder stores first, then VIP.
+    reports.sort((a, b) => tierRankOrder(S.stores[a.storeId] || adminStores[a.storeId]) - tierRankOrder(S.stores[b.storeId] || adminStores[b.storeId]) || (b.ts || 0) - (a.ts || 0));
     $('admin-reports').innerHTML = reports.length ? reports.map(r => `
       <div class="admin-row">
         <span class="info">
-          <span class="nm">${esc(t.reportLine(r.productName, r.storeName))}</span>
+          <span class="nm">${esc(t.reportLine(r.productName, r.storeName))} ${vipBadgesHTML(S.stores[r.storeId] || adminStores[r.storeId] || {})}</span>
           <span class="mt" style="display:block">${fmt(r.price)} · ${timeSince(r.ts, curLang)}</span>
         </span>
-        <button class="btn-del-sm" data-report-del="${r.id}" aria-label="${esc(t.deleteReport)}" title="${esc(t.deleteReport)}">${icon('x')}</button>
+        <button class="btn-del-sm" data-report-del="${esc(r.id)}" aria-label="${esc(t.deleteReport)}" title="${esc(t.deleteReport)}">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noReports}</div>`;
   } catch { $('admin-reports').innerHTML = `<div class="sheet-sub">${t.noReports}</div>`; }
   try {
     const requests = await Data.getRequests();
+    renderRankReview(Object.entries(adminStores)).catch(e => console.error('[LanGo ranks]', e));
     $('admin-requests').innerHTML = requests.length ? requests.map(r => `
       <div class="request-row">
         <span class="info"><b>${esc(r.product)}</b><br><span class="sheet-sub">${esc(r.city || '')}${r.note ? ' · ' + esc(r.note) : ''} · ${timeSince(r.ts, curLang)}</span></span>
-        <button class="btn-del-sm" data-request-del="${r.id}" aria-label="${esc(t.deleteRequest)}" title="${esc(t.deleteRequest)}">${icon('x')}</button>
+        <button class="btn-del-sm" data-request-del="${esc(r.id)}" aria-label="${esc(t.deleteRequest)}" title="${esc(t.deleteRequest)}">${icon('x')}</button>
       </div>`).join('') : `<div class="sheet-sub">${t.noRequests}</div>`;
   } catch { $('admin-requests').innerHTML = `<div class="sheet-sub">${t.noRequests}</div>`; }
 }
@@ -1162,7 +1323,7 @@ async function renderMentions() {
     const mine = posts.filter(p => p.storeId === S.selectedSellerStoreId);
     box.hidden = false;
     $('seller-mentions-list').innerHTML = mine.length ? mine.slice(0, 6).map(p => `
-      <button class="mention-row" data-mention="${p.gid}:${p.id}">
+      <button class="mention-row" data-mention="${esc(p.gid)}:${esc(p.id)}">
         <span>${icon('message-circle')}</span>
         <span style="flex:1;min-width:0">
           <b style="font-size:12.5px">${esc(p.alias || t.guest)}</b>
@@ -1186,8 +1347,170 @@ async function renderRequests() {
       </div>`).join('') : `<div class="sheet-sub">${t.noRequests}</div>`;
   } catch { box.hidden = true; }
 }
+/* Owner-side maintenance (round 19): backfill own store's geohash/
+   photos when missing; auto-renew the tier while active (free). */
+async function ownerMaintenance(sid) {
+  const s = S.stores[sid];
+  if (!s || s.owner !== S.user?.uid) return;
+  const needsBackfill = !s.geohash || (typeof s.cover_image_url === 'string' && s.cover_image_url.startsWith('data:'));
+  if (needsBackfill) {
+    await Data.backfillStore(sid, s).catch(() => {});
+    const fresh = await Data.getStore(sid).catch(() => null);
+    if (fresh) { S.stores[sid] = fresh; emit('stores:changed'); }
+  }
+  const tier = tierOf(S.stores[sid]);
+  if (tier && tierState(S.stores[sid]) === 'active' && tierUntil(S.stores[sid]) - Date.now() < 30 * 86400000) {
+    await Data.renewTier(sid).catch(() => {});
+    const fresh = await Data.getStore(sid).catch(() => null);
+    if (fresh) { S.stores[sid] = fresh; renderTierCard(); }
+  }
+}
+/* Tier + pricing card (round 19): status, renewal date (shown from
+   30 days before expiry), launch pricing, AI quota remaining. */
+async function renderTierCard() {
+  let box = $('seller-tier');
+  if (!box) {
+    box = document.createElement('section');
+    box.id = 'seller-tier'; box.className = 'card';
+    $('seller-analytics').insertAdjacentElement('beforebegin', box);
+  }
+  const s = S.stores[S.selectedSellerStoreId];
+  if (!s) { box.hidden = true; return; }
+  box.hidden = false;
+  const tier = tierOf(s), state = tierState(s);
+  const until = tierUntil(s);
+  const untilLbl = until ? new Date(until).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : '';
+  const renewalSoon = tier && until && until - Date.now() < 30 * 86400000;
+  let quotaHTML = '';
+  if (!DEMO && S.user) {
+    const quota = aiQuotaFor({ [S.selectedSellerStoreId]: s });
+    const used = await Data.getAiUsage(S.user.uid, quotaMonth()).catch(() => 0);
+    quotaHTML = `<div class="sheet-sub">${icon('sparkles')} ${esc(t.aiQuotaLeft(Math.max(0, quota - used)))}</div>`;
+  }
+  box.innerHTML = `<div class="sec-title">${icon('crown')} ${esc(t.adminTiers)} ${vipBadgesHTML(s)}</div>
+    ${s.tierRank ? `<div class="sheet-sub"><b>${esc(t.storeNumber(s.tierRank))}</b>${s.tierRank <= 100 ? ` — ${esc(t.storeNumberEarly)}` : ''}</div>` : ''}
+    ${tier ? `<div class="sheet-sub">${esc(tier === 'founder' ? t.tierFounderUntil(untilLbl) : t.tierVipUntil(untilLbl))}</div>
+    ${state === 'frozen' ? `<div class="sheet-sub tier-frozen-note">${esc(t.tierFrozenNote)}</div>` : ''}
+    ${renewalSoon ? `<div class="sheet-sub"><b>${esc(t.renewalDue(untilLbl))}</b> · ${esc(t.tierRenewalPrice(tier === 'founder' ? PRICING.founderRenewalYear : PRICING.vipYear))} · ${esc(t.paySoon)}</div>` : ''}`
+    : `<div class="sheet-sub">${esc(t.tierNoneNote)}</div>`}
+    ${quotaHTML}
+    <div class="pricing-box">
+      <div class="f-section">${esc(t.pricingTitle)}</div>
+      <div class="sheet-sub">${esc(t.pricingFounder)}</div>
+      <div class="sheet-sub">${esc(t.pricingVip)}</div>
+      <div class="sheet-sub">${esc(t.pricingAi)} · ${esc(t.paySoon)}</div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:9px">
+      <button class="btn-soft" id="btn-notify-followers">${icon('bell')} ${esc(t.notifyFollowers)}</button>
+      ${tierActive(s) ? `<button class="btn-soft" id="btn-qr-poster">${icon('qr')} ${esc(t.qrPoster)}</button>` : ''}
+    </div>`;
+  $('btn-notify-followers')?.addEventListener('click', notifyFollowersFlow);
+  $('btn-qr-poster')?.addEventListener('click', printQrPoster);
+}
+async function notifyFollowersFlow() {
+  const s = S.stores[S.selectedSellerStoreId];
+  if (!s) return;
+  const tier = tierOf(s);
+  if (!tier || !tierActive(s)) { toast(t.analyticsLocked, 4000); return; }
+  const interval = OFFER_INTERVAL_MS[tier];
+  const last = s.lastNotifyAt || 0;
+  if (Date.now() - last < interval) {
+    toast(t.notifyTooSoon(new Date(last + interval).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB')), 4500);
+    return;
+  }
+  const text = prompt(t.notifyFollowers);
+  if (!text?.trim()) return;
+  try {
+    const n = await Data.notifyFollowers(S.selectedSellerStoreId, text.trim());
+    toast(t.notifySent(n));
+  } catch (e) { toast(saveErrText(e)); }
+}
+/* QR poster (round 19, founders+VIP): printable A5 via the catalog
+   print path. */
+async function printQrPoster() {
+  const s = S.stores[S.selectedSellerStoreId]; if (!s) return;
+  try {
+    await loadQrLib();
+    const url = `${location.origin}${location.pathname}#store/${S.selectedSellerStoreId}`;
+    const qr = window.qrcode(0, 'M');
+    qr.addData(url); qr.make();
+    $('print-catalog').innerHTML = `<div class="qr-poster">
+      <div class="qr-poster-name">${esc(s.name)}</div>
+      ${s.tierRank ? `<div class="qr-poster-num">${esc(t.storeNumber(s.tierRank))}</div>` : ''}
+      ${tierOf(s) === 'founder' ? `<div class="qr-poster-badge">${esc(t.founderBadge)}</div>` : ''}
+      <div class="qr-poster-code">${qr.createSvgTag({ cellSize: 8, margin: 8, scalable: true })}</div>
+      <div class="qr-poster-tag">${esc(t.posterTagline)}</div>
+      <div class="qr-poster-foot">LanGo — ${esc(t.slogan)}</div>
+    </div>`;
+    window.print();
+  } catch { toast(t.loadErr); }
+}
+/* Monthly market report (round 19): founders full (averages +
+   cheapest/median per shared product + 30-day trend), VIP averages
+   only. Computed from loaded same-city stores + bounded
+   price_history reads. */
+async function renderMarketReport() {
+  let box = $('seller-market');
+  if (!box) {
+    box = document.createElement('section');
+    box.id = 'seller-market'; box.className = 'card';
+    $('seller-analytics').insertAdjacentElement('afterend', box);
+  }
+  const s = S.stores[S.selectedSellerStoreId];
+  if (!s || !hasFeature(s, 'analytics-basic')) { box.hidden = true; return; }
+  box.hidden = false;
+  const full = hasFeature(s, 'analytics-full');
+  const city = s.location?.city || '';
+  const peers = Object.entries(S.stores).filter(([id, o]) => id !== S.selectedSellerStoreId && !o.suspended && (o.location?.city || '') === city);
+  const peerProds = [];
+  for (const [sid] of peers.slice(0, 20)) {
+    const prods = await ensureProducts(sid).catch(() => ({}));
+    for (const p of Object.values(prods)) if (isPriced(p)) peerProds.push({ sid, p });
+  }
+  if (!peerProds.length) {
+    box.innerHTML = `<div class="sec-title">${icon('chart')} ${esc(t.marketReport)}</div><div class="sheet-sub">${esc(t.marketNoData)}</div>`;
+    return;
+  }
+  const catPrices = peerProds.filter(x => x.p.category === s.category).map(x => priceInBase(x.p, S.stores[x.sid]));
+  const avg = catPrices.length ? Math.round(catPrices.reduce((a, b) => a + b, 0) / catPrices.length) : null;
+  const sorted = [...catPrices].sort((a, b) => a - b);
+  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+  const mineEntries = Object.entries(sellerProducts).filter(([, p]) => isPriced(p));
+  const shared = mineEntries.map(([, p]) => {
+    const others = peerProds.filter(x => normSearch(x.p.name) === normSearch(p.name)).map(x => priceInBase(x.p, S.stores[x.sid]));
+    if (!others.length) return null;
+    const os = [...others].sort((a, b) => a - b);
+    return { name: p.name, mine: priceInBase(p, s), cheapest: os[0], median: os[Math.floor(os.length / 2)] };
+  }).filter(Boolean).slice(0, 8);
+  let trendHTML = '';
+  if (full && mineEntries.length) {
+    const [pid0, p0] = mineEntries[0];
+    const hist = await Data.getPriceHistory(S.selectedSellerStoreId, pid0).catch(() => []);
+    const pts = hist.filter(h => h.ts >= Date.now() - 30 * 86400000);
+    if (pts.length >= 2) {
+      const pct = Math.round((pts[pts.length - 1].price - pts[0].price) / pts[0].price * 100);
+      trendHTML = `<div class="sheet-sub">${esc(t.marketTrend30)}: ${esc(p0.name)} ${pct >= 0 ? '+' : ''}${pct}%</div>`;
+    }
+  }
+  box.innerHTML = `<div class="sec-title">${icon('chart')} ${esc(t.marketReport)}</div>
+    <div class="sheet-sub">${esc(t.marketReportSub)}</div>
+    <div class="analytics-grid">
+      <div class="stat-box"><div class="n">${avg != null ? fmt(avg) : '—'}</div><div class="l">${esc(t.marketAvg)}</div></div>
+      <div class="stat-box"><div class="n">${median != null ? fmt(median) : '—'}</div><div class="l">${esc(t.marketMedian)}</div></div>
+    </div>
+    ${shared.map(r => `<div class="analytics-row"><span style="flex:0 0 110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span><span>${esc(t.marketMine)}: <b>${fmt(r.mine)}</b></span><span>${esc(t.marketCheapest)}: <b>${fmt(r.cheapest)}</b></span><span>${esc(t.marketMedian)}: <b>${fmt(r.median)}</b></span></div>`).join('')}
+    ${trendHTML}`;
+}
 async function renderAnalytics() {
   const box = $('seller-analytics');
+  const s = S.stores[S.selectedSellerStoreId];
+  // Tier gating (round 19): founders full (views + calls/WhatsApp +
+  // top products), VIP basic (views only), others locked.
+  if (!hasFeature(s, 'analytics-basic')) {
+    box.hidden = false;
+    $('analytics-body').innerHTML = `<div class="sheet-sub">${icon('lock')} ${esc(t.analyticsLocked)}</div>`;
+    return;
+  }
   try {
     const views = await Data.getViews(S.selectedSellerStoreId);
     const rows = Object.entries(sellerProducts)
@@ -1195,13 +1518,22 @@ async function renderAnalytics() {
       .sort((a, b) => b.n - a.n);
     const total = rows.reduce((a, r) => a + r.n, 0);
     const max = Math.max(1, rows[0]?.n || 0);
+    const full = hasFeature(s, 'analytics-full');
+    let statsHTML = '';
+    if (full) {
+      const stats = await Data.getStoreStats(S.selectedSellerStoreId).catch(() => ({}));
+      statsHTML = `<div class="stat-box"><div class="n">${stats.calls || 0}</div><div class="l">${esc(t.statCalls)}</div></div>
+        <div class="stat-box"><div class="n">${stats.whatsapp || 0}</div><div class="l">${esc(t.statWhatsapp)}</div></div>`;
+    }
     box.hidden = false;
     $('analytics-body').innerHTML = `
       <div class="analytics-grid">
         <div class="stat-box"><div class="n">${total}</div><div class="l">${t.totalViews}</div></div>
-        <div class="stat-box"><div class="n" style="font-size:14px">${rows[0] ? esc(rows[0].name.slice(0, 18)) : '—'}</div><div class="l">${t.topProduct}</div></div>
+        ${full ? `<div class="stat-box"><div class="n" style="font-size:14px">${rows[0] ? esc(rows[0].name.slice(0, 18)) : '—'}</div><div class="l">${t.topProduct}</div></div>` : ''}
+        ${statsHTML}
       </div>
-      ${rows.slice(0, 6).map(r => `<div class="analytics-row"><span style="flex:0 0 110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span><span class="bar"><i style="width:${Math.round(r.n / max * 100)}%"></i></span><b>${r.n}</b></div>`).join('')}`;
+      ${full ? rows.slice(0, 6).map(r => `<div class="analytics-row"><span style="flex:0 0 110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.name)}</span><span class="bar"><i style="width:${esc(Math.round(r.n / max * 100))}%"></i></span><b>${r.n}</b></div>`).join('')
+        : `<div class="sheet-sub">${esc(t.analyticsBasicNote)}</div>`}`;
   } catch { box.hidden = true; }
 }
 function printCatalog() {
@@ -1326,10 +1658,24 @@ export function initSellerEvents() {
   $('btn-admin').addEventListener('click', openAdmin);
   $('btn-catalog').addEventListener('click', printCatalog);
   $('qr-print')?.addEventListener('click', printStoreQR);
+  $('btn-admin-backfill')?.addEventListener('click', async () => {
+    const btn = $('btn-admin-backfill');
+    const status = $('admin-backfill-status');
+    setBusy(btn, true, t.backfillRunning(0));
+    try {
+      const totals = await Data.backfillAllStores(n => { if (status) status.textContent = t.backfillRunning(n); });
+      await Data.migrateGroupMembers().catch(() => {});
+      const changed = totals.geo + totals.photos + totals.currencies + totals.ranks + (totals.offers || 0);
+      toast(changed ? t.backfillDone(totals.geo, totals.photos, totals.currencies, totals.ranks, totals.offers || 0) : t.backfillNone, 5000);
+      if (totals.failed) toast(t.backfillFailed(totals.failed), 5000);
+      openAdmin();
+    } catch (e) { toast(saveErrText(e)); }
+    finally { setBusy(btn, false); if (status) status.textContent = ''; }
+  });
   $('s-cover-file').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const out = await pickAndProcessImage(f, { aspect: '16:9' });
+      const out = await pickAndProcessImage(f, { aspect: '16:9', founder: tierOf(S.stores[editingStoreId]) === 'founder' });
       if (!out) return; // cancelled in the editor
       pendingCoverData = out.dataUrl;
       const img = $('cover-preview'); img.src = out.dataUrl; img.hidden = false;
@@ -1339,7 +1685,7 @@ export function initSellerEvents() {
   $('p-img-file').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     try {
-      const out = await pickAndProcessImage(f, { aspect: '1:1' });
+      const out = await pickAndProcessImage(f, { aspect: '1:1', founder: tierOf(S.stores[S.selectedSellerStoreId]) === 'founder' });
       if (!out) return; // cancelled in the editor
       pendingImgData = out.dataUrl;
       // Uploaded image wins: clear any external-URL state (round 10).
@@ -1370,11 +1716,13 @@ export function initSellerEvents() {
     const b = e.target.closest('[data-mode]'); if (b) setStatusMode(b.dataset.mode);
   });
   document.addEventListener('click', async e => {
+    const retry = e.target.closest('[data-retry-store]');
+    if (retry) selectSellerStore(retry.dataset.retryStore);
     const sel = e.target.closest('[data-seller-store]');
-    if (sel && !e.target.closest('[data-edit-store]') && !e.target.closest('[data-del-store]') && !e.target.closest('[data-store-qr]')) selectSellerStore(sel.dataset.sellerStore);
+    if (sel && !e.target.closest('[data-edit-store]') && !e.target.closest('[data-del-store]') && !e.target.closest('[data-store-qr]') && !e.target.closest('[data-add-branch]')) selectSellerStore(sel.dataset.sellerStore);
     const sq = e.target.closest('[data-store-qr]'); if (sq) openStoreQR(sq.dataset.storeQr);
     const ns = e.target.closest('[data-nudge-stale]');
-    if (ns) { staleOnly = true; renderInventory(); $('inv-section')?.scrollIntoView({ behavior: 'smooth' }); }
+    if (ns) { staleOnly = true; unpricedOnly = false; renderInventory(); $('inv-section')?.scrollIntoView({ behavior: 'smooth' }); }
     const ra = e.target.closest('[data-report-accept]');
     if (ra) {
       const reports = await Data.getStoreReports(S.selectedSellerStoreId);
@@ -1400,7 +1748,7 @@ export function initSellerEvents() {
     if (bc) { bc.checked ? bulkSelected.add(bc.dataset.bulkCheck) : bulkSelected.delete(bc.dataset.bulkCheck); updateBulkCount(); }
     const rp = e.target.closest('[data-reply]');
     if (rp) {
-      const input = document.querySelector(`[data-reply-input="${rp.dataset.reply}"]`);
+      const input = document.querySelector(`[data-reply-input="${CSS.escape(rp.dataset.reply)}"]`);
       const txt = input?.value.trim(); if (!txt) return;
       await Data.replyRating(S.selectedSellerStoreId, rp.dataset.reply, txt);
       toast(t.replySent); renderSellerRatings();
@@ -1409,10 +1757,52 @@ export function initSellerEvents() {
     if (ad) { await deleteStore(ad.dataset.adminDel); openAdmin(); }
     const rd = e.target.closest('[data-report-del]');
     if (rd) { await Data.deleteReport(rd.dataset.reportDel); openAdmin(); }
-    const av = e.target.closest('[data-admin-vip]');
-    if (av) { const s = S.stores[av.dataset.adminVip]; await Data.setStoreFlags(av.dataset.adminVip, { isVip: !s?.isVip }); emit('store:flags', av.dataset.adminVip); openAdmin(); }
-    const af = e.target.closest('[data-admin-founder]');
-    if (af) { const s = S.stores[af.dataset.adminFounder]; await Data.setStoreFlags(af.dataset.adminFounder, { founder: !s?.founder }); emit('store:flags', af.dataset.adminFounder); openAdmin(); }
+    const at = e.target.closest('[data-admin-tier]');
+    if (at) {
+      const [sid, tier] = at.dataset.adminTier.split(':');
+      await Data.setTier(sid, tier === 'none' ? null : tier);
+      const fresh = await Data.getStore(sid).catch(() => null);
+      if (fresh) { S.stores[sid] = fresh; adminStores[sid] = fresh; }
+      emit('store:flags', sid); openAdmin();
+    }
+    const ats = e.target.closest('[data-admin-test]');
+    if (ats) {
+      const s = S.stores[ats.dataset.adminTest];
+      await Data.setStoreFlags(ats.dataset.adminTest, { testStore: !s?.testStore });
+      emit('store:flags', ats.dataset.adminTest); openAdmin();
+    }
+    const ap = e.target.closest('[data-admin-paid]');
+    if (ap) {
+      // Manual payment (round 19): mark paid + extend the tier by its
+      // renewal duration (founder price locked for life).
+      const s = S.stores[ap.dataset.adminPaid];
+      const tier = tierOf(s);
+      const patch = { paid: true };
+      if (tier) patch.tierUntil = Math.max(Date.now(), tierUntil(s)) + (tier === 'founder' ? 2 * 365 * 86400000 : 365 * 86400000);
+      await Data.setStoreFlags(ap.dataset.adminPaid, patch);
+      emit('store:flags', ap.dataset.adminPaid); openAdmin();
+    }
+    const nu = e.target.closest('[data-nudge-unpriced]');
+    if (nu) { unpricedOnly = true; staleOnly = false; renderInventory(); $('inv-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    const pin = e.target.closest('[data-pin-prod]');
+    if (pin) togglePin(pin.dataset.pinProd);
+    const sa = e.target.closest('[data-sug-adopt]');
+    if (sa) {
+      try {
+        const res = await Data.confirmSuggestion(sa.dataset.sugAdopt);
+        if (res?.all) sellerProducts = res.all;
+        toast(t.suggestionAdopted);
+        renderSuggestions(); renderAttention();
+        emit('products:changed');
+      } catch (err) { toast(saveErrText(err)); }
+    }
+    const sd = e.target.closest('[data-sug-dismiss]');
+    if (sd) {
+      try { await Data.dismissSuggestion(sd.dataset.sugDismiss); toast(t.suggestionDismissed); renderSuggestions(); }
+      catch (err) { toast(saveErrText(err)); }
+    }
+    const br = e.target.closest('[data-add-branch]');
+    if (br) { openStoreForm(null, '', br.dataset.addBranch); toast(t.branchNote, 3500); }
     const as2 = e.target.closest('[data-admin-suspend]');
     if (as2) {
       const s = S.stores[as2.dataset.adminSuspend];

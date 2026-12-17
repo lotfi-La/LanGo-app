@@ -1,8 +1,10 @@
 // LanGo v2 — data layer (Firebase RTDB, same schema as v1 + additive nodes:
 // price_history/, reports/, views/ — v1 ignores unknown nodes, so both can coexist.
 // Demo mode (?demo=1) uses a local seeded dataset and never touches production.)
-import { FIREBASE_CONFIG, DEMO, CACHE_KEY, CACHE_TTL } from './config.js';
-import { geohashEncode, boundsContain, normSearch, calcDist } from './utils.js';
+import { FIREBASE_CONFIG, DEMO, CACHE_KEY, CACHE_TTL, CURRENCY_BY_COUNTRY, TEST_OWNER_UID, FOUNDER_LIMIT, VIP_LIMIT, FOUNDER_MS, VIP_MS, OFFER_INTERVAL_MS } from './config.js';
+import { geohashEncode, boundsContain, normSearch, calcDist, makeThumb, isDataUrl } from './utils.js';
+import { fetchNearestStores } from './geo-fetch.js';
+import { tierOf, tierActive, storeCurrency } from './state.js';
 
 /* Round 17 — viewport loading. The client NEVER reads the whole stores
    or products tree: stores load by geohash-prefix cells covering the
@@ -14,11 +16,12 @@ import { geohashEncode, boundsContain, normSearch, calcDist } from './utils.js';
    into the same result; every store save now writes its geohash, so
    the fallback naturally empties as merchants re-save. */
 export const VIEWPORT_STORE_CAP = 500;
-const productIndexEntry = (storeId, pid, data) => ({
+const productIndexEntry = (storeId, pid, data, currency) => ({
   name_lc: normSearch(data.name || ''),
   name: data.name || '',
   storeId, pid,
   price: (data.offer_price != null && data.offer_price < data.price) ? data.offer_price : (data.price ?? null),
+  currency: currency || 'DZD',
   barcode: data.barcode || null,
   updated_at: Date.now()
 });
@@ -26,8 +29,8 @@ const productIndexEntry = (storeId, pid, data) => ({
    product also gets one entry per name-token suffix («حليب كانديا 1ل»
    → 'حليب كانديا 1ل', 'كانديا 1ل', '1ل'). Searching any word of the
    name then prefix-matches. Bounded: ≤4 entries per product. */
-function productIndexEntries(storeId, pid, data) {
-  const base = productIndexEntry(storeId, pid, data);
+function productIndexEntries(storeId, pid, data, currency) {
+  const base = productIndexEntry(storeId, pid, data, currency);
   const tokens = base.name_lc.split(' ').filter(Boolean).slice(0, 4);
   const out = {};
   tokens.forEach((_, i) => {
@@ -35,6 +38,35 @@ function productIndexEntries(storeId, pid, data) {
   });
   if (!tokens.length) out[pid] = base;
   return out;
+}
+
+/* Offers-strip frequency gate (round 19): founders 1/week, VIP
+   1/month, others never featured. Returns whether a new offer may
+   enter the strip now and when the next slot opens. */
+function offerGate(store, now = Date.now()) {
+  const tier = tierOf(store);
+  if (!tier || !tierActive(store)) return { featured: false, nextAt: null };
+  const interval = OFFER_INTERVAL_MS[tier];
+  const last = store.lastOfferAt || 0;
+  return now - last >= interval ? { featured: true, nextAt: null } : { featured: false, nextAt: last + interval };
+}
+/* Legacy offers predate offerFeatured. Migration grandfathers ONE
+   existing offer per eligible store (the most recently updated;
+   ties broken by discount depth) and stamps lastOfferAt from that
+   offer, so the weekly/monthly cadence continues from real history
+   instead of resetting at launch. Explicit false values (saved
+   while the gate was closed) are never resurrected. */
+const isLegacyOffer = p => !!p && p.offerFeatured === undefined && p.in_stock && !p.hide_price && p.price > 0 && p.offer_price != null && p.offer_price < p.price;
+function legacyFeaturedOffer(prods) {
+  return Object.entries(prods || {})
+    .filter(([, p]) => isLegacyOffer(p))
+    .sort((a, b) => (b[1].updated_at || b[1].created_at || 0) - (a[1].updated_at || a[1].created_at || 0)
+      || ((b[1].price - b[1].offer_price) / b[1].price) - ((a[1].price - a[1].offer_price) / a[1].price))[0] || null;
+}
+const hasFeaturedOffer = prods => Object.values(prods || {}).some(p => p?.offerFeatured === true);
+/* Tier for a freshly claimed rank. */
+function tierForRank(rank) {
+  return rank <= FOUNDER_LIMIT ? 'founder' : rank <= VIP_LIMIT ? 'vip' : null;
 }
 
 /* ── offline cache (stores + products) ── */
@@ -74,6 +106,8 @@ export async function deleteGroupNodes(D, db, gid) {
   let communityErr = null;
   try { await remove(ref(db, `community/${gid}`)); }
   catch (e) { communityErr = e; }
+  await remove(ref(db, `group_members/${gid}`)).catch(() => {});
+  await remove(ref(db, `group_join_requests/${gid}`)).catch(() => {});
   try {
     await remove(ref(db, `groups/${gid}`));
   } catch (e) {
@@ -110,27 +144,25 @@ class FirebaseData {
      {stores, queries, fetched} — every query is limitToFirst-bounded
      and the merged result is capped (nearest to viewport centre win). */
   async getStoresInCells(cells, bounds, cap = VIEWPORT_STORE_CAP) {
-    const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
-    const merged = {};
-    let queries = 0, fetched = 0;
-    const perCell = Math.max(50, Math.ceil(cap / Math.max(1, cells.length)));
-    await Promise.all(cells.map(async cell => {
-      queries++;
-      try {
-        const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), startAt(cell), endAt(cell + '\uf8ff'), limitToFirst(perCell)));
-        const v = s.val() || {};
-        fetched += Object.keys(v).length;
-        Object.assign(merged, v);
-      } catch { /* a failed cell retries on the next move */ }
-    }));
-    // Legacy fallback: stores without a geohash field yet.
-    queries++;
+    const { ref, get, query, orderByChild, startAt, endAt, endBefore, limitToFirst } = this.D;
+    const queryCell = async (cell, limit) => {
+      const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), startAt(cell), endAt(cell + '\uf8ff'), limitToFirst(limit)));
+      return s.val() || {};
+    };
+    // Nearest-first cell walk with subdivision of truncated cells
+    // (round 19): provably returns the cap nearest stores in bounds.
+    const { merged, fetched, queries } = await fetchNearestStores({ queryCell, cells, bounds, cap });
+    let q = queries + 1, f = fetched;
+    // Cheap legacy path: stores without a geohash sort first under
+    // orderByChild('geohash'), and endBefore(false) bounds the query
+    // to exactly those children (verified live: returns only the
+    // pre-geohash stores). Cost → ~0 once the admin backfill runs.
     try {
-      const s = await get(query(ref(this.db, 'stores'), orderByChild('location/lat'), startAt(bounds.south), endAt(bounds.north), limitToFirst(cap)));
+      const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), endBefore(false), limitToFirst(500)));
       const v = s.val() || {};
-      fetched += Object.keys(v).length;
+      f += Object.keys(v).length;
       for (const [id, st] of Object.entries(v)) {
-        if (!merged[id] && st.location && boundsContain(bounds, st.location.lat, st.location.lng)) merged[id] = st;
+        if (!merged[id] && st && !st.geohash && st.location && boundsContain(bounds, st.location.lat, st.location.lng)) merged[id] = st;
       }
     } catch { /* fallback is best-effort */ }
     let stores = merged;
@@ -141,7 +173,7 @@ class FirebaseData {
       stores = {};
       for (const id of ids.slice(0, cap)) stores[id] = merged[id];
     }
-    return { stores, queries, fetched };
+    return { stores, queries: q, fetched: f };
   }
   async getStore(id) {
     const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
@@ -196,15 +228,74 @@ class FirebaseData {
     const s = await get(ref(this.db, `products/${storeId}`));
     return s.val() || {};
   }
+  /* Photo split (round 19): the store record keeps only a ≤12KB
+     thumb; the full photo goes to photos/<sid> and loads on demand.
+     If the photos write is denied (rules not yet republished), the
+     inline photo is kept — graceful degradation. */
+  async _splitStorePhoto(sid, data) {
+    if (!isDataUrl(data.cover_image_url)) return data;
+    try {
+      const thumb = await makeThumb(data.cover_image_url);
+      if (!thumb) return data;
+      await this.D.set(this.D.ref(this.db, `photos/${sid}`), { full: data.cover_image_url, thumb, updated_at: Date.now() });
+      return { ...data, cover_image_url: null, photoThumb: thumb, photoRef: `photos/${sid}` };
+    } catch { return data; }
+  }
+  /* Rank claim (round 19 security): counter increment, rank claim
+     and the store's tier fields land in ONE atomic multi-path
+     update. Rules validate the binding (claim keyed by rank, store
+     tierRank must match the claim, counter only +1 with a claim) —
+     bare counter increments (rank burning) are rejected server-side.
+     Optimistic loop: a lost race re-reads the counter and retries. */
+  async _claimTierRank(sid, ownerUid) {
+    const { ref, get, update } = this.D;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const cur = Number((await get(ref(this.db, 'meta/storeCounter'))).val()) || 0;
+        const rank = cur + 1;
+        const tier = tierForRank(rank);
+        const patch = {
+          'meta/storeCounter': rank,
+          [`meta/rankClaims/${rank}`]: { uid: ownerUid, sid, ts: Date.now() },
+          [`stores/${sid}/tierRank`]: rank,
+          [`stores/${sid}/lastPriceUpdateAt`]: Date.now()
+        };
+        if (tier) {
+          patch[`stores/${sid}/tier`] = tier;
+          patch[`stores/${sid}/tierUntil`] = Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS);
+        }
+        await update(ref(this.db), patch);
+        return { tierRank: rank, tier };
+      } catch { /* lost race or rules not yet republished: retry */ }
+    }
+    return null;
+  }
   async saveStore(data, existingId) {
     const { ref, set, push } = this.D;
     let sid = existingId;
     if (!sid) sid = push(ref(this.db, 'stores')).key;
+    // Merge over the existing record so admin/tier/photo fields the
+    // form does not carry (tier, suspended, photoRef…) survive edits.
+    if (existingId) {
+      const prev = await this.getStore(sid).catch(() => null);
+      if (prev) data = { ...prev, ...data };
+    }
     // Geohash powers viewport queries (round 17); written on every save.
     if (data.location?.lat != null && data.location?.lng != null)
       data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
+    data = await this._splitStorePhoto(sid, data);
     await set(ref(this.db, `stores/${sid}`), data);
     await set(ref(this.db, `sellers/${data.owner}/stores/${sid}`), true);
+    if (!existingId && !data.testStore) {
+      if (data.branchOf) {
+        // Branches inherit the main store's tier; no rank, no counter.
+        const main = await this.getStore(data.branchOf).catch(() => null);
+        const tier = tierOf(main);
+        if (tier) await this.D.update(ref(this.db, `stores/${sid}`), { tier, tierUntil: main.tierUntil || null }).catch(() => {});
+      } else {
+        await this._claimTierRank(sid, data.owner);
+      }
+    }
     return sid;
   }
   async deleteStore(sid, ownerUid) {
@@ -234,31 +325,66 @@ class FirebaseData {
     return prods;
   }
   async saveProduct(storeId, data, existingId, prevPrice) {
-    const { ref, set, push } = this.D;
+    const { ref, set, push, update } = this.D;
     let pid = existingId;
+    // Editing without a new image keeps the stored image trio.
+    if (pid && !isDataUrl(data.image_url) && !data.image_ref && !(typeof data.image_url === 'string' && data.image_url)) {
+      const prev = (await this.getProducts(storeId))[pid];
+      if (prev) data = { ...data, image_url: prev.image_url ?? null, image_thumb: prev.image_thumb ?? null, image_ref: prev.image_ref ?? null };
+    }
+    const store = await this.getStore(storeId).catch(() => null);
+    // Offers-strip gate (round 19): founders weekly, VIP monthly.
+    const hasOff = data.offer_price != null && data.price > 0 && data.offer_price < data.price;
+    const gate = hasOff ? offerGate(store) : { featured: false, nextAt: null };
+    data = { ...data, offerFeatured: gate.featured };
     if (pid) await set(ref(this.db, `products/${storeId}/${pid}`), data);
     else pid = push(ref(this.db, `products/${storeId}`), data).key;
     const eff = data.offer_price && data.offer_price < data.price ? data.offer_price : data.price;
-    if (!data.hide_price && eff > 0 && eff !== prevPrice) {
+    const priceChanged = !data.hide_price && eff > 0 && eff !== prevPrice;
+    if (priceChanged) {
       await push(ref(this.db, `price_history/${storeId}/${pid}`), { price: eff, ts: Date.now() });
     }
     if (data.barcode && data.barcode.length > 4) {
       // Merchant photo replaces the index image; a save without a photo
       // keeps the best URL already known (round 12).
-      let idxImg = data.image_url || null;
+      let idxImg = data.image_thumb || data.image_url || null;
       if (!idxImg) {
         try { const prev = await this.D.get(this.D.ref(this.db, `barcode_index/${data.barcode}`)); idxImg = prev.val()?.image_url || null; } catch { /* keep null */ }
       }
-      await set(ref(this.db, `barcode_index/${data.barcode}`),
-        { name: data.name, image_url: idxImg, brand: data.brand || null, updated_at: Date.now() });
+      // Create-only index (round 19 security): existing entries are
+      // admin-corrected via reports, never overwritten by merchants.
+      try {
+        const prevIdx = await this.D.get(this.D.ref(this.db, `barcode_index/${data.barcode}`));
+        if (!prevIdx.exists())
+          await set(ref(this.db, `barcode_index/${data.barcode}`),
+            { name: data.name, image_url: idxImg, brand: data.brand || null, updated_at: Date.now() });
+      } catch { /* index write best-effort */ }
     }
-    const all = await this._syncProductNames(storeId);
+    await this._syncProductNames(storeId);
     // Global search index (round 17): name-suffix prefixes → store/product.
     try {
-      await Promise.all(Object.entries(productIndexEntries(storeId, pid, data))
+      await Promise.all(Object.entries(productIndexEntries(storeId, pid, data, storeCurrency(store)))
         .map(([k, e]) => set(ref(this.db, `product_index/${k}`), e)));
     } catch { /* index write best-effort until rules publish */ }
-    return { pid, all };
+    // Photo split (round 19): full photo → photos/products/<pid>,
+    // record keeps thumb + ref. Denied write → inline fallback.
+    if (isDataUrl(data.image_url)) {
+      try {
+        const thumb = await makeThumb(data.image_url);
+        if (thumb) {
+          await set(ref(this.db, `photos/products/${pid}`), { full: data.image_url, thumb, updated_at: Date.now() });
+          await update(ref(this.db, `products/${storeId}/${pid}`), { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` });
+          data = { ...data, image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` };
+        }
+      } catch { /* inline fallback */ }
+    }
+    // Tier activity + offer-slot bookkeeping on the store record.
+    const storePatch = {};
+    if (priceChanged) storePatch.lastPriceUpdateAt = Date.now();
+    if (gate.featured) storePatch.lastOfferAt = Date.now();
+    if (Object.keys(storePatch).length) await update(ref(this.db, `stores/${storeId}`), storePatch).catch(() => {});
+    const all = await this.getProducts(storeId);
+    return { pid, all, offerFeatured: gate.featured, nextOfferAt: gate.nextAt };
   }
   async deleteProduct(storeId, pid) {
     const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
@@ -276,6 +402,243 @@ class FirebaseData {
     const s = await get(ref(this.db, `price_history/${storeId}/${pid}`));
     if (!s.exists()) return [];
     return Object.values(s.val()).sort((a, b) => a.ts - b.ts);
+  }
+  /* ── Round 19: photos on demand, backfill, suggestions, quotas,
+     follows/notifications, stats, tiers ── */
+  async getPhoto(refPath) {
+    if (!refPath) return null;
+    this._photoCache = this._photoCache || new Map();
+    if (this._photoCache.has(refPath)) return this._photoCache.get(refPath);
+    let out = null;
+    try {
+      // REST read so the service worker can runtime-cache full photos.
+      const r = await fetch(`${FIREBASE_CONFIG.databaseURL}/${refPath}.json`);
+      if (r.ok) { const v = await r.json(); out = v?.full || null; }
+    } catch { /* fall through to SDK */ }
+    if (!out) {
+      try { const s = await this.D.get(this.D.ref(this.db, refPath)); out = s.val()?.full || null; } catch { /* ignore */ }
+    }
+    if (out) this._photoCache.set(refPath, out);
+    return out;
+  }
+  async backfillStore(sid, store) {
+    const { ref, update, set } = this.D;
+    const patch = {};
+    let photos = 0, geo = false, cur = false, test = false;
+    if (store.location?.lat != null && !store.geohash) { patch.geohash = geohashEncode(store.location.lat, store.location.lng, 9); geo = true; }
+    if (!store.currency) {
+      const c = store.location?.country && CURRENCY_BY_COUNTRY[store.location.country];
+      if (c) { patch.currency = c; cur = true; }
+    }
+    if (store.owner === TEST_OWNER_UID && !store.testStore) { patch.testStore = true; test = true; }
+    if (isDataUrl(store.cover_image_url)) {
+      try {
+        const thumb = await makeThumb(store.cover_image_url);
+        if (thumb) {
+          await set(ref(this.db, `photos/${sid}`), { full: store.cover_image_url, thumb, updated_at: Date.now() });
+          patch.cover_image_url = null; patch.photoThumb = thumb; patch.photoRef = `photos/${sid}`; photos++;
+        }
+      } catch { /* store counted failed by caller if patch write throws */ }
+    }
+    const prods = await this.getProducts(sid);
+    for (const [pid, p] of Object.entries(prods)) {
+      if (!isDataUrl(p.image_url)) continue;
+      try {
+        const thumb = await makeThumb(p.image_url);
+        if (!thumb) continue;
+        await set(ref(this.db, `photos/products/${pid}`), { full: p.image_url, thumb, updated_at: Date.now() });
+        await update(ref(this.db, `products/${sid}/${pid}`), { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` });
+        photos++;
+      } catch { /* skip product */ }
+    }
+    if (Object.keys(patch).length) await update(ref(this.db, `stores/${sid}`), patch);
+    return { geo, photos, cur, test };
+  }
+  async backfillAllStores(onProgress) {
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, failed: 0 };
+    const all = [];
+    let after = null;
+    for (;;) {
+      const { stores, lastKey, done } = await this.getStoresPage(after, 100);
+      for (const [sid, s] of Object.entries(stores)) all.push([sid, s]);
+      after = lastKey;
+      if (done) break;
+    }
+    for (const [sid, s] of all) {
+      totals.stores++;
+      onProgress?.(totals.stores, all.length);
+      try {
+        const r = await this.backfillStore(sid, s);
+        if (r.geo) totals.geo++;
+        totals.photos += r.photos;
+        if (r.cur) totals.currencies++;
+        if (r.test) s.testStore = true;
+      } catch { totals.failed++; }
+    }
+    // Ranks by registration order for unranked real stores (test
+    // stores and branches excluded); counter = highest rank.
+    const real = all.filter(([, s]) => !s.testStore && s.owner !== TEST_OWNER_UID && !s.branchOf)
+      .sort((a, b) => (a[1].created_at || 0) - (b[1].created_at || 0));
+    let counter = Math.max(0, ...real.map(([, s]) => s.tierRank || 0));
+    for (const [sid, s] of real) {
+      if (s.tierRank) continue;
+      counter++;
+      const tier = tierForRank(counter);
+      const patch = { tierRank: counter, lastPriceUpdateAt: s.lastPriceUpdateAt || s.updated_at || s.created_at || Date.now() };
+      if (tier) { patch.tier = tier; patch.tierUntil = (s.created_at || Date.now()) + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
+      try {
+        await this.D.update(this.D.ref(this.db), {
+          [`stores/${sid}/tierRank`]: patch.tierRank,
+          [`stores/${sid}/lastPriceUpdateAt`]: patch.lastPriceUpdateAt,
+          ...(patch.tier ? { [`stores/${sid}/tier`]: patch.tier, [`stores/${sid}/tierUntil`]: patch.tierUntil } : {}),
+          [`meta/rankClaims/${counter}`]: { uid: s.owner, sid, ts: s.created_at || Date.now() }
+        });
+        Object.assign(s, patch);
+        totals.ranks++;
+      } catch { totals.failed++; }
+    }
+    // Claims for already-ranked stores (keeps the claim ledger complete).
+    for (const [sid, s] of real) {
+      if (!s.tierRank) continue;
+      try { await this.D.set(this.D.ref(this.db, `meta/rankClaims/${s.tierRank}`), { uid: s.owner, sid, ts: s.created_at || Date.now() }); } catch { /* pre-rules */ }
+    }
+    try { await this.D.set(this.D.ref(this.db, 'meta/storeCounter'), counter); } catch { /* pre-rules */ }
+    // Legacy offers: grandfather one existing offer per eligible
+    // store into the strip (see legacyFeaturedOffer).
+    for (const [sid, s] of all) {
+      if (s.testStore || s.owner === TEST_OWNER_UID || s.lastOfferAt) continue;
+      if (!tierOf(s) || !tierActive(s)) continue;
+      try {
+        const prods = await this.getProducts(sid);
+        if (hasFeaturedOffer(prods)) continue;
+        const chosen = legacyFeaturedOffer(prods);
+        if (!chosen) continue;
+        const [pid, p] = chosen;
+        const upd = { [`products/${sid}/${pid}/offerFeatured`]: true, [`stores/${sid}/lastOfferAt`]: p.updated_at || p.created_at || Date.now() };
+        for (const [opid, op] of Object.entries(prods)) if (opid !== pid && isLegacyOffer(op)) upd[`products/${sid}/${opid}/offerFeatured`] = false;
+        await this.D.update(this.D.ref(this.db), upd);
+        s.lastOfferAt = upd[`stores/${sid}/lastOfferAt`];
+        totals.offers++;
+      } catch { totals.failed++; }
+    }
+    return totals;
+  }
+  async renewTier(sid) {
+    const s = await this.getStore(sid).catch(() => null);
+    const tier = tierOf(s);
+    if (!tier || !s.tierUntil) return;
+    await this.D.update(this.D.ref(this.db, `stores/${sid}`), { tierUntil: s.tierUntil + (tier === 'founder' ? FOUNDER_MS : VIP_MS) });
+  }
+  async setTier(sid, tier) {
+    const patch = { tier: tier || null, tierUntil: tier ? Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS) : null };
+    await this.D.update(this.D.ref(this.db, `stores/${sid}`), patch);
+  }
+  async getRankClaims() {
+    const s = await this.D.get(this.D.ref(this.db, 'meta/rankClaims')).catch(() => null);
+    return s?.exists() ? s.val() : {};
+  }
+  async getStoreCounter() {
+    const s = await this.D.get(this.D.ref(this.db, 'meta/storeCounter'));
+    return Number(s.val()) || 0;
+  }
+  async getFounders() {
+    const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
+    try {
+      const s = await get(query(ref(this.db, 'stores'), orderByChild('tierRank'), startAt(1), endAt(FOUNDER_LIMIT), limitToFirst(FOUNDER_LIMIT)));
+      return Object.entries(s.val() || {})
+        .filter(([, st]) => tierOf(st) === 'founder')
+        .sort((a, b) => (a[1].tierRank || 0) - (b[1].tierRank || 0))
+        .map(([id, st]) => ({ id, ...st }));
+    } catch { return []; }
+  }
+  async suggestPrice(sid, pid, price) {
+    const uid = await this.ensureAuth();
+    const { ref, push, set } = this.D;
+    const id = push(ref(this.db, 'price_suggestions')).key;
+    await set(ref(this.db, `price_suggestions/${id}`), { sid, pid, price, uid, ts: Date.now() });
+    return id;
+  }
+  async getSuggestionsForStore(sid) {
+    const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
+    const s = await get(query(ref(this.db, 'price_suggestions'), orderByChild('sid'), equalTo(sid), limitToLast(100)));
+    return Object.entries(s.val() || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+  }
+  async confirmSuggestion(id) {
+    const { ref, get, remove } = this.D;
+    const s = await get(ref(this.db, `price_suggestions/${id}`));
+    const sug = s.val();
+    if (!sug) return null;
+    const prods = await this.getProducts(sug.sid);
+    const p = prods[sug.pid];
+    if (!p) { await remove(ref(this.db, `price_suggestions/${id}`)); return null; }
+    const prevEff = (p.offer_price != null && p.offer_price < p.price) ? p.offer_price : p.price;
+    const data = { ...p, price: sug.price, offer_price: (p.offer_price != null && p.offer_price < sug.price) ? p.offer_price : null, hide_price: false, updated_at: Date.now() };
+    const res = await this.saveProduct(sug.sid, data, sug.pid, prevEff);
+    await remove(ref(this.db, `price_suggestions/${id}`));
+    return res;
+  }
+  async dismissSuggestion(id) { await this.D.remove(this.D.ref(this.db, `price_suggestions/${id}`)); }
+  async getAiUsage(uid, month) {
+    const s = await this.D.get(this.D.ref(this.db, `ai_usage/${uid}/${month}`));
+    return Number(s.val()) || 0;
+  }
+  async bumpAiUsage(uid, month) {
+    const res = await this.D.runTransaction(this.D.ref(this.db, `ai_usage/${uid}/${month}`), v => (Number(v) || 0) + 1);
+    return Number(res.snapshot.val()) || 0;
+  }
+  async followStore(sid) {
+    const uid = await this.ensureAuth();
+    const { ref, set } = this.D;
+    const ts = Date.now();
+    await set(ref(this.db, `follows/${uid}/${sid}`), ts);
+    await set(ref(this.db, `store_followers/${sid}/${uid}`), ts);
+  }
+  async unfollowStore(sid) {
+    const uid = await this.ensureAuth();
+    const { ref, remove } = this.D;
+    await remove(ref(this.db, `follows/${uid}/${sid}`));
+    await remove(ref(this.db, `store_followers/${sid}/${uid}`));
+  }
+  async getMyFollows() {
+    const uid = await this.ensureAuth();
+    const s = await this.D.get(this.D.ref(this.db, `follows/${uid}`));
+    return Object.keys(s.val() || {});
+  }
+  async getFollowerCount(sid) {
+    const s = await this.D.get(this.D.ref(this.db, `store_followers/${sid}`));
+    return Object.keys(s.val() || {}).length;
+  }
+  async notifyFollowers(sid, text) {
+    const { ref, get, push, set, update } = this.D;
+    const s = await get(ref(this.db, `store_followers/${sid}`));
+    const uids = Object.keys(s.val() || {}).slice(0, 500);
+    const store = await this.getStore(sid).catch(() => null);
+    await Promise.all(uids.map(uid => set(push(ref(this.db, `notifications/${uid}`)), { sid, storeName: store?.name || '', text, ts: Date.now(), read: false })));
+    await update(ref(this.db, `stores/${sid}`), { lastNotifyAt: Date.now() }).catch(() => {});
+    return uids.length;
+  }
+  async getMyNotifications() {
+    const uid = await this.ensureAuth();
+    const s = await this.D.get(this.D.ref(this.db, `notifications/${uid}`));
+    return Object.entries(s.val() || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+  }
+  async markNotificationsRead() {
+    const uid = await this.ensureAuth();
+    const { ref, get, update } = this.D;
+    const s = await get(ref(this.db, `notifications/${uid}`));
+    const patch = {};
+    for (const id of Object.keys(s.val() || {})) patch[`${id}/read`] = true;
+    if (Object.keys(patch).length) await update(ref(this.db, `notifications/${uid}`), patch);
+  }
+  async bumpStoreStat(sid, field) {
+    try {
+      await this.ensureAuth();
+      await this.D.runTransaction(this.D.ref(this.db, `stats/${sid}/${field}`), v => (Number(v) || 0) + 1);
+    } catch { /* best-effort */ }
+  }
+  async getStoreStats(sid) {
+    const s = await this.D.get(this.D.ref(this.db, `stats/${sid}`));
+    return s.val() || {};
   }
   onAuth(cb) { this._whenReady(() => this.A.onAuthStateChanged(this.auth, cb)); }
   authUid() { return this.auth?.currentUser?.uid || null; }
@@ -367,7 +730,11 @@ class FirebaseData {
   }
   async setRating(storeId, uid, data) {
     const me = await this.ensureAuth(); // rules: ratings/$sid/$uid requires auth.uid === $uid
-    await this.D.set(this.D.ref(this.db, `ratings/${storeId}/${me}`), data);
+    // Preserve any seller reply across re-ratings (rules keep
+    // seller_reply owner-controlled).
+    const prev = await this.D.get(this.D.ref(this.db, `ratings/${storeId}/${me}`)).catch(() => null);
+    const carry = prev?.exists() ? { seller_reply: prev.val().seller_reply ?? null, seller_reply_ts: prev.val().seller_reply_ts ?? null } : {};
+    await this.D.set(this.D.ref(this.db, `ratings/${storeId}/${me}`), { ...data, ...carry });
   }
   async replyRating(storeId, uid, reply) {
     await this.D.update(this.D.ref(this.db, `ratings/${storeId}/${uid}`),
@@ -392,11 +759,10 @@ class FirebaseData {
     const path = `community/${gid}/${postId}`;
     const likeSnap = await get(ref(this.db, `${path}/likes/${uid}`));
     const liked = likeSnap.exists();
-    const countSnap = await get(ref(this.db, `${path}/likeCount`));
-    const count = countSnap.val() || 0;
-    if (liked) { await remove(ref(this.db, `${path}/likes/${uid}`)); await set(ref(this.db, `${path}/likeCount`), Math.max(0, count - 1)); }
-    else { await set(ref(this.db, `${path}/likes/${uid}`), true); await set(ref(this.db, `${path}/likeCount`), count + 1); }
-    return { liked: !liked, count: liked ? Math.max(0, count - 1) : count + 1 };
+    if (liked) await remove(ref(this.db, `${path}/likes/${uid}`));
+    else await set(ref(this.db, `${path}/likes/${uid}`), true);
+    const res = await this.D.runTransaction(ref(this.db, `${path}/likeCount`), v => Math.max(0, (Number(v) || 0) + (liked ? -1 : 1)));
+    return { liked: !liked, count: Number(res.snapshot.val()) || 0 };
   }
   async barcodeLookup(code) {
     const s = await this.D.get(this.D.ref(this.db, `barcode_index/${code}`));
@@ -442,17 +808,17 @@ class FirebaseData {
     return out;
   }
   async getStoreReports(storeId) {
-    const all = await this.getReports();
-    return all.filter(r => r.storeId === storeId);
+    const { ref, get, query, orderByChild, equalTo } = this.D;
+    const s = await get(query(ref(this.db, 'reports'), orderByChild('storeId'), equalTo(storeId)));
+    if (!s.exists()) return [];
+    return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
   async resolveReport(id, status) {
     await this.D.update(this.D.ref(this.db, `reports/${id}`), { status, resolved_at: Date.now() });
   }
   async incrementViews(storeId, pid) {
-    const { ref, get, set } = this.D;
     try {
-      const s = await get(ref(this.db, `views/${storeId}/${pid}`));
-      await set(ref(this.db, `views/${storeId}/${pid}`), (s.val() || 0) + 1);
+      await this.D.runTransaction(this.D.ref(this.db, `views/${storeId}/${pid}`), v => (Number(v) || 0) + 1);
     } catch { /* non-critical */ }
   }
   async getViews(storeId) {
@@ -460,22 +826,55 @@ class FirebaseData {
     return s.exists() ? s.val() : {};
   }
   /* ── user-created groups (flagship design) ── */
+  /* Groups (round 19 security): membership lives in group_members/
+     and join requests in group_join_requests/ — private-group member
+     lists are no longer world-readable. groups/ holds public
+     metadata + a denormalized memberCount. */
   async getGroups() {
-    const s = await this.D.get(this.D.ref(this.db, 'groups'));
-    return s.exists() ? s.val() : {};
+    const { ref, get } = this.D;
+    const s = await get(ref(this.db, 'groups'));
+    const groups = s.exists() ? s.val() : {};
+    const me = this.auth?.currentUser?.uid;
+    await Promise.all(Object.entries(groups).map(async ([gid, g]) => {
+      const ms = await get(ref(this.db, `group_members/${gid}`)).catch(() => null);
+      if (ms?.exists()) g.members = ms.val();
+      else if (me) {
+        const mine = await get(ref(this.db, `group_members/${gid}/${me}`)).catch(() => null);
+        if (mine?.exists()) g.members = { [me]: true };
+      }
+      if (g.owner === me || this._isAdminCache) {
+        const jr = await get(ref(this.db, `group_join_requests/${gid}`)).catch(() => null);
+        if (jr?.exists()) g.joinRequests = jr.val();
+      }
+    }));
+    return groups;
   }
   async createGroup(data) {
     const { ref, push, set } = this.D;
     return this._withAuthRetry(async () => {
       const me = await this.ensureAuth(); // rules: groups/$gid requires owner === auth.uid
       const gref = push(ref(this.db, 'groups'));
-      await set(gref, { ...data, owner: me }); // awaited: members write must see the group
-      await set(ref(this.db, `groups/${gref.key}/members/${me}`), true);
+      await set(gref, { ...data, owner: me, memberCount: 1 }); // awaited: members write must see the group
+      await set(ref(this.db, `group_members/${gref.key}/${me}`), true);
       return gref.key;
     });
   }
-  async joinGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`), true); }
-  async leaveGroup(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/members/${uid || me}`)); }
+  async _bumpMemberCount(gid, delta) {
+    try { await this.D.runTransaction(this.D.ref(this.db, `groups/${gid}/memberCount`), v => Math.max(0, (Number(v) || 0) + delta)); } catch { /* soft count */ }
+  }
+  async joinGroup(gid, uid) {
+    const me = await this.ensureAuth();
+    const target = uid || me;
+    const prev = await this.D.get(this.D.ref(this.db, `group_members/${gid}/${target}`)).catch(() => null);
+    await this.D.set(this.D.ref(this.db, `group_members/${gid}/${target}`), true);
+    if (!prev?.exists()) await this._bumpMemberCount(gid, 1);
+  }
+  async leaveGroup(gid, uid) {
+    const me = await this.ensureAuth();
+    const target = uid || me;
+    await this.D.remove(this.D.ref(this.db, `group_members/${gid}/${target}`));
+    await this._bumpMemberCount(gid, -1);
+  }
   async deleteGroup(gid) {
     return this._withAuthRetry(async () => {
       await this.ensureAuth();
@@ -483,14 +882,37 @@ class FirebaseData {
     });
   }
   async updateGroup(gid, patch) { return this._withAuthRetry(async () => { await this.ensureAuth(); await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }); }
-  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`), { alias: alias || '', ts: Date.now() }); }
-  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid || me}`)); }
+  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); await this.D.set(this.D.ref(this.db, `group_join_requests/${gid}/${uid || me}`), { alias: alias || '', ts: Date.now() }); }
+  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `group_join_requests/${gid}/${uid || me}`)); }
   async approveJoin(gid, uid) {
     await this.ensureAuth();
-    await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid}`), true);
-    await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`));
+    await this.D.set(this.D.ref(this.db, `group_members/${gid}/${uid}`), true);
+    await this._bumpMemberCount(gid, 1);
+    await this.D.remove(this.D.ref(this.db, `group_join_requests/${gid}/${uid}`));
   }
-  async rejectJoin(gid, uid) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
+  async rejectJoin(gid, uid) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `group_join_requests/${gid}/${uid}`)); }
+  /* Admin migration (round 19): copy legacy groups/$gid/members and
+     joinRequests into the restricted nodes; set memberCount. */
+  async migrateGroupMembers() {
+    const { ref, get, set, update } = this.D;
+    const s = await get(ref(this.db, 'groups'));
+    if (!s.exists()) return { groups: 0, members: 0 };
+    let groups = 0, members = 0;
+    for (const [gid, g] of Object.entries(s.val())) {
+      const legacyMembers = g.members || {};
+      const legacyReqs = g.joinRequests || {};
+      if (!Object.keys(legacyMembers).length && !Object.keys(legacyReqs).length && g.memberCount != null) continue;
+      const patch = {};
+      for (const uid of Object.keys(legacyMembers)) { patch[`group_members/${gid}/${uid}`] = true; members++; }
+      for (const [uid, r] of Object.entries(legacyReqs)) patch[`group_join_requests/${gid}/${uid}`] = r;
+      patch[`groups/${gid}/memberCount`] = Object.keys(legacyMembers).length;
+      patch[`groups/${gid}/members`] = null;
+      patch[`groups/${gid}/joinRequests`] = null;
+      await update(ref(this.db), patch).catch(() => {});
+      groups++;
+    }
+    return { groups, members };
+  }
   async deletePost(gid, postId) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}`)); }
   async loadComments(gid, postId) {
     const s = await this.D.get(this.D.ref(this.db, `community/${gid}/${postId}/comments`));
@@ -613,8 +1035,8 @@ function demoSeed() {
     }
   };
   const groups = {
-    g_coffee: { name: 'عشاق القهوة في تيارت', desc: 'أفضل القهوة وأرخص الأسعار في تيارت', icon: 'coffee', category: 'food', city: 'تيارت', owner: 'u_c1', created_at: now - 12 * day, members: { u_c1: true, u_x: true, u_y: true } },
-    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: 'armchair', category: 'furniture', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, members: { u_f1: true } }
+    g_coffee: { name: 'عشاق القهوة في تيارت', desc: 'أفضل القهوة وأرخص الأسعار في تيارت', icon: 'coffee', category: 'food', city: 'تيارت', owner: 'u_c1', created_at: now - 12 * day, memberCount: 3 },
+    g_furn: { name: 'أثاث منزلي رخيص', desc: 'عروض الأثاث المستعمل والجديد', icon: 'armchair', category: 'furniture', city: 'الجزائر العاصمة', owner: 'u_f1', created_at: now - 6 * day, memberCount: 1 }
   };
   const requests = {
     q1: { product: 'حليب خالٍ من اللاكتوز', city: 'تيارت', note: 'أبحث عنه منذ أسبوع', alias: 'زبون_1024', ts: now - 2 * day }
@@ -636,6 +1058,45 @@ class DemoData {
     try { this.db = JSON.parse(localStorage.getItem(DEMO_KEY)) || demoSeed(); }
     catch { this.db = demoSeed(); }
     if (!this.db.admins) this.db.admins = { 'demo-uid': true }; // migrate pre-admins demo saves
+    // Round 19 nodes.
+    for (const k of ['photos', 'price_suggestions', 'ai_usage', 'follows', 'store_followers', 'notifications', 'stats'])
+      if (!this.db[k]) this.db[k] = {};
+    if (!this.db.meta) this.db.meta = { storeCounter: 0 };
+    // Round 19 security: membership moved to group_members.
+    if (!this.db.group_members) {
+      this.db.group_members = { g_coffee: { u_c1: true, u_x: true, u_y: true }, g_furn: { u_f1: true } };
+      for (const [gid, g] of Object.entries(this.db.groups || {})) {
+        if (g.members) { this.db.group_members[gid] = g.members; g.memberCount = Object.keys(g.members).length; delete g.members; }
+        if (g.joinRequests) { this.db.group_join_requests = this.db.group_join_requests || {}; this.db.group_join_requests[gid] = g.joinRequests; delete g.joinRequests; }
+      }
+    }
+    // Round 19 tier migration: ranks by creation order (s2 stays a
+    // manual VIP grant so demo shows every tier state).
+    {
+      const stores = Object.entries(this.db.stores || {}).sort((a, b) => (a[1].created_at || 0) - (b[1].created_at || 0));
+      let rank = 0;
+      for (const [sid, s] of stores) {
+        if (s.tierRank) { rank = Math.max(rank, s.tierRank); continue; }
+        if (sid === 's2') { s.tier = 'vip'; s.tierRank = 150; s.tierUntil = (s.created_at || Date.now()) + VIP_MS; }
+        else { rank++; s.tierRank = rank; s.tier = tierForRank(rank); s.tierUntil = (s.created_at || Date.now()) + FOUNDER_MS; }
+        s.lastPriceUpdateAt = s.updated_at || s.created_at || Date.now();
+      }
+      this.db.meta.storeCounter = Math.max(this.db.meta.storeCounter || 0, rank);
+      this.db.meta.rankClaims = this.db.meta.rankClaims || {};
+      for (const [sid, s] of stores) if (s.tierRank) this.db.meta.rankClaims[s.tierRank] = { uid: s.owner, sid, ts: s.created_at || Date.now() };
+    }
+    // Round 19 offers migration: grandfather one legacy offer per
+    // eligible store (mirrors the live admin backfill).
+    for (const [sid, s] of Object.entries(this.db.stores || {})) {
+      if (s.testStore || s.lastOfferAt || !tierOf(s) || !tierActive(s)) continue;
+      const prods = this.db.products?.[sid] || {};
+      if (hasFeaturedOffer(prods)) continue;
+      const chosen = legacyFeaturedOffer(prods);
+      if (!chosen) continue;
+      const [pid, p] = chosen;
+      for (const [opid, op] of Object.entries(prods)) if (isLegacyOffer(op)) op.offerFeatured = opid === pid;
+      s.lastOfferAt = p.updated_at || p.created_at || Date.now();
+    }
     // Round 17 migration: geohash on every store + product_index entries,
     // mirroring what live saves now write.
     for (const s of Object.values(this.db.stores || {}))
@@ -654,25 +1115,35 @@ class DemoData {
   /* Viewport load (demo mirror): only stores inside the requested cells
      leave the "database" — same contract as the live geohash queries. */
   async getStoresInCells(cells, bounds, cap = VIEWPORT_STORE_CAP) {
-    const prefixes = cells || [];
-    const stores = {};
-    let fetched = 0;
-    for (const [id, s] of Object.entries(this.db.stores)) {
-      if (!s.location) continue;
-      const gh = s.geohash || geohashEncode(s.location.lat, s.location.lng, 9);
-      if (!prefixes.some(c => gh.startsWith(c))) continue;
-      fetched++;
-      stores[id] = structuredClone(s);
+    // RTDB-semantics mirror: orderByChild('geohash') range + limit,
+    // nearest-first walk with subdivision (same code as live), then
+    // the cheap legacy path for stores without a geohash field.
+    const entries = Object.entries(this.db.stores).filter(([, s]) => s.location);
+    const queryCell = async (cell, limit) => {
+      const hit = entries
+        .filter(([, s]) => s.geohash && s.geohash.startsWith(cell))
+        .sort((a, b) => a[1].geohash < b[1].geohash ? -1 : a[1].geohash > b[1].geohash ? 1 : (a[0] < b[0] ? -1 : 1))
+        .slice(0, limit);
+      const out = {};
+      for (const [id, s] of hit) out[id] = structuredClone(s);
+      return out;
+    };
+    const { merged, fetched, queries } = await fetchNearestStores({ queryCell, cells, bounds, cap });
+    let f = fetched;
+    for (const [id, s] of entries) {
+      if (s.geohash) continue;
+      f++;
+      if (!merged[id] && boundsContain(bounds, s.location.lat, s.location.lng)) merged[id] = structuredClone(s);
     }
-    let out = stores;
-    const ids = Object.keys(stores);
+    let out = merged;
+    const ids = Object.keys(merged);
     if (ids.length > cap) {
       const cLat = (bounds.south + bounds.north) / 2, cLng = (bounds.west + bounds.east) / 2;
-      ids.sort((a, b) => calcDist(cLat, cLng, stores[a].location.lat, stores[a].location.lng) - calcDist(cLat, cLng, stores[b].location.lat, stores[b].location.lng));
+      ids.sort((a, b) => calcDist(cLat, cLng, merged[a].location.lat, merged[a].location.lng) - calcDist(cLat, cLng, merged[b].location.lat, merged[b].location.lng));
       out = {};
-      for (const id of ids.slice(0, cap)) out[id] = stores[id];
+      for (const id of ids.slice(0, cap)) out[id] = merged[id];
     }
-    return { stores: out, queries: prefixes.length + 1, fetched };
+    return { stores: out, queries: queries + 1, fetched: f };
   }
   async getStore(id) { return this.db.stores[id] ? structuredClone(this.db.stores[id]) : null; }
   async getStoresPage(afterKey = null, limit = 100) {
@@ -705,7 +1176,29 @@ class DemoData {
     const sid = existingId || 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     if (data.location?.lat != null && data.location?.lng != null)
       data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
+    if (isDataUrl(data.cover_image_url)) {
+      const thumb = await makeThumb(data.cover_image_url);
+      if (thumb) {
+        this.db.photos[sid] = { full: data.cover_image_url, thumb, updated_at: Date.now() };
+        data = { ...data, cover_image_url: null, photoThumb: thumb, photoRef: `photos/${sid}` };
+      }
+    }
     this.db.stores[sid] = { ...(this.db.stores[sid] || {}), ...data };
+    if (!existingId && !data.testStore) {
+      if (data.branchOf) {
+        const main = this.db.stores[data.branchOf];
+        const tier = tierOf(main);
+        if (tier) { this.db.stores[sid].tier = tier; this.db.stores[sid].tierUntil = main.tierUntil || null; }
+      } else {
+        const rank = (this.db.meta.storeCounter = (this.db.meta.storeCounter || 0) + 1);
+        this.db.meta.rankClaims = this.db.meta.rankClaims || {};
+        this.db.meta.rankClaims[rank] = { uid: data.owner, sid, ts: Date.now() };
+        const tier = tierForRank(rank);
+        this.db.stores[sid].tierRank = rank;
+        this.db.stores[sid].lastPriceUpdateAt = Date.now();
+        if (tier) { this.db.stores[sid].tier = tier; this.db.stores[sid].tierUntil = Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
+      }
+    }
     this._save(); this._emitStores();
     return sid;
   }
@@ -720,20 +1213,40 @@ class DemoData {
   async saveProduct(storeId, data, existingId, prevPrice) {
     this.db.products[storeId] = this.db.products[storeId] || {};
     const pid = existingId || 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    if (existingId && !isDataUrl(data.image_url) && !data.image_ref && !(typeof data.image_url === 'string' && data.image_url)) {
+      const prev = this.db.products[storeId][pid];
+      if (prev) data = { ...data, image_url: prev.image_url ?? null, image_thumb: prev.image_thumb ?? null, image_ref: prev.image_ref ?? null };
+    }
+    const store = this.db.stores[storeId];
+    const hasOff = data.offer_price != null && data.price > 0 && data.offer_price < data.price;
+    const gate = hasOff ? offerGate(store) : { featured: false, nextAt: null };
+    data = { ...data, offerFeatured: gate.featured };
     this.db.products[storeId][pid] = data;
     const eff = data.offer_price && data.offer_price < data.price ? data.offer_price : data.price;
-    if (!data.hide_price && eff > 0 && eff !== prevPrice) {
+    const priceChanged = !data.hide_price && eff > 0 && eff !== prevPrice;
+    if (priceChanged) {
       this.db.history[storeId] = this.db.history[storeId] || {};
       this.db.history[storeId][pid] = [...(this.db.history[storeId][pid] || []), { price: eff, ts: Date.now() }];
     }
     if (data.barcode && data.barcode.length > 4)
-      this.db.barcode_index[data.barcode] = { name: data.name, image_url: data.image_url || this.db.barcode_index[data.barcode]?.image_url || null, brand: data.brand || null, updated_at: Date.now() };
-    if (this.db.stores[storeId])
-      this.db.stores[storeId].product_names = Object.values(this.db.products[storeId]).map(p => p.name).filter(Boolean);
+      this.db.barcode_index[data.barcode] = { name: data.name, image_url: data.image_thumb || data.image_url || this.db.barcode_index[data.barcode]?.image_url || null, brand: data.brand || null, updated_at: Date.now() };
+    if (store) {
+      store.product_names = Object.values(this.db.products[storeId]).map(p => p.name).filter(Boolean);
+      if (priceChanged) store.lastPriceUpdateAt = Date.now();
+      if (gate.featured) store.lastOfferAt = Date.now();
+    }
     this.db.product_index = this.db.product_index || {};
-    Object.assign(this.db.product_index, productIndexEntries(storeId, pid, data));
+    Object.assign(this.db.product_index, productIndexEntries(storeId, pid, data, storeCurrency(store)));
+    if (isDataUrl(data.image_url)) {
+      const thumb = await makeThumb(data.image_url);
+      if (thumb) {
+        this.db.photos.products = this.db.photos.products || {};
+        this.db.photos.products[pid] = { full: data.image_url, thumb, updated_at: Date.now() };
+        this.db.products[storeId][pid] = { ...data, image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` };
+      }
+    }
     this._save(); this._emitStores();
-    return { pid, all: structuredClone(this.db.products[storeId]) };
+    return { pid, all: structuredClone(this.db.products[storeId]), offerFeatured: gate.featured, nextOfferAt: gate.nextAt };
   }
   async deleteProduct(storeId, pid) {
     delete this.db.products[storeId]?.[pid];
@@ -743,6 +1256,170 @@ class DemoData {
     this._save(); this._emitStores();
     return structuredClone(this.db.products[storeId] || {});
   }
+  async getPhoto(refPath) {
+    if (!refPath) return null;
+    const parts = refPath.split('/');
+    let node = this.db;
+    for (const p of parts) node = node?.[p];
+    return node?.full || null;
+  }
+  async backfillStore(sid, store) {
+    const s = this.db.stores[sid];
+    if (!s) return { geo: false, photos: 0, cur: false, test: false };
+    let photos = 0, geo = false, cur = false, test = false;
+    if (s.location?.lat != null && !s.geohash) { s.geohash = geohashEncode(s.location.lat, s.location.lng, 9); geo = true; }
+    if (!s.currency) {
+      const c = s.location?.country && CURRENCY_BY_COUNTRY[s.location.country];
+      if (c) { s.currency = c; cur = true; }
+    }
+    if (s.owner === TEST_OWNER_UID && !s.testStore) { s.testStore = true; test = true; }
+    if (isDataUrl(s.cover_image_url)) {
+      const thumb = await makeThumb(s.cover_image_url);
+      if (thumb) { this.db.photos[sid] = { full: s.cover_image_url, thumb, updated_at: Date.now() }; s.cover_image_url = null; s.photoThumb = thumb; s.photoRef = `photos/${sid}`; photos++; }
+    }
+    for (const [pid, p] of Object.entries(this.db.products[sid] || {})) {
+      if (!isDataUrl(p.image_url)) continue;
+      const thumb = await makeThumb(p.image_url);
+      if (!thumb) continue;
+      this.db.photos.products = this.db.photos.products || {};
+      this.db.photos.products[pid] = { full: p.image_url, thumb, updated_at: Date.now() };
+      p.image_url = null; p.image_thumb = thumb; p.image_ref = `photos/products/${pid}`; photos++;
+    }
+    this._save();
+    return { geo, photos, cur, test };
+  }
+  async backfillAllStores(onProgress) {
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, failed: 0 };
+    const all = Object.entries(this.db.stores);
+    for (const [sid, s] of all) {
+      totals.stores++;
+      onProgress?.(totals.stores, all.length);
+      const r = await this.backfillStore(sid, s);
+      if (r.geo) totals.geo++;
+      totals.photos += r.photos;
+      if (r.cur) totals.currencies++;
+    }
+    const real = all.filter(([, s]) => !s.testStore && s.owner !== TEST_OWNER_UID && !s.branchOf)
+      .sort((a, b) => (a[1].created_at || 0) - (b[1].created_at || 0));
+    let counter = Math.max(0, ...real.map(([, s]) => s.tierRank || 0));
+    for (const [, s] of real) {
+      if (s.tierRank) continue;
+      counter++;
+      const tier = tierForRank(counter);
+      s.tierRank = counter;
+      s.lastPriceUpdateAt = s.lastPriceUpdateAt || s.updated_at || s.created_at || Date.now();
+      if (tier) { s.tier = tier; s.tierUntil = (s.created_at || Date.now()) + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
+      totals.ranks++;
+    }
+    this.db.meta.storeCounter = counter;
+    for (const [sid, s] of all) {
+      if (s.testStore || s.owner === TEST_OWNER_UID || s.lastOfferAt || !tierOf(s) || !tierActive(s)) continue;
+      const prods = this.db.products[sid] || {};
+      if (hasFeaturedOffer(prods)) continue;
+      const chosen = legacyFeaturedOffer(prods);
+      if (!chosen) continue;
+      const [pid, p] = chosen;
+      for (const [opid, op] of Object.entries(prods)) if (isLegacyOffer(op)) op.offerFeatured = opid === pid;
+      s.lastOfferAt = p.updated_at || p.created_at || Date.now();
+      totals.offers++;
+    }
+    this._save(); this._emitStores();
+    return totals;
+  }
+  async renewTier(sid) {
+    const s = this.db.stores[sid];
+    const tier = tierOf(s);
+    if (!tier || !s.tierUntil) return;
+    s.tierUntil += tier === 'founder' ? FOUNDER_MS : VIP_MS;
+    this._save(); this._emitStores();
+  }
+  async setTier(sid, tier) {
+    const s = this.db.stores[sid];
+    if (!s) return;
+    s.tier = tier || null;
+    s.tierUntil = tier ? Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS) : null;
+    this._save(); this._emitStores();
+  }
+  async getStoreCounter() { return this.db.meta.storeCounter || 0; }
+  async getRankClaims() { return structuredClone(this.db.meta?.rankClaims || {}); }
+  async getFounders() {
+    return Object.entries(this.db.stores)
+      .filter(([, s]) => tierOf(s) === 'founder')
+      .sort((a, b) => (a[1].tierRank || 0) - (b[1].tierRank || 0))
+      .map(([id, s]) => ({ id, ...structuredClone(s) }));
+  }
+  async suggestPrice(sid, pid, price) {
+    const uid = await this.ensureAuth();
+    const id = 'sug' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    this.db.price_suggestions[id] = { sid, pid, price, uid, ts: Date.now() };
+    this._save();
+    return id;
+  }
+  async getSuggestionsForStore(sid) {
+    return Object.entries(this.db.price_suggestions).filter(([, v]) => v.sid === sid)
+      .map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+  }
+  async confirmSuggestion(id) {
+    const sug = this.db.price_suggestions[id];
+    if (!sug) return null;
+    const p = this.db.products[sug.sid]?.[sug.pid];
+    if (!p) { delete this.db.price_suggestions[id]; this._save(); return null; }
+    const prevEff = (p.offer_price != null && p.offer_price < p.price) ? p.offer_price : p.price;
+    const data = { ...p, price: sug.price, offer_price: (p.offer_price != null && p.offer_price < sug.price) ? p.offer_price : null, hide_price: false, updated_at: Date.now() };
+    const res = await this.saveProduct(sug.sid, data, sug.pid, prevEff);
+    delete this.db.price_suggestions[id];
+    this._save();
+    return res;
+  }
+  async dismissSuggestion(id) { delete this.db.price_suggestions[id]; this._save(); }
+  async getAiUsage(uid, month) { return Number(this.db.ai_usage[uid]?.[month]) || 0; }
+  async bumpAiUsage(uid, month) {
+    this.db.ai_usage[uid] = this.db.ai_usage[uid] || {};
+    this.db.ai_usage[uid][month] = (Number(this.db.ai_usage[uid][month]) || 0) + 1;
+    this._save();
+    return this.db.ai_usage[uid][month];
+  }
+  async followStore(sid) {
+    const uid = await this.ensureAuth();
+    const ts = Date.now();
+    (this.db.follows[uid] = this.db.follows[uid] || {})[sid] = ts;
+    (this.db.store_followers[sid] = this.db.store_followers[sid] || {})[uid] = ts;
+    this._save();
+  }
+  async unfollowStore(sid) {
+    const uid = await this.ensureAuth();
+    if (this.db.follows[uid]) delete this.db.follows[uid][sid];
+    if (this.db.store_followers[sid]) delete this.db.store_followers[sid][uid];
+    this._save();
+  }
+  async getMyFollows() { const uid = await this.ensureAuth(); return Object.keys(this.db.follows[uid] || {}); }
+  async getFollowerCount(sid) { return Object.keys(this.db.store_followers[sid] || {}).length; }
+  async notifyFollowers(sid, text) {
+    const uids = Object.keys(this.db.store_followers[sid] || {}).slice(0, 500);
+    const store = this.db.stores[sid];
+    for (const uid of uids) {
+      const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      (this.db.notifications[uid] = this.db.notifications[uid] || {})[id] = { sid, storeName: store?.name || '', text, ts: Date.now(), read: false };
+    }
+    if (store) store.lastNotifyAt = Date.now();
+    this._save(); this._emitStores();
+    return uids.length;
+  }
+  async getMyNotifications() {
+    const uid = await this.ensureAuth();
+    return Object.entries(this.db.notifications[uid] || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+  }
+  async markNotificationsRead() {
+    const uid = await this.ensureAuth();
+    for (const v of Object.values(this.db.notifications[uid] || {})) v.read = true;
+    this._save();
+  }
+  async bumpStoreStat(sid, field) {
+    this.db.stats[sid] = this.db.stats[sid] || {};
+    this.db.stats[sid][field] = (Number(this.db.stats[sid][field]) || 0) + 1;
+    this._save();
+  }
+  async getStoreStats(sid) { return { ...(this.db.stats[sid] || {}) }; }
   async getPriceHistory(sid, pid) { return [...(this.db.history[sid]?.[pid] || [])].sort((a, b) => a.ts - b.ts); }
   onAuth(cb) { this.authCbs.push(cb); setTimeout(() => cb(this.user), 30); }
   authUid() { return this.user?.uid || this._anonUid || null; }
@@ -776,7 +1453,7 @@ class DemoData {
     this.storesCbs.push(emit); emit();
   }
   async getRatings(sid) { return structuredClone(this.db.ratings[sid] || {}); }
-  async setRating(sid, uid, data) { const me = await this.ensureAuth(); this.db.ratings[sid] = this.db.ratings[sid] || {}; this.db.ratings[sid][me] = data; this._save(); }
+  async setRating(sid, uid, data) { const me = await this.ensureAuth(); this.db.ratings[sid] = this.db.ratings[sid] || {}; const prev = this.db.ratings[sid][me] || {}; this.db.ratings[sid][me] = { ...data, seller_reply: prev.seller_reply ?? null, seller_reply_ts: prev.seller_reply_ts ?? null }; this._save(); }
   async replyRating(sid, uid, reply) {
     if (this.db.ratings[sid]?.[uid]) { this.db.ratings[sid][uid].seller_reply = reply; this.db.ratings[sid][uid].seller_reply_ts = Date.now(); this._save(); }
   }
@@ -787,7 +1464,7 @@ class DemoData {
   async addPost(gid, data) {
     const me = await this.ensureAuth();
     const g = this.db.groups?.[gid];
-    if (g && g.privacy === 'private' && !g.members?.[me] && !this._canModerate(g, me)) this._deny();
+    if (g && g.privacy === 'private' && !this.db.group_members?.[gid]?.[me] && !this._canModerate(g, me)) this._deny();
     const id = 'c' + Date.now().toString(36);
     this.db.community[gid] = this.db.community[gid] || {};
     this.db.community[gid][id] = { ...data, userId: me, likes: {} };
@@ -844,28 +1521,42 @@ class DemoData {
   async incrementViews(sid, pid) { this.db.views[sid] = this.db.views[sid] || {}; this.db.views[sid][pid] = (this.db.views[sid][pid] || 0) + 1; this._save(); }
   async getViews(sid) { return { ...(this.db.views[sid] || {}) }; }
   /* ── user-created groups (flagship design) ── */
-  async getGroups() { return structuredClone(this.db.groups || {}); }
+  async getGroups() {
+    const out = structuredClone(this.db.groups || {});
+    for (const [gid, g] of Object.entries(out)) {
+      g.members = structuredClone(this.db.group_members?.[gid] || {});
+      g.joinRequests = structuredClone(this.db.group_join_requests?.[gid] || {});
+      g.memberCount = Object.keys(g.members).length;
+    }
+    return out;
+  }
   async createGroup(data) {
     const me = await this.ensureAuth(); // rules: owner must equal auth.uid
     const gid = 'g' + Date.now().toString(36);
     this.db.groups = this.db.groups || {};
-    this.db.groups[gid] = { ...data, owner: me, members: { [me]: true } };
+    this.db.group_members = this.db.group_members || {};
+    this.db.groups[gid] = { ...data, owner: me, memberCount: 1 };
+    this.db.group_members[gid] = { [me]: true };
     this._save(); return gid;
   }
   async joinGroup(gid, uid) {
     const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return;
-    // rules: self-join only for public groups; owner/admin may add anyone
-    const allowed = this._canModerate(g, me) || (target === me && (g.privacy !== 'private' || g.members?.[me]));
+    this.db.group_members = this.db.group_members || {};
+    const members = this.db.group_members[gid] || {};
+    const allowed = this._canModerate(g, me) || (target === me && (g.privacy !== 'private' || members[me]));
     if (!allowed) this._deny();
-    g.members = g.members || {}; g.members[target] = true; this._save();
+    this.db.group_members[gid] = { ...members, [target]: true };
+    g.memberCount = Object.keys(this.db.group_members[gid]).length;
+    this._save();
   }
-  async leaveGroup(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.members) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.members[uid || me]; this._save(); } }
-  async deleteGroup(gid) { const me = await this.ensureAuth(); if (!this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.community[gid]; delete this.db.groups?.[gid]; this._save(); }
+  async leaveGroup(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; const members = this.db.group_members?.[gid]; if (members) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete members[uid || me]; if (g) g.memberCount = Object.keys(members).length; this._save(); } }
+  async deleteGroup(gid) { const me = await this.ensureAuth(); if (!this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.community[gid]; delete this.db.groups?.[gid]; delete this.db.group_members?.[gid]; delete this.db.group_join_requests?.[gid]; this._save(); }
   async updateGroup(gid, patch) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); Object.assign(g, patch); this._save(); }
-  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return; if (target !== me && !this._canModerate(g, me)) this._deny(); g.joinRequests = g.joinRequests || {}; g.joinRequests[target] = { alias: alias || '', ts: Date.now() }; this._save(); }
-  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (g?.joinRequests) { if ((uid || me) !== me && !this._canModerate(g, me)) this._deny(); delete g.joinRequests[uid || me]; this._save(); } }
-  async approveJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); g.members = g.members || {}; g.members[uid] = true; if (g.joinRequests) delete g.joinRequests[uid]; this._save(); }
-  async rejectJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); if (g.joinRequests) delete g.joinRequests[uid]; this._save(); }
+  async requestJoin(gid, uid, alias) { const me = await this.ensureAuth(); const target = uid || me; const g = this.db.groups?.[gid]; if (!g) return; if (target !== me && !this._canModerate(g, me)) this._deny(); this.db.group_join_requests = this.db.group_join_requests || {}; this.db.group_join_requests[gid] = this.db.group_join_requests[gid] || {}; this.db.group_join_requests[gid][target] = { alias: alias || '', ts: Date.now() }; this._save(); }
+  async cancelJoinRequest(gid, uid) { const me = await this.ensureAuth(); const reqs = this.db.group_join_requests?.[gid]; if (reqs) { if ((uid || me) !== me && !this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete reqs[uid || me]; this._save(); } }
+  async approveJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); this.db.group_members = this.db.group_members || {}; this.db.group_members[gid] = { ...(this.db.group_members[gid] || {}), [uid]: true }; g.memberCount = Object.keys(this.db.group_members[gid]).length; if (this.db.group_join_requests?.[gid]) delete this.db.group_join_requests[gid][uid]; this._save(); }
+  async rejectJoin(gid, uid) { const me = await this.ensureAuth(); const g = this.db.groups?.[gid]; if (!g) return; if (!this._canModerate(g, me)) this._deny(); if (this.db.group_join_requests?.[gid]) delete this.db.group_join_requests[gid][uid]; this._save(); }
+  async migrateGroupMembers() { return { groups: 0, members: 0 }; }
   async deletePost(gid, postId) { const me = await this.ensureAuth(); const p = this.db.community[gid]?.[postId]; if (p && p.userId !== me && !this._canModerate(this.db.groups?.[gid], me)) this._deny(); delete this.db.community[gid]?.[postId]; this._save(); }
   async loadComments(gid, postId) {
     const c = this.db.community[gid]?.[postId]?.comments || {};
@@ -873,6 +1564,8 @@ class DemoData {
   }
   async addComment(gid, postId, data) {
     const me = await this.ensureAuth();
+    const g = this.db.groups?.[gid];
+    if (g && g.privacy === 'private' && !this.db.group_members?.[gid]?.[me] && !this._canModerate(g, me)) this._deny();
     const p = this.db.community[gid]?.[postId]; if (!p) return null;
     p.comments = p.comments || {};
     const id = 'm' + Date.now().toString(36);

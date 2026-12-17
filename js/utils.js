@@ -8,18 +8,26 @@ export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;'
 // num() forces LTR order for pure-numeric runs (times, phones, ratings, percents).
 export const bdi = s => `<bdi>${esc(s)}</bdi>`;
 export const num = s => `<span class="num" dir="ltr">${esc(s)}</span>`;
+/* URL allowlist (round 19 security): https or data:image only, and
+   never strings that could break out of an attribute (quotes,
+   angle brackets, whitespace). Always render through esc() too. */
 export const safeImg = u => {
   if (!u || typeof u !== 'string') return '';
-  return /^(https?:\/\/|data:image\/)/i.test(u.trim()) ? u.trim() : '';
+  const s = u.trim();
+  if (/["'<>\s]/.test(s)) return '';
+  return /^(https:\/\/|data:image\/)/i.test(s) ? s : '';
 };
+export const safeUrl = u => {
+  if (!u || typeof u !== 'string') return '';
+  const s = u.trim();
+  if (/["'<>\s]/.test(s)) return '';
+  return /^(https:\/\/|data:image\/|blob:|#|\/|\.\/)/i.test(s) ? s : '';
+};
+/* Render-time ID guard: RTDB keys may contain quotes/spaces (crafted
+   via REST); only word-char IDs may flow into selectors/URLs. */
+export const safeId = id => /^[\w-]{1,80}$/.test(String(id ?? '')) ? String(id) : '';
 export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
-export function calcDist(lat1, lon1, lat2, lon2) {
-  const R = 6371, d2r = Math.PI / 180;
-  const dLat = (lat2 - lat1) * d2r, dLon = (lon2 - lon1) * d2r;
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * d2r) * Math.cos(lat2 * d2r) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 export const fmtDist = (km, lang = 'ar') => km == null || !isFinite(km) ? '' : lang !== 'ar'
   ? (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`)
   : (km < 1 ? `${Math.round(km * 1000)} م` : `${km.toFixed(1)} كم`);
@@ -66,69 +74,37 @@ export const normSearch = s => String(s ?? '')
   .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
   .replace(/\s+/g, ' ').trim();
 
-/* ── geohash (round 17 viewport loading) ──
-   Stores carry a full-precision geohash; viewport loads query RTDB by
-   geohash prefix cells covering the padded bounds, so the client never
-   downloads the whole stores tree. */
-const GH32 = '0123456789bcdefghjkmnpqrstuvwxyz';
-export function geohashEncode(lat, lng, precision = 9) {
-  let la = [-90, 90], lo = [-180, 180], hash = '', bit = 0, ch = 0, even = true;
-  while (hash.length < precision) {
-    if (even) { const mid = (lo[0] + lo[1]) / 2; if (lng >= mid) { ch |= 1 << (4 - bit); lo[0] = mid; } else lo[1] = mid; }
-    else { const mid = (la[0] + la[1]) / 2; if (lat >= mid) { ch |= 1 << (4 - bit); la[0] = mid; } else la[1] = mid; }
-    even = !even;
-    if (bit < 4) bit++; else { hash += GH32[ch]; bit = 0; ch = 0; }
-  }
-  return hash;
-}
-export function geohashCellBounds(cell) {
-  let la = [-90, 90], lo = [-180, 180], even = true;
-  for (const c of cell) {
-    const cd = GH32.indexOf(c);
-    for (let mask = 16; mask > 0; mask >>= 1) {
-      if (even) { const mid = (lo[0] + lo[1]) / 2; if (cd & mask) lo[0] = mid; else lo[1] = mid; }
-      else { const mid = (la[0] + la[1]) / 2; if (cd & mask) la[0] = mid; else la[1] = mid; }
-      even = !even;
-    }
-  }
-  return { south: la[0], north: la[1], west: lo[0], east: lo[1] };
-}
-/* Geohash prefixes covering {south,north,west,east} at a precision chosen
-   by zoom (cell ≈ viewport/4). Capped at 64 cells: precision drops until
-   the cover fits, so a world view queries a handful of big cells. */
-export function cellsForBounds(b, zoom = 12) {
-  let precision = zoom >= 15 ? 6 : zoom >= 11 ? 5 : zoom >= 8 ? 4 : zoom >= 5 ? 3 : 2;
-  const cover = p => {
-    const cells = new Set();
-    // step by cell size derived from a sample cell at this precision
-    const sample = geohashCellBounds(geohashEncode(b.south, b.west, p));
-    const dLat = Math.max(1e-9, sample.north - sample.south), dLng = Math.max(1e-9, sample.east - sample.west);
-    const latSteps = Math.min(40, Math.ceil((b.north - b.south) / dLat) + 1);
-    const lngSteps = Math.min(40, Math.ceil((b.east - b.west) / dLng) + 1);
-    for (let i = 0; i <= latSteps; i++) {
-      const lat = Math.min(89.999, b.south + i * dLat);
-      for (let j = 0; j <= lngSteps; j++) {
-        let lng = b.west + j * dLng;
-        if (lng > 180) lng -= 360;
-        cells.add(geohashEncode(lat, lng, p));
-        if (cells.size > 64) return cells;
+/* Geo helpers live in geo-fetch.js (round 19) so the Node recall
+   simulation imports the exact production code; re-exported here. */
+export { calcDist, geohashEncode, geohashCellBounds, cellsForBounds, boundsContain, padBounds } from './geo-fetch.js';
+
+/* ── Photo split (round 19) ──
+   Store/product records keep only a small thumbnail; the full photo
+   lives in the photos node and loads on demand. makeThumb renders a
+   ≤128px JPEG targeting ≤12KB (quality steps down until it fits). */
+export const isDataUrl = u => typeof u === 'string' && u.startsWith('data:image');
+export async function makeThumb(dataUrl, maxDim = 128, maxBytes = 12288) {
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = dataUrl; });
+    let dim = maxDim, last = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const scale = Math.min(1, dim / Math.max(img.naturalWidth || dim, img.naturalHeight || dim));
+      const w = Math.max(1, Math.round((img.naturalWidth || dim) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || dim) * scale));
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      for (const q of [0.72, 0.55, 0.4]) {
+        last = c.toDataURL('image/jpeg', q);
+        if (last.length * 0.75 <= maxBytes) return last;
       }
+      dim = Math.round(dim * 0.7);
     }
-    return cells;
-  };
-  let cells = cover(precision);
-  while (cells.size > 64 && precision > 1) { precision--; cells = cover(precision); }
-  return [...cells];
+    return last;
+  } catch { return null; }
 }
-export const boundsContain = (b, lat, lng) => !!b && lat >= b.south && lat <= b.north &&
-  (b.west <= b.east ? (lng >= b.west && lng <= b.east) : (lng >= b.west || lng <= b.east));
-export function padBounds(b, ratio = 0.3) {
-  const dLat = (b.north - b.south) * ratio, dLng = (b.east - b.west) * ratio;
-  return {
-    south: Math.max(-85, b.south - dLat), north: Math.min(85, b.north + dLat),
-    west: b.west - dLng, east: b.east + dLng
-  };
-}
+
 export function postsText(n, lang = 'ar') {
   if (lang !== 'ar') return `${n} post${n === 1 ? '' : 's'}`;
   if (n === 0) return 'لا منشورات';
@@ -354,16 +330,16 @@ export function sparklineSVG(points, w = 260, h = 54) {
   const coords = points.map((p, i) => [i * stepX, h - 5 - ((p.price - min) / range) * (h - 12)]);
   const path = coords.map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(' ');
   const last = coords[coords.length - 1];
-  return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" aria-hidden="true">
-    <path d="${path} L${w},${h} L0,${h} Z" fill="rgba(235,91,56,.13)"/>
-    <path d="${path}" fill="none" stroke="#EB5B38" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.4" fill="#EB5B38" stroke="#fff" stroke-width="1.6"/>
+  return `<svg viewBox="0 0 ${esc(w)} ${esc(h)}" width="100%" height="${esc(h)}" preserveAspectRatio="none" aria-hidden="true">
+    <path d="${esc(path)} L${esc(w)},${esc(h)} L0,${esc(h)} Z" fill="rgba(235,91,56,.13)"/>
+    <path d="${esc(path)}" fill="none" stroke="#EB5B38" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${esc(last[0].toFixed(1))}" cy="${esc(last[1].toFixed(1))}" r="3.4" fill="#EB5B38" stroke="#fff" stroke-width="1.6"/>
   </svg>`;
 }
 
 export function starsHTML(avg, size = 13) {
   const full = Math.floor(avg), half = avg - full >= 0.5;
-  const st = `style="width:${size}px;height:${size}px"`;
+  const st = `style="width:${esc(size)}px;height:${esc(size)}px"`;
   let h = '';
   for (let i = 1; i <= 5; i++) {
     if (i <= full) h += `<span class="stars-ic" ${st}>${icon('star-filled')}</span>`;
