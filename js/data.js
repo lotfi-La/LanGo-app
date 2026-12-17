@@ -222,6 +222,14 @@ class FirebaseData {
       this.D.remove(this.D.ref(this.db, `community/${gid}`))
     ]);
   }
+  async updateGroup(gid, patch) { await this.D.update(this.D.ref(this.db, `groups/${gid}`), patch); }
+  async requestJoin(gid, uid, alias) { await this.D.set(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`), { alias: alias || '', ts: Date.now() }); }
+  async cancelJoinRequest(gid, uid) { await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
+  async approveJoin(gid, uid) {
+    await this.D.set(this.D.ref(this.db, `groups/${gid}/members/${uid}`), true);
+    await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`));
+  }
+  async rejectJoin(gid, uid) { await this.D.remove(this.D.ref(this.db, `groups/${gid}/joinRequests/${uid}`)); }
   async deletePost(gid, postId) { await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}`)); }
   async loadComments(gid, postId) {
     const s = await this.D.get(this.D.ref(this.db, `community/${gid}/${postId}/comments`));
@@ -234,12 +242,18 @@ class FirebaseData {
   async deleteComment(gid, postId, cid) {
     await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}/comments/${cid}`));
   }
-  async getAllPosts() {
-    const s = await this.D.get(this.D.ref(this.db, 'community'));
-    const all = s.val() || {};
+  async getAllPosts(gids) {
+    // Per-group reads: private groups' posts are members-only in the rules,
+    // so a root read of /community is no longer permitted.
+    const ids = gids || Object.keys(await this.getGroups().catch(() => ({})));
     const out = [];
-    for (const [gid, posts] of Object.entries(all))
-      for (const [id, p] of Object.entries(posts)) out.push({ gid, id, ...p });
+    await Promise.all(ids.map(async gid => {
+      try {
+        const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
+        const posts = s.val() || {};
+        for (const [id, p] of Object.entries(posts)) out.push({ gid, id, ...p });
+      } catch { /* private group the user cannot read */ }
+    }));
     return out.sort((a, b) => b.ts - a.ts);
   }
   /* ── missing-product requests ── */
@@ -467,6 +481,11 @@ class DemoData {
   async joinGroup(gid, uid) { if (this.db.groups?.[gid]) { this.db.groups[gid].members = this.db.groups[gid].members || {}; this.db.groups[gid].members[uid] = true; this._save(); } }
   async leaveGroup(gid, uid) { if (this.db.groups?.[gid]?.members) { delete this.db.groups[gid].members[uid]; this._save(); } }
   async deleteGroup(gid) { delete this.db.groups?.[gid]; delete this.db.community[gid]; this._save(); }
+  async updateGroup(gid, patch) { if (this.db.groups?.[gid]) { Object.assign(this.db.groups[gid], patch); this._save(); } }
+  async requestJoin(gid, uid, alias) { const g = this.db.groups?.[gid]; if (g) { g.joinRequests = g.joinRequests || {}; g.joinRequests[uid] = { alias: alias || '', ts: Date.now() }; this._save(); } }
+  async cancelJoinRequest(gid, uid) { if (this.db.groups?.[gid]?.joinRequests) { delete this.db.groups[gid].joinRequests[uid]; this._save(); } }
+  async approveJoin(gid, uid) { const g = this.db.groups?.[gid]; if (g) { g.members = g.members || {}; g.members[uid] = true; if (g.joinRequests) delete g.joinRequests[uid]; this._save(); } }
+  async rejectJoin(gid, uid) { if (this.db.groups?.[gid]?.joinRequests) { delete this.db.groups[gid].joinRequests[uid]; this._save(); } }
   async deletePost(gid, postId) { delete this.db.community[gid]?.[postId]; this._save(); }
   async loadComments(gid, postId) {
     const c = this.db.community[gid]?.[postId]?.comments || {};
@@ -479,10 +498,12 @@ class DemoData {
     p.comments[id] = data; this._save(); return id;
   }
   async deleteComment(gid, postId, cid) { delete this.db.community[gid]?.[postId]?.comments?.[cid]; this._save(); }
-  async getAllPosts() {
+  async getAllPosts(gids) {
     const out = [];
-    for (const [gid, posts] of Object.entries(this.db.community))
+    for (const [gid, posts] of Object.entries(this.db.community)) {
+      if (gids && !gids.includes(gid)) continue;
       for (const [id, p] of Object.entries(posts)) out.push({ gid, id, ...structuredClone(p) });
+    }
     return out.sort((a, b) => b.ts - a.ts);
   }
   async addRequest(data) { const id = 'q' + Date.now().toString(36); this.db.requests = this.db.requests || {}; this.db.requests[id] = data; this._save(); return id; }

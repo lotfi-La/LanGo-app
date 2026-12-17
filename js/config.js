@@ -15,6 +15,10 @@ export const DEMO = new URLSearchParams(location.search).has('demo');
 
 // Default map framing: Tiaret (Lotfi's city) — used only as a labeled fallback
 export const FALLBACK_POS = { lat: 35.3710, lng: 1.3146, label: 'تيارت' };
+// Full city dataset (Algeria 58 wilayas + communes, world major cities,
+// GeoNames-derived) is lazy-loaded from this file on first picker/GPS use.
+// The small CITIES list below is only the instant fallback before it loads.
+export const CITIES_DATA_URL = 'data-cities.json';
 export const CITIES = [
   { name: 'تيارت', lat: 35.3710, lng: 1.3146 },
   { name: 'الجزائر العاصمة', lat: 36.7538, lng: 3.0588 },
@@ -26,23 +30,30 @@ export const CITIES = [
   { name: 'تيسمسيلت', lat: 35.6072, lng: 1.8103 }
 ];
 export const TILE_LAYERS = {
-  // maxNativeZoom verified against Esri service coverage (16 Dec 2026):
-  // World Street Map data ends ~1:4k (z17) outside select urban areas — beyond
-  // that Esri serves blank beige tiles, so Leaflet upscales z17 instead.
-  // World Imagery is rich at z18 in Tiaret but blank at z19 → native 18.
+  // Default streets = OpenStreetMap standard tiles: real street/building data
+  // in Tiaret up to z19 (Esri World Street Map serves beige no-data tiles
+  // there beyond ~z17, which read as a blank map at high zoom — Lotfi,
+  // 16 Dec 2026). Esri streets stays as a secondary option; satellite is
+  // Esri World Imagery (rich at z18 in Tiaret, blank at z19 → native 18).
   streets: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
+    maxNativeZoom: 19,
+    fallback: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', maxZ: 17 }
+  },
+  esriStreets: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles © Esri — Source: Esri, HERE, Garmin, © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors',
-    maxNativeZoom: 17
+    maxNativeZoom: 17,
+    fallback: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZ: 19 }
   },
   satellite: {
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     attribution: 'Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics',
-    maxNativeZoom: 18
+    maxNativeZoom: 18,
+    fallback: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZ: 19 }
   }
 };
-// Fallback tile source used once per tile if the primary CDN errors.
-export const TILE_FALLBACK_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 // Firebase AI Logic App Check (reCAPTCHA Enterprise / Fraud Defense) site key.
 // Public key — safe in browser code. Empty = AI reports AI_NOT_CONFIGURED.
 // Never put API keys or the reCAPTCHA secret key here.

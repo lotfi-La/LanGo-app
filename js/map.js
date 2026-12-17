@@ -2,7 +2,7 @@
 // Audit fixes: initial framing fits the stores (v1 opened on Algiers street zoom
 // with all stores off-screen); zoom controls visible & reachable; distances are
 // never presented as real when location is a fallback.
-import { TILE_LAYERS, TILE_FALLBACK_URL, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
+import { TILE_LAYERS, FALLBACK_POS, CITIES, REROUTE_DIST_M } from './config.js';
 import { S, emit, on, storeIsOpen } from './state.js';
 import { $, esc, calcDist, fmtDist, toast } from './utils.js';
 import { t, curLang } from './i18n.js';
@@ -21,25 +21,51 @@ function makeTileLayer(cfg) {
     maxZoom: 20, maxNativeZoom: cfg.maxNativeZoom ?? 19,
     updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 3
   });
-  // one-shot fallback: if the primary CDN errors on a tile, serve OSM instead
+  // one-shot fallback: if the primary CDN errors on a tile, serve the
+  // layer's fallback source at a zoom it actually has (coords scaled down).
   layer.on('tileerror', e => {
     const img = e.tile;
-    if (!img || img.dataset.fb) return;
+    if (!img || img.dataset.fb || !cfg.fallback) return;
     img.dataset.fb = '1';
     const c = e.coords;
-    img.src = TILE_FALLBACK_URL.replace('{z}', Math.min(c.z, 19)).replace('{x}', c.x).replace('{y}', c.y);
+    const z2 = Math.min(c.z, cfg.fallback.maxZ);
+    const s = 2 ** (c.z - z2);
+    const x2 = Math.floor(c.x / s), y2 = Math.floor(c.y / s);
+    img.src = cfg.fallback.url.replace('{z}', z2).replace('{x}', x2).replace('{y}', y2);
   });
   return layer;
 }
 
+/* Attribution pill: license text must stay visible, but as a tiny
+   semi-transparent pill that never covers pins, controls or cards
+   (Lotfi, 16 Dec 2026). Tap expands the full attribution. */
+const ATTR_SHORT = { streets: '© OpenStreetMap', esriStreets: '© Esri · OSM', satellite: '© Esri' };
+function addAttrPill(mapInstance, containerEl) {
+  const pill = document.createElement('button');
+  pill.type = 'button'; pill.className = 'attr-pill';
+  pill.setAttribute('aria-label', 'Map attribution');
+  const paint = () => {
+    const cfg = TILE_LAYERS[currentLayer] || TILE_LAYERS.streets;
+    pill.innerHTML = pill.classList.contains('open')
+      ? `ⓘ <span class="attr-full">${cfg.attribution}</span>`
+      : `ⓘ ${ATTR_SHORT[currentLayer] || '©'}`;
+  };
+  pill.addEventListener('click', e => { e.stopPropagation(); pill.classList.toggle('open'); paint(); });
+  containerEl.appendChild(pill);
+  paint();
+  return paint;
+}
+let paintAttr = null;
+
 export function initMap() {
   if (map) { setTimeout(() => map.invalidateSize(), 200); return; }
   map = L.map('map', {
-    zoomControl: false, preferCanvas: true,
+    zoomControl: false, preferCanvas: true, attributionControl: false,
     minZoom: 5, maxZoom: 20, worldCopyJump: false,
     zoomAnimation: true, fadeAnimation: true, markerZoomAnimation: true,
     maxBounds: [[15, -12], [40, 35]], maxBoundsViscosity: 0.6
   }).setView([S.loc.lat, S.loc.lng], 12);
+  paintAttr = addAttrPill(map, $('map'));
   for (const [k, cfg] of Object.entries(TILE_LAYERS)) {
     baseLayers[k] = makeTileLayer(cfg);
   }
@@ -58,6 +84,7 @@ export function setLayer(name) {
   map.removeLayer(baseLayers[currentLayer]);
   baseLayers[name].addTo(map);
   currentLayer = name;
+  paintAttr?.();
   document.querySelectorAll('.layer-opt').forEach(b => b.classList.toggle('active', b.dataset.layer === name));
 }
 
@@ -364,8 +391,10 @@ let modalMap = null, modalMarker = null;
 export function initModalMap(lat, lng, onMove) {
   setTimeout(() => {
     if (modalMap) { modalMap.remove(); modalMap = null; }
-    modalMap = L.map('modal-map', { maxZoom: 20 }).setView([lat, lng], 15);
+    modalMap = L.map('modal-map', { maxZoom: 20, attributionControl: false, zoomControl: false }).setView([lat, lng], 15);
     makeTileLayer(TILE_LAYERS.streets).addTo(modalMap);
+    L.control.zoom({ position: 'topright' }).addTo(modalMap);
+    addAttrPill(modalMap, $('modal-map'));
     const icon = L.divIcon({ className: '', html: '<div style="width:28px;height:28px;border-radius:50%;background:#EB5B38;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:grab"></div>', iconSize: [28, 28], iconAnchor: [14, 14] });
     modalMarker = L.marker([lat, lng], { draggable: true, icon }).addTo(modalMap);
     modalMarker.on('dragend', e => { const ll = e.target.getLatLng(); onMove(ll.lat, ll.lng); });

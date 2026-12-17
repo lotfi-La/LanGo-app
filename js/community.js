@@ -1,16 +1,17 @@
 // LanGo v2 — community flagship (Lotfi's spec): user-created groups, My/Explore tabs,
 // join/leave, most-mentioned shops, post cards with GPS+WhatsApp, comments, share,
 // moderation (author / group owner / admin), pagination 20, activity badges.
-import { GROUPS, GROUP_ICONS, POSTS_PAGE, CITIES, CATEGORY_IDS, CAT_EMOJI } from './config.js';
+import { GROUPS, GROUP_ICONS, POSTS_PAGE, CATEGORY_IDS, CAT_EMOJI } from './config.js';
+import { mountCityPicker, cityLabel } from './cities.js';
 import { S, emit, on } from './state.js';
-import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, compressToBase64, shareText } from './utils.js';
+import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, processImageFile, shareText } from './utils.js';
 import { t, curLang, catLabel } from './i18n.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
 import { openDrawer } from './stores.js';
 
-let postStars = null, linkedStoreId = null, pendingPostImg = null;
+let postStars = null, linkedStoreId = null, pendingPostImgData = null, groupCity = null;
 let allPostsCache = [];
 let currentCommentsPost = null;
 let pickedIcon = '🏷️';
@@ -30,30 +31,37 @@ export async function loadGroups() {
 }
 const memberCount = g => Object.keys(g.members || {}).length + (g.official ? 0 : 0);
 const isMember = g => S.myGroups.has(g.id);
+const isPrivate = g => g.privacy === 'private';
+const canModerate = g => !!g && (g.owner === uid() || isAdmin());
+const myRequest = g => !!(g.joinRequests && g.joinRequests[uid()]);
 
 export async function renderGroups() {
   const grid = $('groups-grid'); if (!grid) return;
   if (!Object.keys(S.groups || {}).length) grid.innerHTML = skeletonCards(3);
   await loadGroups();
   renderMostMentioned();
-  const list = Object.values(S.groups).filter(g => S.commTab === 'explore' || isMember(g));
+  const list = Object.values(S.groups).filter(g => S.commTab === 'explore'
+    ? !(isPrivate(g) && !isMember(g))   // private groups stay out of Explore (Facebook-style)
+    : isMember(g));
   if (!list.length) {
     grid.innerHTML = emptyState('👥', t.noMyGroups, t.noMyGroupsSub);
     return;
   }
   grid.innerHTML = list.map(g => `
     <div class="group-card" data-group="${g.id}" role="button" tabindex="0">
+      ${g.cover ? `<img class="group-cover" style="height:74px;margin-bottom:6px" src="${safeImg(g.cover)}" alt="">` : ''}
       <span class="group-ico">${esc(g.icon || '👥')}</span>
       <span class="group-name">${esc(g.name)} ${g.official ? `<span class="badge-official">${t.officialGroup}</span>` : ''}</span>
       <span class="group-desc">${esc(g.desc || '')}</span>
       <span class="group-meta">
+        ${!g.official ? `<span class="privacy-badge ${isPrivate(g) ? 'priv' : ''}">${isPrivate(g) ? '🔒 ' + t.groupPrivate : '🌍 ' + t.groupPublic}</span>` : ''}
         ${g.city ? `<span>📍 ${esc(g.city)}</span>` : ''}
         ${g.category ? `<span>${CAT_EMOJI[g.category] || ''} ${esc(catLabel(g.category))}</span>` : ''}
         ${!g.official && g.members ? `<span>👥 ${t.members(memberCount(g))}</span>` : ''}
       </span>
       <span class="group-foot">
         <span class="group-count" id="gc-${g.id}">…</span>
-        ${g.official ? '' : `<button class="btn-join ${isMember(g) ? 'joined' : ''}" data-join="${g.id}">${isMember(g) ? t.joinedGroup : t.joinGroup}</button>`}
+        ${g.official ? '' : `<button class="btn-join ${isMember(g) ? 'joined' : ''}" data-join="${g.id}">${joinLabel(g)}</button>`}
       </span>
     </div>`).join('');
   await Promise.all(list.map(async g => {
@@ -67,7 +75,7 @@ export async function renderGroups() {
 async function renderMostMentioned() {
   const box = $('most-mentioned');
   try {
-    allPostsCache = await Data.getAllPosts();
+    allPostsCache = await Data.getAllPosts(Object.values(S.groups).filter(g => !isPrivate(g) || isMember(g)).map(g => g.id));
     const weekAgo = Date.now() - 7 * 86400000;
     const counts = {};
     for (const p of allPostsCache) if (p.storeId && p.ts >= weekAgo) counts[p.storeId] = (counts[p.storeId] || 0) + 1;
@@ -104,13 +112,36 @@ export async function openGroup(gid) {
   $('posts-group-ico').textContent = g.icon || '👥';
   $('posts-group-title').textContent = g.name;
   $('posts-group-sub').textContent = g.desc || '';
+  const cover = $('group-cover');
+  if (g.cover) { cover.src = safeImg(g.cover); cover.hidden = false; } else cover.hidden = true;
+  $('group-head-meta').innerHTML = g.official ? '' : `
+    <span class="privacy-badge ${isPrivate(g) ? 'priv' : ''}">${isPrivate(g) ? '🔒 ' + t.groupPrivate : '🌍 ' + t.groupPublic}</span>
+    <span>👥 ${t.members(memberCount(g))}</span>
+    ${g.city ? `<span>📍 ${esc(g.city)}</span>` : ''}
+    ${g.category ? `<span>${CAT_EMOJI[g.category] || ''} ${esc(catLabel(g.category))}</span>` : ''}
+    <button class="btn-soft small" id="btn-share-group">🔗 ${t.shareGroup}</button>`;
+  $('btn-share-group')?.addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}#group/${gid}`;
+    try { await navigator.clipboard.writeText(url); toast(t.linkCopied); }
+    catch { shareText(g.name, url); }
+  });
+  const rulesBox = $('group-rules-box');
+  if (g.rules) { rulesBox.innerHTML = `<b>${t.groupRulesTitle}</b>${esc(g.rules)}`; rulesBox.hidden = false; }
+  else rulesBox.hidden = true;
+  renderJoinRequests(g);
   const joinBtn = $('btn-join-group');
   joinBtn.hidden = !!g.official;
-  joinBtn.textContent = isMember(g) ? t.joinedGroup : t.joinGroup;
+  joinBtn.textContent = joinLabel(g);
   joinBtn.className = `btn-join ${isMember(g) ? 'joined' : ''}`;
+  $('btn-edit-group').hidden = !canModerate(g) || !!g.official;
+  $('btn-new-post').style.display = (isPrivate(g) && !isMember(g)) ? 'none' : '';
   showScreen('group-posts');
-  $('posts-list').innerHTML = `<div class="spinner"></div>`;
   $('btn-load-more').hidden = true;
+  if (isPrivate(g) && !isMember(g)) {
+    $('posts-list').innerHTML = emptyState('🔒', t.privateLocked, g.rules ? '' : '');
+    return;
+  }
+  $('posts-list').innerHTML = `<div class="spinner"></div>`;
   try {
     const posts = await Data.loadPosts(gid);
     S.postsShown = POSTS_PAGE;
@@ -120,10 +151,27 @@ export async function openGroup(gid) {
     $('btn-posts-retry')?.addEventListener('click', () => openGroup(gid));
   }
 }
-function canModerate(p) {
-  const g = S.groups[S.currentGroupId];
-  return p.userId === uid() || g?.owner === uid() || isAdmin();
+
+function renderJoinRequests(g) {
+  const box = $('group-requests');
+  const reqs = Object.entries(g.joinRequests || {});
+  if (!canModerate(g) || !reqs.length) { box.hidden = true; box.innerHTML = ''; return; }
+  box.hidden = false;
+  box.innerHTML = `<b>${t.joinRequests(reqs.length)}</b>` + reqs.map(([ruid, r]) => `
+    <div class="req-row"><span class="who">👤 ${esc(r.alias || ruid)}</span>
+      <button class="btn-primary small" data-approve="${ruid}">${t.approve}</button>
+      <button class="btn-soft small" data-reject="${ruid}">${t.reject}</button>
+    </div>`).join('');
+  box.querySelectorAll('[data-approve]').forEach(b => b.addEventListener('click', async () => {
+    await Data.approveJoin(g.id, b.dataset.approve); toast(t.approved);
+    await loadGroups(); openGroup(g.id);
+  }));
+  box.querySelectorAll('[data-reject]').forEach(b => b.addEventListener('click', async () => {
+    await Data.rejectJoin(g.id, b.dataset.reject); toast(t.rejected);
+    await loadGroups(); openGroup(g.id);
+  }));
 }
+
 function postHTML(p) {
   const liked = !!(p.likes && p.likes[uid()]);
   const img = safeImg(p.imageUrl);
@@ -217,39 +265,93 @@ async function submitComment() {
   } catch (e) { toast(t.saveErr + (e.message || '')); }
 }
 
-/* ── create group ── */
-function openCreateGroup() {
-  $('g-name').value = ''; $('g-desc').value = '';
-  $('g-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
-  $('g-city').innerHTML = CITIES.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
-  pickedIcon = '🏷️';
+/* ── create / edit group (Facebook-style free form) ── */
+let editingGid = null, groupPrivacy = 'public', pendingCoverData = null;
+const GROUP_TEMPLATES = [
+  { key: 'tplDeals', icon: '🏷️', category: 'general', desc: '' },
+  { key: 'tplCity', icon: '🏙️', category: '', desc: '' },
+  { key: 'tplFood', icon: '🍔', category: 'food', desc: '' }
+];
+function setGroupPrivacy(pv) {
+  groupPrivacy = pv === 'private' ? 'private' : 'public';
+  $('g-priv-public').classList.toggle('active', groupPrivacy === 'public');
+  $('g-priv-private').classList.toggle('active', groupPrivacy === 'private');
+  $('g-priv-hint').textContent = groupPrivacy === 'private' ? t.groupPrivateHint : t.groupPublicHint;
+}
+function openGroupForm(gid = null) {
+  editingGid = gid;
+  const g = gid ? S.groups[gid] : null;
+  $('g-form-title').textContent = g ? t.editGroup : t.createGroup;
+  $('btn-create-group-submit').textContent = g ? t.saveGroup : t.createGroup;
+  $('g-templates').innerHTML = g ? '' : `<span class="sheet-sub" style="width:100%">${t.templates}</span>` +
+    GROUP_TEMPLATES.map((tpl, i) => `<button class="tpl-chip" data-tpl="${i}">${tpl.icon} ${t[tpl.key]}</button>`).join('');
+  $('g-templates').querySelectorAll('[data-tpl]').forEach(b => b.addEventListener('click', () => {
+    const tpl = GROUP_TEMPLATES[+b.dataset.tpl];
+    $('g-name').value = t[tpl.key]; pickedIcon = tpl.icon;
+    $('g-icons').querySelectorAll('[data-icon]').forEach(x => x.classList.toggle('on', x.dataset.icon === tpl.icon));
+    if (tpl.category) $('g-cat').value = tpl.category;
+  }));
+  $('g-name').value = g?.name || ''; $('g-desc').value = g?.desc || ''; $('g-rules').value = g?.rules || '';
+  $('g-cat').innerHTML = `<option value="">${t.noCategory}</option>` +
+    CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
+  $('g-cat').value = g?.category || '';
+  setGroupPrivacy(g?.privacy || 'public');
+  pendingCoverData = g?.cover || null;
+  const cp = $('g-cover-preview');
+  if (pendingCoverData) { cp.src = safeImg(pendingCoverData); cp.hidden = false; $('g-cover-ph').hidden = true; }
+  else { cp.hidden = true; $('g-cover-ph').hidden = false; }
+  groupCity = null;
+  $('g-city-chosen').textContent = g?.city ? t.cityChosen(g.city) : '';
+  mountCityPicker($('g-city-picker'), {
+    gps: S.loc?.lat ? { lat: S.loc.lat, lng: S.loc.lng } : null,
+    onPick: c => { groupCity = c; const { main, sub } = cityLabel(c); $('g-city-chosen').textContent = t.cityChosen(main + (sub ? ` · ${sub}` : '')); }
+  });
+  pickedIcon = g?.icon || '🏷️';
   $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${i}">${i}</button>`).join('');
   openSheet('group-form-sheet');
 }
+function openCreateGroup() { openGroupForm(null); }
 async function submitGroup() {
   const name = $('g-name').value.trim();
   if (!name) { toast(t.errGroupName); return; }
   const btn = $('btn-create-group-submit');
   setBusy(btn, true, t.saving);
+  const payload = {
+    name, desc: $('g-desc').value.trim(), icon: pickedIcon,
+    cover: pendingCoverData || '', privacy: groupPrivacy,
+    rules: $('g-rules').value.trim(),
+    category: $('g-cat').value,
+    city: groupCity ? (curLang === 'ar' && groupCity.ar ? groupCity.ar : groupCity.name) : (editingGid ? (S.groups[editingGid]?.city || '') : '')
+  };
   try {
-    const gid = await Data.createGroup({
-      name, desc: $('g-desc').value.trim(), icon: pickedIcon,
-      category: $('g-cat').value, city: $('g-city').value,
-      owner: uid(), created_at: Date.now()
-    });
-    closeSheet('group-form-sheet');
-    toast(t.groupCreated);
-    S.commTab = 'mine'; syncCommTabs();
-    await renderGroups();
-    openGroup(gid);
+    if (editingGid) {
+      await Data.updateGroup(editingGid, payload);
+      closeSheet('group-form-sheet'); toast(t.groupUpdated);
+      await loadGroups(); openGroup(editingGid);
+    } else {
+      const gid = await Data.createGroup({ ...payload, owner: uid(), created_at: Date.now() });
+      closeSheet('group-form-sheet'); toast(t.groupCreated);
+      S.commTab = 'mine'; syncCommTabs();
+      await renderGroups();
+      openGroup(gid);
+    }
   } catch (e) { toast(t.saveErr + (e.message || '')); }
   finally { setBusy(btn, false); }
+}
+function joinLabel(g) {
+  if (isMember(g)) return t.joinedGroup;
+  if (isPrivate(g)) return myRequest(g) ? t.requestPending : t.requestJoin;
+  return t.joinGroup;
 }
 async function toggleJoin(gid) {
   const g = S.groups[gid];
   if (!g || g.official) return;
   try {
     if (isMember(g)) { await Data.leaveGroup(gid, uid()); toast(t.groupLeft); }
+    else if (isPrivate(g)) {
+      if (myRequest(g)) { await Data.cancelJoinRequest(gid, uid()); toast(t.requestCancelled); }
+      else { await Data.requestJoin(gid, uid(), getAlias()); toast(t.requestSent); }
+    }
     else { await Data.joinGroup(gid, uid()); toast(t.groupJoined); }
     await renderGroups();
     if (S.currentGroupId === gid && $('group-posts').classList.contains('active')) openGroup(gid);
@@ -262,7 +364,7 @@ function syncCommTabs() {
 
 /* ── new post ── */
 function openNewPost() {
-  linkedStoreId = null; pendingPostImg = null;
+  linkedStoreId = null; pendingPostImgData = null;
   $('post-text').value = '';
   $('post-alias').value = localStorage.getItem('lango_alias_custom') || '';
   $('post-store-preview').hidden = true;
@@ -292,7 +394,7 @@ async function submitPost() {
   const btn = $('btn-submit-post');
   setBusy(btn, true, t.publishing);
   let imageUrl = null;
-  if (pendingPostImg) { try { imageUrl = await compressToBase64(pendingPostImg, 700, 0.78); } catch { /* post without image */ } }
+  if (pendingPostImgData) imageUrl = pendingPostImgData;
   const customAlias = $('post-alias').value.trim();
   if (customAlias) localStorage.setItem('lango_alias_custom', customAlias);
   try {
@@ -317,6 +419,18 @@ export function initCommunityEvents() {
   $('tab-explore').addEventListener('click', () => { S.commTab = 'explore'; syncCommTabs(); renderGroups(); });
   $('tab-mine').addEventListener('click', () => { S.commTab = 'mine'; syncCommTabs(); renderGroups(); });
   $('btn-create-group').addEventListener('click', openCreateGroup);
+  $('btn-edit-group').addEventListener('click', () => openGroupForm(S.currentGroupId));
+  $('g-priv-public').addEventListener('click', () => setGroupPrivacy('public'));
+  $('g-priv-private').addEventListener('click', () => setGroupPrivacy('private'));
+  $('g-cover-input').addEventListener('change', async e => {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    try {
+      const r = await processImageFile(f, { maxDim: 1200, quality: 0.82 });
+      pendingCoverData = r.dataUrl;
+      const cp = $('g-cover-preview'); cp.src = r.dataUrl; cp.hidden = false; $('g-cover-ph').hidden = true;
+    } catch { toast(t.saveErr); }
+  });
   $('btn-create-group-submit').addEventListener('click', submitGroup);
   $('g-icons').addEventListener('click', e => {
     const b = e.target.closest('[data-icon]'); if (!b) return;
@@ -394,12 +508,14 @@ export function initCommunityEvents() {
   $('btn-clear-post-store').addEventListener('click', () => {
     linkedStoreId = null; $('post-store-preview').hidden = true; $('btn-link-store').style.display = '';
   });
-  $('post-img-file').addEventListener('change', e => {
+  $('post-img-file').addEventListener('change', async e => {
     const file = e.target.files[0]; if (!file) return;
-    pendingPostImg = file;
-    const r = new FileReader();
-    r.onload = ev => { const img = $('post-img-preview'); img.src = ev.target.result; img.hidden = false; $('post-img-hint').textContent = file.name; };
-    r.readAsDataURL(file);
+    try {
+      const out = await processImageFile(file);
+      pendingPostImgData = out.dataUrl;
+      const img = $('post-img-preview'); img.src = out.dataUrl; img.hidden = false;
+      $('post-img-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
+    } catch { /* keep without image */ }
   });
   $('btn-submit-post').addEventListener('click', submitPost);
   on('lang:changed', () => {

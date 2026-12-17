@@ -38,9 +38,15 @@ const AI_TIMEOUT_MS = 45000;
 
 const USER_MESSAGES = {
   AI_NOT_CONFIGURED: 'الذكاء الاصطناعي غير مفعّل بعد. فعّله من إعدادات Firebase ثم حاول مجددًا.',
+  AI_APPCHECK: 'تعذّر التحقق من أمان التطبيق (App Check). أعد المحاولة، وإن تكرر فالمشكلة في إعدادات Firebase.',
+  AI_QUOTA: 'بلغ الذكاء الاصطناعي حدّه المؤقت. حاول بعد دقائق.',
+  AI_MODEL: 'نموذج الذكاء الاصطناعي غير متاح حاليًا. حاول مجددًا.',
+  AI_NETWORK: 'انقطع الاتصال أثناء الاستخراج. تحقق من الإنترنت وحاول مجددًا.',
   AI_UNAVAILABLE: 'الذكاء الاصطناعي غير متاح حاليًا. حاول مرة أخرى بعد قليل.',
   AI_PARSE: 'تعذّرت قراءة المنتجات من الصورة. جرّب صورة أوضح بإضاءة أفضل.'
 };
+
+export function userMessageFor(code) { return USER_MESSAGES[code] || USER_MESSAGES.AI_UNAVAILABLE; }
 
 function aiError(code, detail, cause) {
   const e = new Error(detail || code);
@@ -147,10 +153,13 @@ function bytesToBase64(bytes) {
 }
 
 /**
- * Resize the image to max 1280px (longest side) and encode as JPEG 0.85,
- * returning Gemini inline-data parts: { data: base64, mimeType }.
- * Outside a browser (no canvas) falls back to the raw file bytes.
+ * Prepare the image for Gemini: cap the longest side at 1600px (aspect
+ * ratio preserved exactly), JPEG quality 0.82. Files already small
+ * (<300 KB and within the cap) are sent untouched. Returns inline-data
+ * parts: { data: base64, mimeType }. Outside a browser (no canvas) falls
+ * back to the raw file bytes.
  */
+export const AI_MAX_DIM = 1600;
 export async function fileToInlineData(file) {
   if (!file || (typeof file.arrayBuffer !== 'function' && typeof Blob === 'undefined')) {
     throw aiError('AI_PARSE', 'No readable image file was provided.');
@@ -158,17 +167,25 @@ export async function fileToInlineData(file) {
   const canCanvas = typeof document !== 'undefined' && typeof document.createElement === 'function';
   if (canCanvas && typeof file.arrayBuffer === 'function') {
     try {
-      const bitmap = typeof createImageBitmap === 'function'
-        ? await createImageBitmap(file)
-        : await loadImageElement(file);
-      const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
-      const w = Math.max(1, Math.round(bitmap.width * scale));
-      const h = Math.max(1, Math.round(bitmap.height * scale));
+      let bitmap;
+      if (typeof createImageBitmap === 'function') {
+        try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+        catch { bitmap = await createImageBitmap(file); }
+      } else bitmap = await loadImageElement(file);
+      const ow = bitmap.width, oh = bitmap.height;
+      if (file.size < 300 * 1024 && Math.max(ow, oh) <= AI_MAX_DIM && /^image\/(jpeg|png|webp)$/.test(file.type || '')) {
+        if (typeof bitmap.close === 'function') bitmap.close();
+        const buf = await file.arrayBuffer();
+        return { data: bytesToBase64(new Uint8Array(buf)), mimeType: file.type };
+      }
+      const scale = Math.min(1, AI_MAX_DIM / Math.max(ow, oh));
+      const w = Math.max(1, Math.round(ow * scale));
+      const h = Math.max(1, Math.round(oh * scale));
       const canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
       if (typeof bitmap.close === 'function') bitmap.close();
-      const url = canvas.toDataURL('image/jpeg', 0.85);
+      const url = canvas.toDataURL('image/jpeg', 0.82);
       return { data: url.slice(url.indexOf(',') + 1), mimeType: 'image/jpeg' };
     } catch (e) {
       if (e && e.code) throw e;
@@ -196,32 +213,36 @@ function loadImageElement(file) {
 
 /* ───────────────────────── prompt + schema ───────────────────────── */
 
-function buildPrompt(lang, rootKind) {
+export function buildPrompt(lang, rootKind, secondChance = false) {
   const tail = rootKind === 'object'
     ? 'Return ONLY a JSON object of the form {"products": [ ... ]}. No markdown, no explanation.'
     : 'Return ONLY a JSON array of product objects. No markdown, no explanation.';
   if (lang === 'en') {
     return [
-      'You are reading a photo of a shop shelf / price tags in Algeria.',
-      'Extract every distinct product visible. For each product return:',
-      '- name: the product name exactly as printed (Arabic or French), including brand and size/weight when visible;',
-      '- price: the shelf price in Algerian dinars (DZD) as a plain number, or null if unreadable;',
-      '- category: one of food, clothing, beauty, pharmacy, electronics, home, general;',
+      'You are reading a photo of products in a shop in Algeria. The photo may show a shelf, stacked products, or product packaging — price tags may or may not be visible.',
+      'Extract EVERY identifiable product, even when no price is visible anywhere in the photo. A missing price is never a reason to skip a product: set price to null and let the merchant fill it in. NEVER return an empty list when any product packaging or product name is visible.',
+      'For each distinct product return:',
+      '- name: brand + product + variant exactly as printed (Arabic or French), e.g. "Ambassador chocolate", "Maxon Caramel", including size/weight when visible. Stacked identical units count as ONE row;',
+      '- price: the shelf price in Algerian dinars (DZD) as a plain number ONLY if a price tag for that product is clearly visible, otherwise null;',
+      '- category: one of food, clothing, beauty, pharmacy, electronics, appliances, furniture, home, cars, building, sports, kids, books, pets, services, general, other;',
       '- barcode: the barcode digits only if every digit is clearly readable, otherwise null;',
       '- confidence: your confidence in this row, 0 to 1.',
-      'One row per distinct product. Ignore people, shelving and background. Do not invent products or prices.',
+      'Read text on packaging spines and sides too, not only front labels. Ignore people, shelving and background. Do not invent products or prices.',
+      ...(secondChance ? ['Look again carefully: list every product whose brand or name you can read anywhere in the photo, even partially.'] : []),
       tail
     ].join('\n');
   }
   return [
-    'أنت تقرأ صورة لرفّ محل تجاري / بطاقات أسعار في الجزائر.',
-    'استخرج كل منتج مميّز ظاهر في الصورة. لكل منتج أعد:',
-    '- name: اسم المنتج كما هو مطبوع تمامًا (بالعربية أو الفرنسية)، مع العلامة والحجم/الوزن إن ظهرا؛',
-    '- price: سعر الرف بالدينار الجزائري (DZD) كرقم فقط، أو null إن تعذّرت قراءته؛',
-    '- category: واحدة من food (مواد غذائية)، clothing (ملابس)، beauty (تجميل)، pharmacy (صيدلية)، electronics (إلكترونيات)، home (منزل)، general (عام)؛',
+    'أنت تقرأ صورة منتجات في محل تجاري في الجزائر. قد تُظهر الصورة رفًّا أو منتجات مكدّسة أو أغلفة منتجات — وقد تظهر بطاقات الأسعار أو لا تظهر.',
+    'استخرج كل منتج يمكن التعرف عليه، حتى إن لم يظهر أي سعر في الصورة. غياب السعر ليس سببًا أبدًا لتخطي منتج: ضع price بقيمة null وسيملؤه التاجر بنفسه. لا تُعد قائمة فارغة أبدًا ما دام أي غلاف منتج أو اسم منتج ظاهرًا.',
+    'لكل منتج مميّز أعد:',
+    '- name: العلامة + اسم المنتج + النوع كما هو مطبوع تمامًا (بالعربية أو الفرنسية)، مثل «شوكولاتة أمباسادور» و«ماكسون كاراميل» و«أمباسادور أسود»، مع الحجم/الوزن إن ظهرا. الوحدات المكدّسة المتماثلة تُحسب صفًا واحدًا؛',
+    '- price: سعر الرف بالدينار الجزائري (DZD) كرقم فقط إن ظهرت بطاقة سعر ذلك المنتج بوضوح، وإلا null؛',
+    '- category: واحدة من food (مواد غذائية)، clothing (ملابس)، beauty (تجميل)، pharmacy (صيدلية)، electronics (إلكترونيات)، appliances (أجهزة كهرومنزلية)، furniture (أثاث)، home (منزل)، cars (سيارات)، building (مواد بناء)، sports (رياضة)، kids (أطفال)، books (كتب)، pets (حيوانات)، services (خدمات)، general (عام)، other (أخرى)؛',
     '- barcode: أرقام الباركود فقط إن كانت كل الأرقام واضحة تمامًا، وإلا null؛',
     '- confidence: درجة ثقتك في هذا الصف، من 0 إلى 1.',
-    'صف واحد لكل منتج مميّز. تجاهل الأشخاص والرفوف والخلفية. لا تخترع منتجات أو أسعارًا.',
+    'اقرأ النصوص على جوانب الأغلفة وحوافها أيضًا، لا الواجهات فقط. تجاهل الأشخاص والرفوف والخلفية. لا تخترع منتجات أو أسعارًا.',
+    ...(secondChance ? ['انظر مجددًا بعناية: اذكر كل منتج تستطيع قراءة علامته أو اسمه في أي موضع من الصورة، ولو جزئيًا.'] : []),
     tail
   ].join('\n');
 }
@@ -354,12 +375,16 @@ function getModel(opts, modelName, rootKind) {
   return modelCache.promise;
 }
 
-function classifyError(err) {
+export function classifyError(err) {
   const msg = `${err?.code || ''} ${err?.message || err || ''}`.toLowerCase();
-  if (msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check')) return 'AI_NOT_CONFIGURED';
+  if (msg.includes('app-check') || msg.includes('appcheck') || msg.includes('app check') || msg.includes('recaptcha')) return 'AI_APPCHECK';
   if (msg.includes('service_disabled') || msg.includes('has not been used') || msg.includes('api has not been enabled')
-    || msg.includes('permission_denied') || msg.includes('permission denied') || msg.includes('not configured')) return 'AI_NOT_CONFIGURED';
-  if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate limit')) return 'AI_UNAVAILABLE';
+    || msg.includes('permission_denied') || msg.includes('permission denied') || msg.includes('not configured')
+    || msg.includes('api key not valid') || msg.includes('api_key_invalid')) return 'AI_NOT_CONFIGURED';
+  if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota') || msg.includes('rate limit')) return 'AI_QUOTA';
+  if (isModelError(err)) return 'AI_MODEL';
+  if (msg.includes('timed out') || msg.includes('timeout') || msg.includes('failed to fetch') || msg.includes('network')
+    || msg.includes('load failed') || msg.includes('err_internet') || msg.includes('offline')) return 'AI_NETWORK';
   return 'AI_UNAVAILABLE';
 }
 
@@ -374,7 +399,7 @@ function isSchemaError(err) {
   return msg.includes('schema') || msg.includes('invalid_argument') || msg.includes('invalid argument');
 }
 
-function parseAiText(text) {
+export function parseAiText(text) {
   if (typeof text !== 'string' || !text.trim()) throw aiError('AI_PARSE', 'Empty AI response.');
   const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   let data;
@@ -385,9 +410,9 @@ function parseAiText(text) {
   return sanitizeRows(list);
 }
 
-async function callModel(opts, modelName, rootKind, inline) {
+async function callModel(opts, modelName, rootKind, inline, secondChance = false) {
   const model = await getModel(opts, modelName, rootKind);
-  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind);
+  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind, secondChance);
   const result = await Promise.race([
     model.generateContent([prompt, { inlineData: inline }]),
     new Promise((_, reject) => setTimeout(() => reject(new Error('AI request timed out.')), AI_TIMEOUT_MS))
@@ -400,7 +425,7 @@ async function extractLive(file, opts) {
   if (!opts.firebaseApp) {
     throw aiError('AI_NOT_CONFIGURED', 'No Firebase app was provided for the live AI path.');
   }
-  const inline = await fileToInlineData(file);
+  const inline = opts.inlineData || await fileToInlineData(file);
   const primary = opts.model || DEFAULT_AI_MODEL;
   const modelChain = [primary, 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
     .filter((m, i, a) => a.indexOf(m) === i);
@@ -414,10 +439,16 @@ async function extractLive(file, opts) {
         if (e?.code === 'AI_PARSE' || !isSchemaError(e)) throw e;
         rows = await callModel(opts, modelName, 'object', inline); // array-root schema rejected: retry object-root
       }
+      if (!rows.length) {
+        // Products may be visible without prices — never accept an empty
+        // list on the first pass; ask once more with a look-again prompt.
+        try { rows = await callModel(opts, modelName, 'array', inline, true); } catch { /* keep empty */ }
+      }
       return { rows, source: 'ai', model: modelName };
     } catch (e) {
       if (e?.code === 'AI_PARSE') throw e;
       lastErr = e;
+      console.error('[LanGo AI] model', modelName, 'failed:', e?.code || '', e?.message || e);
       if (!isModelError(e)) break; // only model-availability errors fall through to the next model
     }
   }
@@ -438,7 +469,8 @@ export async function extractFromImage(file, opts = {}) {
     appCheckSiteKey: opts.appCheckSiteKey || '',
     lang: opts.lang === 'en' ? 'en' : 'ar',
     model: opts.model || undefined,
-    sdkVersion: opts.sdkVersion || undefined
+    sdkVersion: opts.sdkVersion || undefined,
+    inlineData: opts.inlineData || undefined
   };
   if (o.demo) return extractMock(file);
   return extractLive(file, o);

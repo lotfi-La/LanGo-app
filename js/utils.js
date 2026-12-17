@@ -98,32 +98,85 @@ export function getAlias() {
   return a;
 }
 
-export async function compressToBase64(file, maxDim = 700, quality = 0.8) {
+/* ── Image processing (Lotfi, 16 Dec 2026: «الصور تنظغط بحجم و نقاس كيفي») ──
+   Rules: aspect ratio is NEVER changed (one uniform scale factor, no
+   stretch/crop); longest side capped (1200px product/cover/community,
+   1600px AI); JPEG quality 0.82; files already small (<300 KB and within
+   the cap) pass through untouched; PNG/WebP transparency is preserved
+   (transparent images stay PNG); if the encoded result is still huge,
+   quality steps down — dimensions never shrink a second time. The preview
+   always shows this exact processed result. */
+export const IMG_MAX_DIM = 1200;
+export const IMG_QUALITY = 0.82;
+export const IMG_SKIP_BYTES = 300 * 1024;
+
+async function decodeImage(file) {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch { return await createImageBitmap(file); }
+  }
   return new Promise((res, rej) => {
-    const img = new Image();
     const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        if (width > height) { height = Math.round(height * maxDim / width); width = maxDim; }
-        else { width = Math.round(width * maxDim / height); height = maxDim; }
-      }
-      const c = document.createElement('canvas'); c.width = width; c.height = height;
-      c.getContext('2d').drawImage(img, 0, 0, width, height);
-      let dataUrl = c.toDataURL('image/jpeg', quality);
-      if (dataUrl.length > 550000) {
-        const c2 = document.createElement('canvas');
-        const s = Math.sqrt(400000 / dataUrl.length);
-        c2.width = Math.round(width * s); c2.height = Math.round(height * s);
-        c2.getContext('2d').drawImage(img, 0, 0, c2.width, c2.height);
-        dataUrl = c2.toDataURL('image/jpeg', 0.72);
-      }
-      res(dataUrl);
-    };
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('load failed')); };
     img.src = url;
   });
+}
+
+function canvasHasAlpha(ctx, w, h) {
+  try {
+    const d = ctx.getImageData(0, 0, w, h).data;
+    for (let i = 3; i < d.length; i += 16) if (d[i] < 250) return true;
+    return false;
+  } catch { return false; }
+}
+
+function fileToDataUrl(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(new Error('read failed'));
+    r.readAsDataURL(file);
+  });
+}
+
+/** Process an uploaded image per the rules above.
+ *  Returns {dataUrl, width, height, bytes, recompressed}. */
+export async function processImageFile(file, { maxDim = IMG_MAX_DIM, quality = IMG_QUALITY } = {}) {
+  const bmp = await decodeImage(file);
+  const ow = bmp.width, oh = bmp.height;
+  const withinCap = Math.max(ow, oh) <= maxDim;
+  if (file.size < IMG_SKIP_BYTES && withinCap && /^image\/(jpeg|png|webp)$/.test(file.type || '')) {
+    if (typeof bmp.close === 'function') bmp.close();
+    return { dataUrl: await fileToDataUrl(file), width: ow, height: oh, bytes: file.size, recompressed: false };
+  }
+  const scale = Math.min(1, maxDim / Math.max(ow, oh));
+  const w = Math.max(1, Math.round(ow * scale));
+  const h = Math.max(1, Math.round(oh * scale));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(bmp, 0, 0, w, h);
+  if (typeof bmp.close === 'function') bmp.close();
+  const transparent = /png|webp/.test(file.type || '') && canvasHasAlpha(ctx, w, h);
+  let dataUrl;
+  if (transparent) {
+    dataUrl = c.toDataURL('image/png');
+  } else {
+    dataUrl = c.toDataURL('image/jpeg', quality);
+    // RTDB stores base64 inline: only if still enormous, step QUALITY down
+    // (dimensions stay exactly as capped — never a second arbitrary shrink).
+    let q = quality;
+    while (dataUrl.length > 900000 && q > 0.65) {
+      q = Math.round((q - 0.07) * 100) / 100;
+      dataUrl = c.toDataURL('image/jpeg', q);
+    }
+  }
+  return { dataUrl, width: w, height: h, bytes: Math.round(dataUrl.length * 0.75), recompressed: true };
+}
+
+export async function compressToBase64(file, maxDim = IMG_MAX_DIM, quality = IMG_QUALITY) {
+  return (await processImageFile(file, { maxDim, quality })).dataUrl;
 }
 
 export function sparklineSVG(points, w = 260, h = 54) {

@@ -1,11 +1,12 @@
 // LanGo v2 — seller area: auth, dashboard, store/product management, barcode, admin
 import { S, emit, on, storeIsOpen, effPrice, hasOffer } from './state.js';
-import { $, $$, esc, safeImg, toast, timeSince, compressToBase64, starsHTML } from './utils.js';
+import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML } from './utils.js';
 import { t, fmt, catLabel, subcatLabel, specLabel, curLang } from './i18n.js';
 import { CAT_EMOJI, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, AI_APPCHECK_SITE_KEY } from './config.js';
 import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, loadRecentScans, pushRecentScan } from './barcode.js';
 import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
-import { extractFromImage, buildCorrectionRecord } from './ai-extract.js';
+import { extractFromImage, buildCorrectionRecord, fileToInlineData } from './ai-extract.js';
+import { mountCityPicker, cityLabel } from './cities.js';
 import { Data } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
@@ -16,7 +17,8 @@ let authMode = 'login';
 let editingStoreId = null, editingProductId = null;
 let statusMode = 'manual';
 let modalLat = 0, modalLng = 0;
-let pendingImgFile = null, pendingCoverFile = null;
+let pendingImgData = null, pendingCoverData = null; // processed dataURLs (preview = exactly what will be saved)
+let storeCity = null; // {name, ar, lat, lng, cc, wilaya?} from the city picker
 let switches = {};
 let sellerProducts = {};
 let bulkMode = false;
@@ -232,9 +234,22 @@ function syncStoreCatUI(cat, subcat = '', custom = '') {
 
 export function openStoreForm(editId = null, presetName = '') {
   editingStoreId = editId;
+  storeCity = null; $('s-city-chosen').textContent = '';
+  mountCityPicker($('s-city-picker'), {
+    gps: S.loc?.lat ? { lat: S.loc.lat, lng: S.loc.lng } : null,
+    onPick: c => {
+      storeCity = c;
+      const { main, sub } = cityLabel(c);
+      $('s-city-chosen').textContent = t.cityChosen(main + (sub ? ` · ${sub}` : ''));
+      if (c.lat != null && c.lng != null) {
+        modalLat = c.lat; modalLng = c.lng;
+        initModalMap(modalLat, modalLng, (lat, lng) => { modalLat = lat; modalLng = lng; });
+      }
+    }
+  });
   $('store-form-title').textContent = editId ? t.editStoreTitle : t.addStoreTitle;
   $('s-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
-  pendingCoverFile = null; $('s-cover-file').value = '';
+  pendingCoverData = null; $('s-cover-file').value = '';
   const cp = $('cover-preview');
   if (editId) {
     const s = S.stores[editId] || {};
@@ -273,10 +288,7 @@ async function saveStore() {
   const btn = $('btn-save-store');
   setBusy(btn, true, t.saving);
   let coverUrl = editingStoreId ? S.stores[editingStoreId]?.cover_image_url || null : null;
-  if (pendingCoverFile) {
-    try { toast(t.uploadingImg, 5000); coverUrl = await compressToBase64(pendingCoverFile, 1000, 0.82); }
-    catch (e) { toast(t.uploadFail); }
-  }
+  if (pendingCoverData) coverUrl = pendingCoverData;
   const data = {
     name, category: $('s-cat').value,
     subcategory: $('s-subcat').value || null,
@@ -288,7 +300,10 @@ async function saveStore() {
     phone: $('s-phone').value.trim(), whatsapp: $('s-wa').value.trim(),
     has_delivery: switches.delivery.get(), cod: switches.cod.get(),
     cover_image_url: coverUrl,
-    location: { address_name: $('s-addr').value.trim(), lat: modalLat, lng: modalLng },
+    location: { address_name: $('s-addr').value.trim(), lat: modalLat, lng: modalLng,
+      city: storeCity ? (curLang === 'ar' && storeCity.ar ? storeCity.ar : storeCity.name) : (editingStoreId ? S.stores[editingStoreId]?.location?.city || null : null),
+      country: storeCity?.cc || (editingStoreId ? S.stores[editingStoreId]?.location?.country || 'DZ' : 'DZ'),
+      wilaya: storeCity?.wilaya || (editingStoreId ? S.stores[editingStoreId]?.location?.wilaya || null : null) },
     owner: S.user.uid, updated_at: Date.now(),
     product_names: editingStoreId ? (S.stores[editingStoreId]?.product_names || []) : []
   };
@@ -298,7 +313,7 @@ async function saveStore() {
     const sid = await Data.saveStore(data, editingStoreId);
     closeSheet('store-form-sheet');
     toast(editingStoreId ? t.storeUpdated : t.storeAdded);
-    pendingCoverFile = null;
+    pendingCoverData = null;
     if (!editingStoreId) setTimeout(() => selectSellerStore(sid), 350);
   } catch (e) { toast(t.saveErr + (e.code || e.message)); }
   finally { setBusy(btn, false); }
@@ -316,7 +331,7 @@ async function deleteStore(id) {
 
 /* ═══════════ PRODUCT FORM ═══════════ */
 function resetProductForm() {
-  pendingImgFile = null;
+  pendingImgData = null;
   $('p-cat').innerHTML = CATEGORY_IDS.filter(c => c !== 'all').map(c => `<option value="${c}">${CAT_EMOJI[c]} ${esc(catLabel(c))}</option>`).join('');
   ['p-name', 'p-price', 'p-offer', 'p-desc', 'p-img-url'].forEach(id => $(id).value = '');
   delete $('p-name').dataset.barcode;
@@ -368,10 +383,7 @@ async function saveProduct() {
     const prev = sellerProducts[editingProductId];
     if (prev?.image_url && String(prev.image_url).startsWith('data:')) imageUrl = prev.image_url;
   }
-  if (pendingImgFile) {
-    try { toast(t.uploadingImg, 5000); imageUrl = await compressToBase64(pendingImgFile, 700, 0.8); toast(t.uploadOk); }
-    catch { toast(t.uploadFail); }
-  }
+  if (pendingImgData) imageUrl = pendingImgData;
   const offer = parseFloat($('p-offer').value);
   const prev = editingProductId ? sellerProducts[editingProductId] : null;
   const data = {
@@ -389,7 +401,7 @@ async function saveProduct() {
     closeSheet('product-form-sheet');
     toast(editingProductId ? t.prodUpdated : t.prodAdded);
     renderInventory(); renderAttention();
-    pendingImgFile = null;
+    pendingImgData = null;
     emit('products:changed');
   } catch (e) { toast(t.saveErr + (e.code || e.message)); }
   finally { setBusy(btn, false); }
@@ -705,13 +717,18 @@ function openAi() {
   $('ai-step2').hidden = true; $('ai-working').hidden = true; $('ai-preview').hidden = true;
   openSheet('ai-sheet');
 }
+let aiLastFile = null;
 async function onAiFile(file) {
   if (!file) return;
+  aiLastFile = file;
+  $('ai-error').hidden = true;
   const pv = $('ai-preview');
-  pv.src = URL.createObjectURL(file); pv.hidden = false;
   $('ai-working').hidden = false; $('ai-step2').hidden = true;
   try {
-    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang });
+    // Preview shows the exact processed image the AI will see (≤1600px).
+    const inline = await fileToInlineData(file);
+    pv.src = `data:${inline.mimeType};base64,${inline.data}`; pv.hidden = false;
+    const out = await extractFromImage(file, { demo: DEMO, firebaseApp: Data.firebaseApp, appCheckSiteKey: AI_APPCHECK_SITE_KEY, lang: curLang, inlineData: inline });
     const rows = Array.isArray(out) ? out : (out?.rows || []);
     aiOriginals = rows.map(r => ({ ...r }));
     aiRows = rows.map(r => ({ ...r }));
@@ -719,7 +736,14 @@ async function onAiFile(file) {
     renderAiTable();
     $('ai-step2').hidden = false;
   } catch (e) {
-    toast(e.code === 'AI_NOT_CONFIGURED' ? t.aiErrNotConfigured : t.aiErrGeneric);
+    console.error('[LanGo AI]', e?.code || 'AI_UNKNOWN', e);
+    const byCode = {
+      AI_NOT_CONFIGURED: t.aiErrNotConfigured, AI_APPCHECK: t.aiErrAppCheck,
+      AI_QUOTA: t.aiErrQuota, AI_MODEL: t.aiErrModel, AI_NETWORK: t.aiErrNetwork,
+      AI_PARSE: t.aiErrParse, AI_UNAVAILABLE: t.aiErrGeneric
+    };
+    $('ai-error-msg').textContent = byCode[e?.code] || e?.userMessage || t.aiErrGeneric;
+    $('ai-error').hidden = false;
   } finally { $('ai-working').hidden = true; }
 }
 function renderAiTable() {
@@ -995,6 +1019,7 @@ export function initSellerEvents() {
   });
   $('btn-ai-photo').addEventListener('click', openAi);
   $('ai-file-input').addEventListener('change', e => { onAiFile(e.target.files?.[0]); e.target.value = ''; });
+  $('btn-ai-retry').addEventListener('click', () => { if (aiLastFile) onAiFile(aiLastFile); });
   $('btn-ai-save').addEventListener('click', saveAiRows);
   $('wiz-import').addEventListener('click', () => { closeSheet('wizard-sheet'); openImport(); });
   $('wiz-rapid').addEventListener('click', () => { closeSheet('wizard-sheet'); openRapid(); });
@@ -1013,25 +1038,29 @@ export function initSellerEvents() {
   $('btn-export').addEventListener('click', exportCSV);
   $('btn-admin').addEventListener('click', openAdmin);
   $('btn-catalog').addEventListener('click', printCatalog);
-  $('s-cover-file').addEventListener('change', e => {
+  $('s-cover-file').addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return;
-    pendingCoverFile = f;
-    const r = new FileReader();
-    r.onload = ev => { const img = $('cover-preview'); img.src = ev.target.result; img.hidden = false; $('cover-hint').textContent = f.name; };
-    r.readAsDataURL(f);
+    try {
+      const out = await processImageFile(f);
+      pendingCoverData = out.dataUrl;
+      const img = $('cover-preview'); img.src = out.dataUrl; img.hidden = false;
+      $('cover-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
+    } catch { toast(t.uploadFail); }
   });
-  $('p-img-file').addEventListener('change', e => {
+  $('p-img-file').addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return;
-    pendingImgFile = f;
-    const r = new FileReader();
-    r.onload = ev => { const img = $('img-preview'); img.src = ev.target.result; img.hidden = false; $('img-hint').textContent = f.name; };
-    r.readAsDataURL(f);
+    try {
+      const out = await processImageFile(f);
+      pendingImgData = out.dataUrl;
+      const img = $('img-preview'); img.src = out.dataUrl; img.hidden = false;
+      $('img-hint').textContent = `${out.width}×${out.height} · ${Math.round(out.bytes / 1024)} KB`;
+    } catch { toast(t.uploadFail); }
   });
   $('p-img-url').addEventListener('input', e => {
     const url = e.target.value.trim();
     const pv = $('img-preview');
     if (!url) { pv.hidden = true; return; }
-    pendingImgFile = null; $('p-img-file').value = '';
+    pendingImgData = null; $('p-img-file').value = '';
     pv.onerror = () => { pv.onerror = null; pv.src = 'https://placehold.co/150?text=No+Image'; };
     pv.src = url; pv.hidden = false;
   });

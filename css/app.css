@@ -28,7 +28,7 @@ html[data-theme="dark"]{
   --shadow-1:0 1px 3px rgba(0,0,0,.4),0 4px 14px rgba(0,0,0,.3);
   --shadow-2:0 8px 30px rgba(0,0,0,.5);
 }
-html,body{height:100%}
+html,body{overscroll-behavior-x:none;height:100%;touch-action:pan-y}
 body{font-family:var(--font);background:var(--bg);color:var(--text);overflow:hidden;height:100dvh;width:100vw;font-size:15px}
 button{font-family:var(--font);cursor:pointer}
 input,select,textarea{font-family:var(--font);color:var(--text)}
@@ -41,23 +41,27 @@ input,select,textarea{font-family:var(--font);color:var(--text)}
 /* Original v1 mark restored exactly (Lotfi, 16 Dec 2026): blue circle
    #3b82f6 + white thumbs-up outline, on the original orange splash.
    Only proportions/scaling may adjust — never the shape. */
-#splash{background:#f97316;animation:splashBgPulse 2.5s ease infinite alternate;align-items:center;justify-content:center;color:#fff;z-index:5000;cursor:pointer}
-@keyframes splashBgPulse{0%{background:#f97316}100%{background:#ea580c}}
-.splash-mark{width:96px;height:96px;border-radius:50%;background:#3b82f6;display:flex;align-items:center;justify-content:center;box-shadow:0 8px 32px rgba(0,0,0,.2);animation:circleIn .7s cubic-bezier(.34,1.56,.64,1)}
-@keyframes circleIn{0%{transform:scale(0) rotate(-180deg);opacity:0}60%{transform:scale(1.15) rotate(8deg);opacity:1}80%{transform:scale(.93) rotate(-4deg)}100%{transform:scale(1) rotate(0deg);opacity:1}}
+/* Calm splash (Lotfi, 16 Dec 2026: «الشاشة الترحيبية ترمش بالضوء مزعجة خلها
+   اهدئ»): static logo on the brand background, one gentle fade, no pulsing,
+   glowing, spinning or sweeping effects. Dismissal is a JS timer, so
+   animation-scale ×0 devices behave identically. */
+#splash{background:#f97316;align-items:center;justify-content:center;color:#fff;z-index:5000;cursor:pointer}
+.splash-mark{width:96px;height:96px;border-radius:50%;background:#3b82f6;display:flex;align-items:center;justify-content:center}
+#splash .splash-mark,#splash .splash-title,#splash .splash-sub,#splash .splash-bar,#splash .splash-skip{animation:splashFade .6s ease-out both}
+@keyframes splashFade{from{opacity:0}to{opacity:1}}
 .splash-title{font-size:58px;font-weight:900;letter-spacing:-2px;margin-top:18px;text-shadow:0 4px 20px rgba(0,0,0,.15)}
 .splash-sub{font-size:15px;opacity:.88}
-.splash-bar{width:150px;height:4px;border-radius:99px;background:rgba(255,255,255,.3);margin-top:30px;overflow:hidden}
-.splash-bar span{display:block;height:100%;width:40%;background:#fff;border-radius:99px;animation:load 1s ease-in-out infinite}
-@keyframes load{0%{transform:translateX(160%)}100%{transform:translateX(-260%)}}
+.splash-bar{width:150px;height:4px;border-radius:99px;background:rgba(255,255,255,.35);margin-top:30px;overflow:hidden}
+.splash-bar span{display:block;height:100%;width:100%;background:rgba(255,255,255,.85);border-radius:99px}
 .splash-skip{margin-top:26px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.4);color:#fff;border-radius:99px;padding:7px 22px;font-size:13px;font-weight:700}
+@media (prefers-reduced-motion:reduce){#splash .splash-mark,#splash .splash-title,#splash .splash-sub,#splash .splash-bar,#splash .splash-skip{animation:none}}
 
 /* ── Map screen layout ── */
 #customer{background:var(--surface-3)}
 #map{position:absolute;inset:0;z-index:0}
 html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
 .leaflet-control-attribution{font-size:9px!important;background:rgba(255,255,255,.75)!important;padding:1px 5px}
-.leaflet-bottom.leaflet-right{bottom:calc(var(--nav-h) + 26px)}
+.leaflet-bottom.leaflet-right{bottom:calc(var(--nav-h) + 112px)} /* above install banner zone */
 .leaflet-bottom.leaflet-left{bottom:calc(var(--nav-h) + 26px)}
 
 /* Side panel (desktop) / list sheet (mobile) */
@@ -167,7 +171,7 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 .loc-banner-btn.ghost{background:transparent;color:inherit;border:1.5px solid currentColor}
 
 /* Map controls + pins */
-.map-controls{position:absolute;z-index:440;bottom:calc(var(--nav-h) + 34px);inset-inline-end:12px;display:flex;flex-direction:column;gap:8px}
+.map-controls{position:absolute;z-index:440;bottom:calc(var(--nav-h) + 112px);inset-inline-end:12px;display:flex;flex-direction:column;gap:8px}
 .fab{width:46px;height:46px;border-radius:50%;background:var(--surface);border:1px solid var(--border);box-shadow:var(--shadow-1);color:var(--text);display:flex;align-items:center;justify-content:center}
 .fab:active{transform:scale(.93)}
 .layers-pop{position:absolute;z-index:445;bottom:calc(var(--nav-h) + 88px);inset-inline-end:66px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow-2);padding:6px;display:flex;flex-direction:column;gap:2px}
@@ -548,7 +552,7 @@ html[dir="rtl"] .comp-go{transform:scaleX(-1)}
 .disclaimer-check input{width:19px;height:19px;accent-color:var(--primary);flex-shrink:0;margin-top:2px}
 
 /* Toasts / banners / skeletons */
-.toast{position:fixed;bottom:calc(var(--nav-h) + 30px);left:50%;transform:translateX(-50%) translateY(8px);background:#23262A;color:#fff;padding:11px 20px;border-radius:13px;font-size:13px;font-weight:700;z-index:4000;opacity:0;transition:.3s;pointer-events:none;max-width:90vw;text-align:center;box-shadow:var(--shadow-2)}
+.toast{position:fixed;bottom:calc(var(--nav-h) + 112px);left:50%;transform:translateX(-50%) translateY(8px);background:#23262A;color:#fff;padding:11px 20px;border-radius:13px;font-size:13px;font-weight:700;z-index:4000;opacity:0;transition:.3s;pointer-events:none;max-width:90vw;text-align:center;box-shadow:var(--shadow-2)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .net-toast{position:fixed;top:0;left:0;right:0;z-index:4100;text-align:center;padding:10px 16px;font-size:13px;font-weight:800;transform:translateY(-110%);transition:.4s;pointer-events:none}
 .net-toast.show{transform:translateY(0)}
@@ -793,3 +797,70 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 #ai-table td:first-child input{min-width:118px}
 #ai-table select{font-size:11px;padding:6px 4px}
 #ai-table .num-cell input{min-width:56px}
+
+/* ── City picker (global dataset) ── */
+.city-picker-row{display:flex;gap:8px}
+.city-picker-row .city-cc{flex:0 0 38%}
+.city-picker-row .city-q{flex:1}
+.city-results{margin-top:8px;display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+.city-opt{display:flex;align-items:center;gap:8px;text-align:start;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;color:var(--text);cursor:pointer}
+.city-opt span{color:var(--muted);font-size:12px}
+.city-opt.near{border-color:var(--brand);background:rgba(235,91,56,.08)}
+.city-opt.other{border-style:dashed}
+.city-empty{color:var(--muted);font-size:13px;padding:8px 2px}
+
+/* ── AI extraction error ── */
+.ai-error{margin-top:14px;border:1px solid #e05252;background:rgba(224,82,82,.08);border-radius:14px;padding:14px;text-align:center}
+.ai-error-title{font-weight:800;color:#e05252;margin-bottom:6px}
+.ai-error-msg{font-size:14px;margin-bottom:10px}
+
+/* ── Sheet full-screen state (drag up / ⤢) ── */
+.sheet{transition:transform .32s cubic-bezier(.32,.72,0,1),opacity .22s ease,visibility .32s,height .3s cubic-bezier(.32,.72,0,1),border-radius .3s ease}
+.sheet.dragging{transition:none}
+@media (max-width:767.5px){
+  .sheet.full{height:100dvh;max-height:100dvh;border-radius:0}
+  .sheet.full .sheet-scroll{padding-top:calc(6px + env(safe-area-inset-top))}
+}
+@media (min-width:768px){
+  .sheet.full{width:min(920px,96vw);height:94dvh;max-height:94dvh}
+}
+.sheet-expand{position:absolute;top:10px;inset-inline-end:52px;width:32px;height:32px;border-radius:50%;border:none;background:var(--surface-2);color:var(--muted);font-size:15px;display:flex;align-items:center;justify-content:center;z-index:5;cursor:pointer}
+.sheet.full .sheet-expand{top:calc(10px + env(safe-area-inset-top))}
+
+/* ── Tab swipe slide ── */
+@keyframes tabInNext{from{opacity:.4;transform:translateX(26px)}to{opacity:1;transform:none}}
+@keyframes tabInPrev{from{opacity:.4;transform:translateX(-26px)}to{opacity:1;transform:none}}
+.screen.tab-anim-next{animation:tabInNext .25s ease-out}
+.screen.tab-anim-prev{animation:tabInPrev .25s ease-out}
+html[dir="rtl"] .screen.tab-anim-next{animation-name:tabInPrev}
+html[dir="rtl"] .screen.tab-anim-prev{animation-name:tabInNext}
+@media (prefers-reduced-motion:reduce){.screen.tab-anim-next,.screen.tab-anim-prev{animation:none}}
+
+/* ── Map attribution pill (license stays, never blocks) ── */
+.attr-pill{position:absolute;bottom:calc(var(--nav-h,64px) + 112px);left:66px;z-index:450;background:rgba(255,255,255,.82);backdrop-filter:blur(4px);border:1px solid rgba(0,0,0,.08);color:#444;border-radius:99px;padding:3px 9px;font-size:10.5px;line-height:1.5;cursor:pointer;max-width:min(70vw,340px)}
+.attr-pill .attr-full{display:none}
+.attr-pill.open .attr-full{display:inline}
+.attr-pill.open{border-radius:12px;padding:6px 10px}
+html[data-theme="dark"] .attr-pill{background:rgba(30,32,36,.82);color:#ccc;border-color:rgba(255,255,255,.12)}
+#modal-map{height:190px;border-radius:var(--r-md);overflow:hidden;border:2px solid rgba(235,91,56,.35);margin-bottom:8px;z-index:0;position:relative}
+#modal-map .attr-pill{bottom:8px;left:8px}
+#modal-map .leaflet-control-zoom{margin-top:8px}
+.leaflet-control-attribution{display:none!important}
+
+/* ── Facebook-style groups ── */
+.group-cover{width:100%;height:150px;object-fit:cover;border-radius:var(--r-md);margin-bottom:10px}
+.group-head-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--muted);margin-bottom:8px}
+.privacy-badge{padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;background:var(--surface-2)}
+.privacy-badge.priv{background:rgba(235,91,56,.14);color:var(--brand)}
+.group-rules-box{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;font-size:13px;white-space:pre-line;margin-bottom:12px}
+.group-rules-box b{display:block;margin-bottom:4px}
+.group-requests{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-md);padding:10px 12px;margin-bottom:12px}
+.group-requests .req-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);font-size:13px}
+.group-requests .req-row:first-of-type{border-top:none}
+.group-requests .req-row .who{flex:1;min-width:0}
+.g-templates{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.g-templates .tpl-chip{padding:6px 11px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);font-size:12px;cursor:pointer}
+.opt-tag{font-size:10.5px;color:var(--muted);font-weight:400}
+
+/* Horizontal tab swipes must reach JS, not the browser's history gesture */
+.store-list,.page-body,.sheet-scroll,.side-panel,.posts-list,.groups-grid{touch-action:pan-y}

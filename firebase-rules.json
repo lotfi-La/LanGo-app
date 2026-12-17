@@ -1,125 +1,130 @@
 {
-  "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules at go-live. Admin = RTDB node admins/<uid> === true (set only in the Firebase Console; no admin email is stored in the repo or rules). Public read for catalog/community; writes owner-scoped; moderation: post author, group owner, or admin.",
-  "rules": {
-    ".read": false,
-    ".write": false,
-    "admins": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-      ".write": false,
-      "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": false
-      }
-    },
-    "barcode_index": {
-      ".read": true,
-      ".write": "auth != null"
-    },
-    "ai_corrections": {
-      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+ "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules. Admin = RTDB node admins/<uid> === true. Groups: public groups are world-readable; private groups' posts are members-only, join via joinRequests approved by owner/admin. Public read for catalog; writes owner-scoped.",
+ "rules": {
+  ".read": false,
+  ".write": false,
+  "admins": {
+   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+   ".write": false,
+   "$uid": {
+    ".read": "auth != null && auth.uid === $uid",
+    ".write": false
+   }
+  },
+  "barcode_index": {
+   ".read": true,
+   ".write": "auth != null"
+  },
+  "ai_corrections": {
+   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+   "$cid": {
+    ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid"
+   }
+  },
+  "community": {
+   "$gid": {
+    "$postId": {
+     ".write": "auth != null && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('groups').child($gid).child('members').child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true) && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+     "comments": {
       "$cid": {
-        ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid"
+       ".write": "auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
       }
-    },
-    "community": {
-      "$gid": {
-        "$postId": {
-          ".write": "auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-          "comments": {
-            "$cid": {
-              ".write": "auth != null && (newData.child('userId').val() === auth.uid || data.child('userId').val() === auth.uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
-            }
-          },
-          "likeCount": {
-            ".write": "auth != null"
-          },
-          "likes": {
-            "$uid": {
-              ".write": "auth != null && auth.uid === $uid"
-            }
-          }
-        }
-      },
-      ".read": true
-    },
-    "groups": {
-      "$gid": {
-        ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-        "members": {
-          "$uid": {
-            ".write": "auth != null && auth.uid === $uid"
-          }
-        }
-      },
-      ".read": true
-    },
-    "price_history": {
-      "$sid": {
-        ".write": "auth != null && root.child('stores').child($sid).child('owner').val() === auth.uid"
-      },
-      ".read": true
-    },
-    "products": {
-      "$sid": {
-        "$pid": {
-          ".validate": "newData.hasChildren(['name'])"
-        },
-        ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
-      },
-      ".read": true
-    },
-    "ratings": {
-      "$sid": {
-        "$uid": {
-          ".validate": "newData.hasChild('stars')",
-          ".write": "auth != null && (auth.uid === $uid || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
-        }
-      },
-      ".read": true
-    },
-    "reports": {
-      "$rid": {
-        ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-      },
-      ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
-      ".write": true
-    },
-    "requests": {
-      "$qid": {
-        ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-      },
-      ".read": "auth != null",
-      ".write": true
-    },
-    "sellers": {
+     },
+     "likeCount": {
+      ".write": "auth != null"
+     },
+     "likes": {
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
-        ".write": "auth != null && auth.uid === $uid"
+       ".write": "auth != null && auth.uid === $uid"
       }
+     }
     },
-    "stores": {
-      "$sid": {
-        ".validate": "newData.hasChildren(['name', 'owner'])",
-        ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-        "founder": {
-          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-        },
-        "isVip": {
-          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-        },
-        "suspended": {
-          ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
-        }
-      },
-      ".read": true
+    ".read": "root.child('groups').child($gid).child('privacy').val() !== 'private' || (auth != null && (root.child('groups').child($gid).child('members').child(auth.uid).exists() === true || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true))"
+   }
+  },
+  "groups": {
+   "$gid": {
+    ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+    "members": {
+     "$uid": {
+      ".write": "auth != null && ((auth.uid === $uid) && (root.child('groups').child($gid).child('privacy').val() !== 'private' || root.child('groups').child($gid).child('members').child(auth.uid).exists() === true || !newData.exists()) || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+     }
     },
-    "views": {
-      "$sid": {
-        "$pid": {
-          ".write": true
-        }
-      },
-      ".read": true
+    "joinRequests": {
+     "$uid": {
+      ".write": "auth != null && (auth.uid === $uid || root.child('groups').child($gid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+     }
     }
+   },
+   ".read": true
+  },
+  "price_history": {
+   "$sid": {
+    ".write": "auth != null && root.child('stores').child($sid).child('owner').val() === auth.uid"
+   },
+   ".read": true
+  },
+  "products": {
+   "$sid": {
+    "$pid": {
+     ".validate": "newData.hasChildren(['name'])"
+    },
+    ".write": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+   },
+   ".read": true
+  },
+  "ratings": {
+   "$sid": {
+    "$uid": {
+     ".validate": "newData.hasChild('stars')",
+     ".write": "auth != null && (auth.uid === $uid || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)"
+    }
+   },
+   ".read": true
+  },
+  "reports": {
+   "$rid": {
+    ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+   },
+   ".read": "auth != null && root.child('admins').child(auth.uid).exists() === true",
+   ".write": true
+  },
+  "requests": {
+   "$qid": {
+    ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+   },
+   ".read": "auth != null",
+   ".write": true
+  },
+  "sellers": {
+   "$uid": {
+    ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
+    ".write": "auth != null && auth.uid === $uid"
+   }
+  },
+  "stores": {
+   "$sid": {
+    ".validate": "newData.hasChildren(['name', 'owner'])",
+    ".write": "auth != null && (newData.child('owner').val() === auth.uid || data.child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+    "founder": {
+     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+    },
+    "isVip": {
+     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+    },
+    "suspended": {
+     ".write": "auth != null && root.child('admins').child(auth.uid).exists() === true"
+    }
+   },
+   ".read": true
+  },
+  "views": {
+   "$sid": {
+    "$pid": {
+     ".write": true
+    }
+   },
+   ".read": true
   }
+ }
 }

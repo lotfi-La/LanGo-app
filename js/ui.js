@@ -7,6 +7,7 @@ import { emit } from './state.js';
 const openStack = [];
 export function openSheet(id) {
   const el = $(id); if (!el) return;
+  el.classList.remove('full'); el.style.height = ''; // always start at half height
   el.hidden = false;
   requestAnimationFrame(() => el.classList.add('open'));
   if (!openStack.includes(id)) openStack.push(id);
@@ -34,26 +35,56 @@ export function closeTopSheet() {
   return !!top;
 }
 export const isSheetOpen = id => openStack.includes(id);
+export const anySheetOpen = () => openStack.length > 0;
 
 export function initSheets() {
   $('sheet-backdrop').addEventListener('click', closeTopSheet);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTopSheet(); });
   $$('.sheet').forEach(sheet => {
     sheet.addEventListener('click', e => { if (e.target.closest('[data-close]')) closeSheet(sheet.id); });
-    // drag-to-dismiss from grabber OR sheet head, with snap-back (mobile)
+    // Drag gestures (mobile): drag UP expands the sheet to full screen,
+    // drag DOWN from full returns to half height, drag down from half
+    // dismisses (Lotfi, 16 Dec 2026). Snap points animate via CSS.
+    // Double-tap on the grabber or the ⤢ button toggles full/half too.
     const handles = [sheet.querySelector('[data-grab]'), sheet.querySelector('.sheet-head')].filter(Boolean);
     if (!handles.length) return;
-    let startY = null, dy = 0;
-    const onStart = e => { startY = e.touches[0].clientY; dy = 0; sheet.classList.add('dragging'); };
+    const expandBtn = document.createElement('button');
+    expandBtn.className = 'sheet-expand'; expandBtn.type = 'button';
+    expandBtn.textContent = '⤢'; expandBtn.setAttribute('aria-label', 'Expand');
+    sheet.appendChild(expandBtn);
+    const setFull = full => {
+      sheet.classList.toggle('full', full);
+      sheet.style.height = '';
+      expandBtn.textContent = full ? '⤡' : '⤢';
+    };
+    expandBtn.addEventListener('click', e => { e.stopPropagation(); setFull(!sheet.classList.contains('full')); });
+    let startY = null, dy = 0, startH = 0, wasFull = false, lastTap = 0;
+    const onStart = e => {
+      if (matchMedia('(min-width:768px)').matches) return; // desktop: ⤢ button only
+      startY = e.touches[0].clientY; dy = 0;
+      startH = sheet.offsetHeight; wasFull = sheet.classList.contains('full');
+      sheet.classList.add('dragging');
+      const now = Date.now();
+      if (now - lastTap < 320) setFull(!wasFull);
+      lastTap = now;
+    };
     const onMove = e => {
       if (startY == null) return;
       dy = e.touches[0].clientY - startY;
-      if (dy > 0) sheet.style.transform = `translateY(${dy}px)`;
+      const vh = innerHeight;
+      const h = Math.max(120, Math.min(vh, startH - dy));
+      sheet.style.height = h + 'px';
+      sheet.classList.toggle('full', h > vh * 0.92);
+      if (dy > 0 && !wasFull) sheet.style.transform = `translateY(${Math.max(0, dy - (startH - h))}px)`;
     };
     const onEnd = () => {
       sheet.classList.remove('dragging');
+      const vh = innerHeight;
+      const h = sheet.offsetHeight;
       sheet.style.transform = '';
-      if (dy > 90) closeSheet(sheet.id);
+      if (!wasFull && dy > 90 && h <= startH - 60) { sheet.style.height = ''; closeSheet(sheet.id); }
+      else if (h > vh * 0.75) setFull(true);
+      else setFull(false);
       startY = null; dy = 0;
     };
     handles.forEach(h => {

@@ -5,11 +5,12 @@ import { $, $$, esc, toast, netToast, timeSince, getUserId, getAlias, starsHTML 
 import { t, setLang, curLang } from './i18n.js';
 import { CITIES, DEMO } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
-import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch } from './ui.js';
+import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
+import { mountCityPicker, cityLabel, loadCities } from './cities.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI } from './map.js';
 import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadAllProducts, loadRatingsSummaries, renderFavorites } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
-import { initCommunityEvents, renderGroups, badgesFor } from './community.js';
+import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
 
 /* ── theme ── */
@@ -124,13 +125,14 @@ async function renderAccount() {
 }
 
 /* ── product request (spec P3) ── */
+let reqCity = null;
 async function submitRequest() {
   const product = $('req-product').value.trim();
   if (!product) { toast(t.reqErr); return; }
   const btn = $('btn-request-submit');
   setBusy(btn, true, t.saving);
   try {
-    await Data.addRequest({ product, city: $('req-city').value, note: $('req-note').value.trim(), alias: getAlias(), userId: getUserId(), ts: Date.now() });
+    await Data.addRequest({ product, city: reqCity ? (curLang === 'ar' && reqCity.ar ? reqCity.ar : reqCity.name) : '', note: $('req-note').value.trim(), alias: getAlias(), userId: getUserId(), ts: Date.now() });
     closeSheet('request-sheet');
     toast(t.reqSent);
   } catch (e) { toast(t.saveErr + (e.message || '')); }
@@ -141,7 +143,21 @@ async function submitRequest() {
 let installPrompt = null;
 function initPWA() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(e => console.warn('[SW]', e));
+    // Update flow: a new SW version activates immediately (skipWaiting +
+    // clients.claim in sw.js) and the page reloads once so phones never
+    // stay stuck on cached JS after a fix ships. The first-install claim
+    // must NOT reload (the page already runs fresh code, and reloading on
+    // first claim can loop on browsers that start uncontrolled).
+    let reloaded = false;
+    let hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) { hadController = true; return; }
+      if (reloaded) return; reloaded = true; location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(e => console.warn('[SW]', e));
   }
   addEventListener('beforeinstallprompt', e => {
     e.preventDefault();
@@ -193,10 +209,10 @@ async function boot() {
   initPWA();
   initOffline();
 
-  // tabs
-  $('pill-nav').addEventListener('click', e => {
-    const btn = e.target.closest('[data-tab]'); if (!btn) return;
-    const tab = btn.dataset.tab;
+  // tabs (tap + Instagram-style horizontal swipe)
+  const TABS = ['map', 'stores', 'community', 'account'];
+  const currentTab = () => document.querySelector('.pill-btn.active')?.dataset.tab || 'map';
+  function goTab(tab, dir = 0) {
     if (tab === 'map') {
       showScreen('customer'); setTab('map');
       document.getElementById('side-panel').classList.remove('open');
@@ -210,14 +226,63 @@ async function boot() {
       renderGroups();
     } else if (tab === 'account') {
       renderAccount(); openSheet('account-sheet');
+      return;
     }
+    if (dir !== 0) {
+      const scr = document.querySelector('.screen.active');
+      if (scr) {
+        scr.classList.remove('tab-anim-next', 'tab-anim-prev');
+        void scr.offsetWidth; // restart animation
+        scr.classList.add(dir > 0 ? 'tab-anim-next' : 'tab-anim-prev');
+        scr.addEventListener('animationend', () => scr.classList.remove('tab-anim-next', 'tab-anim-prev'), { once: true });
+      }
+    }
+  }
+  $('pill-nav').addEventListener('click', e => {
+    const btn = e.target.closest('[data-tab]'); if (!btn) return;
+    goTab(btn.dataset.tab);
   });
+  /* Tab swipe — conflict-free rule: horizontal tab swipes apply ONLY when no
+     sheet is open (sheets keep their vertical drag/expand gestures), only on
+     the customer/community screens, and on the Map tab only from a 24px
+     screen-edge start so map panning is never hijacked. RTL mirrors the
+     direction (Arabic: swipe right = next tab). */
+  let swipeStart = null;
+  document.addEventListener('touchstart', e => {
+    if (anySheetOpen()) { swipeStart = null; return; }
+    const scr = document.querySelector('.screen.active')?.id;
+    if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
+    const t0 = e.touches[0];
+    swipeStart = { x: t0.clientX, y: t0.clientY, time: Date.now(), tab: currentTab() };
+  }, { passive: true });
+  document.addEventListener('touchend', e => {
+    if (!swipeStart) return;
+    const t0 = e.changedTouches[0];
+    const dx = t0.clientX - swipeStart.x, dy = t0.clientY - swipeStart.y;
+    const dt = Date.now() - swipeStart.time;
+    const startX = swipeStart.x, fromTab = swipeStart.tab;
+    swipeStart = null;
+    if (dt > 600 || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+    if (fromTab === 'map') {
+      const edge = 24;
+      if (startX > edge && startX < innerWidth - edge) return; // map panning wins
+    }
+    const rtl = document.documentElement.dir === 'rtl' || getComputedStyle(document.body).direction === 'rtl';
+    const dir = (dx < 0 ? 1 : -1) * (rtl ? -1 : 1); // +1 = next tab
+    const idx = TABS.indexOf(fromTab) + dir;
+    if (idx < 0 || idx >= TABS.length) return;
+    goTab(TABS[idx], dir);
+  }, { passive: true });
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
   $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
   $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });
   $('menu-request').addEventListener('click', () => {
     closeSheet('account-sheet');
-    $('req-city').innerHTML = CITIES.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
+    reqCity = null; $('req-city-chosen').textContent = '';
+    mountCityPicker($('req-city-picker'), {
+      gps: S.loc?.lat ? { lat: S.loc.lat, lng: S.loc.lng } : null,
+      onPick: c => { reqCity = c; const { main, sub } = cityLabel(c); $('req-city-chosen').textContent = t.cityChosen(main + (sub ? ` · ${sub}` : '')); }
+    });
     $('req-product').value = ''; $('req-note').value = '';
     openSheet('request-sheet');
   });
@@ -261,15 +326,16 @@ async function boot() {
 
   // location help
   on('loc:help', () => {
-    $('city-row').innerHTML = CITIES.map((c, i) => `<button class="chip" data-city="${i}">📍 ${esc(c.name)}</button>`).join('');
+    mountCityPicker($('loc-city-picker'), {
+      gps: S.loc?.lat ? { lat: S.loc.lat, lng: S.loc.lng } : null,
+      onPick: c => {
+        if (c.lat != null && c.lng != null) setManualCity({ name: curLang === 'ar' && c.ar ? c.ar : c.name, lat: c.lat, lng: c.lng });
+        closeSheet('loc-sheet');
+      }
+    });
     openSheet('loc-sheet');
   });
   $('btn-loc-enable').addEventListener('click', () => { closeSheet('loc-sheet'); requestLocation(); });
-  $('city-row').addEventListener('click', e => {
-    const b = e.target.closest('[data-city]'); if (!b) return;
-    setManualCity(CITIES[+b.dataset.city]);
-    closeSheet('loc-sheet');
-  });
   $('offline-retry')?.addEventListener('click', () => location.reload());
 
   // splash
@@ -282,6 +348,9 @@ async function boot() {
     setTimeout(() => { getMap()?.invalidateSize(true); renderPins(); fitStores(); }, 200);
     initOnboarding();
     if (localStorage.getItem('lango_welcomed_v2')) requestLocation(true);
+    // Group deep link (#group/<gid>) — how private groups are reached to request joining
+    const gm = location.hash.match(/^#group\/(.+)$/);
+    if (gm) openGroup(decodeURIComponent(gm[1]));
   };
   let splashDone = false;
   $('splash-skip').addEventListener('click', endSplash);

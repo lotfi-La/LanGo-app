@@ -114,6 +114,7 @@
   </div>
   <div class="layers-pop" id="layers-pop" hidden>
     <button data-layer="streets" class="layer-opt active" data-i18n="layerStreets">خريطة الشوارع</button>
+    <button data-layer="esriStreets" class="layer-opt" data-i18n="layerEsri">خريطة Esri</button>
     <button data-layer="satellite" class="layer-opt" data-i18n="layerSatellite">قمر صناعي</button>
   </div>
 
@@ -165,9 +166,14 @@
       <div class="page-sub" id="posts-group-sub"></div>
     </div>
     <button class="btn-soft" id="btn-join-group" hidden></button>
+    <button class="btn-soft" id="btn-edit-group" hidden>✏️</button>
     <button class="btn-primary small" id="btn-new-post">✏️ <span data-i18n="post">منشور</span></button>
   </header>
   <div class="page-body">
+    <img class="group-cover" id="group-cover" alt="" hidden>
+    <div class="group-head-meta" id="group-head-meta"></div>
+    <div class="group-rules-box" id="group-rules-box" hidden></div>
+    <div class="group-requests" id="group-requests" hidden></div>
     <div class="posts-list" id="posts-list"></div>
     <button class="btn-soft wide" id="btn-load-more" hidden data-i18n="loadMore">عرض المزيد</button>
   </div>
@@ -529,6 +535,11 @@
       <img id="ai-preview" class="upload-preview wide" alt="" hidden>
     </div>
     <div id="ai-working" hidden><div class="spinner"></div><div class="sheet-sub" style="text-align:center" data-i18n="aiWorking">جارٍ قراءة الصورة…</div></div>
+    <div id="ai-error" class="ai-error" hidden>
+      <div class="ai-error-title" data-i18n="aiErrTitle">تعذّر الاستخراج</div>
+      <div class="ai-error-msg" id="ai-error-msg"></div>
+      <button class="btn-soft" id="btn-ai-retry" data-i18n="aiRetry">إعادة المحاولة</button>
+    </div>
     <div id="ai-step2" hidden>
       <div class="f-section" data-i18n="aiReview">راجع المنتجات المستخرجة</div>
       <div class="import-table-wrap"><table class="import-table" id="ai-table"></table></div>
@@ -626,6 +637,8 @@
     </label>
     <label class="f-label" data-i18n="sNameLbl">اسم المحل *</label>
     <input class="f-input" id="s-name" type="text">
+    <label class="f-label" data-i18n="storeCityLbl">المدينة</label>
+    <div id="s-city-picker"></div><div class="sheet-sub" id="s-city-chosen"></div>
     <label class="f-label" data-i18n="sAddrLbl">العنوان</label>
     <input class="f-input" id="s-addr" type="text">
     <label class="f-label" data-i18n="sPhoneLbl">رقم الهاتف</label>
@@ -711,21 +724,36 @@
   </div>
 </section>
 
-<!-- Create group -->
+<!-- Create / edit group (Facebook-style free form) -->
 <section class="sheet tall" id="group-form-sheet" role="dialog" aria-modal="true" hidden>
   <div class="sheet-grab" data-grab></div>
   <div class="sheet-scroll">
-    <div class="sheet-head"><span data-i18n="createGroup">إنشاء مجموعة</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="sheet-head"><span id="g-form-title" data-i18n="createGroup">إنشاء مجموعة</span><button class="sheet-x" data-close aria-label="Close">✕</button></div>
+    <div class="g-templates" id="g-templates"></div>
+    <label class="f-label" data-i18n="groupCover">صورة الغلاف</label>
+    <label class="upload-zone" for="g-cover-input">
+      <img id="g-cover-preview" alt="" hidden>
+      <span id="g-cover-ph">🖼️ <span data-i18n="choosePhoto">اختر صورة</span></span>
+    </label>
+    <input type="file" id="g-cover-input" accept="image/*" hidden>
     <label class="f-label" data-i18n="groupName">اسم المجموعة *</label>
-    <input class="f-input" id="g-name" type="text" maxlength="50">
-    <label class="f-label" data-i18n="groupDesc">وصف قصير</label>
-    <input class="f-input" id="g-desc" type="text" maxlength="120">
+    <input class="f-input" id="g-name" type="text" maxlength="80">
+    <label class="f-label" data-i18n="groupDesc">الوصف</label>
+    <textarea class="f-input" id="g-desc" rows="3" maxlength="500"></textarea>
+    <label class="f-label" data-i18n="groupPrivacy">الخصوصية</label>
+    <div class="seg" role="tablist">
+      <button class="seg-btn active" id="g-priv-public" type="button">🌍 <span data-i18n="groupPublic">عامة</span></button>
+      <button class="seg-btn" id="g-priv-private" type="button">🔒 <span data-i18n="groupPrivate">خاصة</span></button>
+    </div>
+    <div class="sheet-sub" id="g-priv-hint"></div>
     <label class="f-label" data-i18n="groupIcon">أيقونة</label>
     <div class="icon-row" id="g-icons"></div>
     <div class="f-row">
-      <div><label class="f-label" data-i18n="groupCategory">التصنيف</label><select class="f-input" id="g-cat"></select></div>
-      <div><label class="f-label" data-i18n="groupCity">المدينة</label><select class="f-input" id="g-city"></select></div>
+      <div><label class="f-label"><span data-i18n="groupCategory">التصنيف</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><select class="f-input" id="g-cat"></select></div>
+      <div><label class="f-label"><span data-i18n="groupCity">المدينة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label><div id="g-city-picker"></div><div class="sheet-sub" id="g-city-chosen"></div></div>
     </div>
+    <label class="f-label"><span data-i18n="groupRules">قوانين المجموعة</span> <span class="opt-tag" data-i18n="optional">اختياري</span></label>
+    <textarea class="f-input" id="g-rules" rows="3" maxlength="1000"></textarea>
     <button class="btn-primary big" id="btn-create-group-submit" data-i18n="createGroup">إنشاء مجموعة</button>
   </div>
 </section>
@@ -752,7 +780,7 @@
     <label class="f-label" data-i18n="reqProductName">اسم المنتج *</label>
     <input class="f-input" id="req-product" type="text" maxlength="80">
     <label class="f-label" data-i18n="groupCity">المدينة</label>
-    <select class="f-input" id="req-city"></select>
+    <div id="req-city-picker"></div><div class="sheet-sub" id="req-city-chosen"></div>
     <label class="f-label" data-i18n="reqNote">ملاحظة (اختياري)</label>
     <input class="f-input" id="req-note" type="text" maxlength="150">
     <button class="btn-primary big" id="btn-request-submit" data-i18n="confirm">تأكيد</button>
@@ -770,7 +798,7 @@
     <p class="sheet-sub" data-i18n="locText">LanGo يستعمل موقعك لعرض المحلات القريبة وحساب المسافات. لن نشارك موقعك مع أي طرف.</p>
     <button class="btn-primary big" id="btn-loc-enable" data-i18n="locEnable">تفعيل الموقع</button>
     <div class="f-section" data-i18n="orChooseCity">أو اختر مدينة (موقع تقريبي)</div>
-    <div class="chip-row" id="city-row"></div>
+    <div id="loc-city-picker"></div>
   </div>
 </section>
 
