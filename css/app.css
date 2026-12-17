@@ -808,6 +808,7 @@ html[dir="rtl"] .menu-row .menu-arrow{transform:scaleX(-1)}
 #ai-table td:first-child input{min-width:118px}
 #ai-table select{font-size:11px;padding:6px 4px}
 #ai-table .num-cell input{min-width:56px}
+#ai-table .ai-chip{display:inline-block;margin-top:3px;padding:2px 7px;border-radius:99px;background:var(--primary-soft);color:var(--primary-d);font-size:10px;font-weight:700;white-space:nowrap}
 
 /* ── City picker (global dataset) ── */
 .city-picker-row{display:flex;gap:8px}

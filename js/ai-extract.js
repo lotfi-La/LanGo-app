@@ -19,7 +19,16 @@
 // }
 //
 // rows = [{ name, price: number|null, category, barcode: string|null,
-//           confidence: number|null }]
+//           confidence: number|null, priceVisible: boolean,
+//           barcodeVisible: boolean }]
+//
+// Price/barcode enforcement (live failure 17 Dec 2026: gemini-3.8-flash
+// invented prices 200/200/150 and barcodes 6130502001018… for a photo
+// with NO price tags and NO readable barcodes, despite prompt hardening):
+// the model must also emit price_visible / barcode_visible booleans, and
+// normalization strips any price/barcode whose flag is not literally
+// true. Prompt-only enforcement proved insufficient — the client is the
+// authority.
 //
 // Live-path failures throw an Error with `.code` one of
 // 'AI_NOT_CONFIGURED' | 'AI_UNAVAILABLE' | 'AI_PARSE' and a short Arabic
@@ -106,20 +115,28 @@ function stageError(stage, cause) {
 /* ───────────────────────── demo mock ───────────────────────── */
 
 // Fixed sample shelf (mirrors the demo seed store s1) so the whole
-// review-and-save flow is testable offline with ?demo=1.
+// review-and-save flow is testable offline with ?demo=1. Raw rows carry
+// the visibility flags and pass through the same normalization as live
+// output — every parse path is enforced, no exceptions.
 const MOCK_ROWS = [
-  { name: 'حليب كانديا 1ل', price: 130, category: 'food', barcode: '6194002800011', confidence: 0.96 },
-  { name: 'زيت عافية 5ل', price: 950, category: 'food', barcode: null, confidence: 0.92 },
-  { name: 'سكر أبيض 1كغ', price: 95, category: 'food', barcode: null, confidence: 0.89 },
-  { name: 'قهوة فاكتو 250غ', price: 250, category: 'food', barcode: null, confidence: 0.94 },
-  { name: 'منظف أرضية 1ل', price: 320, category: 'general', barcode: null, confidence: 0.85 }
+  { name: 'حليب كانديا 1ل', price: 130, price_visible: true, category: 'food', barcode: '6194002800011', barcode_visible: true, confidence: 0.96 },
+  { name: 'زيت عافية 5ل', price: 950, price_visible: true, category: 'food', barcode: null, barcode_visible: false, confidence: 0.92 },
+  { name: 'سكر أبيض 1كغ', price: 95, price_visible: true, category: 'food', barcode: null, barcode_visible: false, confidence: 0.89 },
+  { name: 'قهوة فاكتو 250غ', price: 250, price_visible: true, category: 'food', barcode: null, barcode_visible: false, confidence: 0.94 },
+  { name: 'منظف أرضية 1ل', price: 320, price_visible: true, category: 'general', barcode: null, barcode_visible: false, confidence: 0.85 }
 ];
 
 async function extractMock(file) {
   await new Promise(r => setTimeout(r, 900)); // simulate analysis time
   const name = String(file?.name || '').toLowerCase();
   if (name.includes('empty')) return { rows: [], source: 'mock' };
-  return { rows: MOCK_ROWS.map(r => ({ ...r })), source: 'mock' };
+  // Simulates the live tag-less-photo failure: model invents prices and
+  // barcodes with honest false flags — normalization must strip them.
+  if (name.includes('notags')) return { rows: normalizeRows([
+    { name: 'شوكولاتة أمباسادور', price: 200, price_visible: false, category: 'food', barcode: '6130502001018', barcode_visible: false, confidence: 0.9 },
+    { name: 'ماكسون كاراميل', price: 150, price_visible: false, category: 'food', barcode: '6130502004019', barcode_visible: false, confidence: 0.88 }
+  ]), source: 'mock' };
+  return { rows: normalizeRows(MOCK_ROWS), source: 'mock' };
 }
 
 /* ───────────────────────── sanitizing ───────────────────────── */
@@ -167,11 +184,18 @@ function sanitizeRow(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const name = String(raw.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 120);
   if (!name) return null;
+  // Visibility enforcement: ONLY the literal boolean true keeps a value.
+  // Missing flags, false, or truthy non-booleans ("true", 1) all strip —
+  // a price/barcode the model cannot claim to have read does not exist.
+  const priceVisible = raw.price_visible === true;
+  const barcodeVisible = raw.barcode_visible === true;
   return {
     name,
-    price: parsePrice(raw.price),
+    price: priceVisible ? parsePrice(raw.price) : null,
+    priceVisible,
     category: parseCategory(raw.category),
-    barcode: parseBarcode(raw.barcode),
+    barcode: barcodeVisible ? parseBarcode(raw.barcode) : '',
+    barcodeVisible,
     confidence: parseConfidence(raw.confidence)
   };
 }
@@ -186,6 +210,14 @@ function sanitizeRows(list) {
   }
   return out;
 }
+
+/**
+ * Normalize raw model rows into review rows, enforcing price/barcode
+ * visibility: price_visible !== true → price null; barcode_visible
+ * !== true → barcode ''. Every parse path (schema, prompt-only JSON,
+ * demo mock) goes through here.
+ */
+export function normalizeRows(list) { return sanitizeRows(list); }
 
 /* ───────────────────────── image → inline data ───────────────────────── */
 
@@ -271,11 +303,13 @@ export function buildPrompt(lang, rootKind, secondChance = false) {
       'For each distinct product return:',
       '- name: brand + product + variant exactly as printed (Arabic or French), e.g. "Ambassador chocolate", "Maxon Caramel", including size/weight when visible. Stacked identical units count as ONE row;',
       '- price: ONLY a number you can literally read on a price tag, shelf label or price sticker visible in the photo for that product. If no price tag for that product is clearly visible, price MUST be null. NEVER estimate, guess, round, or recall a typical/market price from your knowledge of the product, its brand, its size, or from other products in the photo. A price whose digits you cannot see printed in the photo does not exist — output null;',
+      '- price_visible: true ONLY if you can literally read that price\'s digits printed on a price tag, shelf label or sticker in the photo. If you cannot see the digits, price_visible MUST be false and price MUST be null. The app discards any price whose price_visible is not true, so an invented price is useless as well as wrong;',
       '- category: one of food, clothing, beauty, pharmacy, electronics, appliances, furniture, home, cars, building, sports, kids, books, pets, services, general, other;',
-      '- barcode: the barcode digits only if every digit is clearly readable, otherwise null;',
+      '- barcode: the barcode digits only if every digit is clearly readable, otherwise null. Never invent or recall barcode digits;',
+      '- barcode_visible: true ONLY if you can literally read every barcode digit in the photo. If any digit is not readable, barcode_visible MUST be false and barcode MUST be null. The app discards any barcode whose barcode_visible is not true;',
       '- confidence: your confidence in this row, 0 to 1.',
       'Read text on packaging spines and sides too, not only front labels. Ignore people, shelving and background. Do not invent products or prices — an invented price is a serious error, and null is always the correct answer when no price tag is visible.',
-      'Before answering, check every price: can you see its digits printed in the photo? If not, set it to null.',
+      'Before answering, check every price and barcode: can you see its digits printed in the photo? If not, set the value to null and its _visible flag to false.',
       ...(secondChance ? ['Look again carefully: list every product whose brand or name you can read anywhere in the photo, even partially.'] : []),
       tail
     ].join('\n');
@@ -286,11 +320,13 @@ export function buildPrompt(lang, rootKind, secondChance = false) {
     'لكل منتج مميّز أعد:',
     '- name: العلامة + اسم المنتج + النوع كما هو مطبوع تمامًا (بالعربية أو الفرنسية)، مثل «شوكولاتة أمباسادور» و«ماكسون كاراميل» و«أمباسادور أسود»، مع الحجم/الوزن إن ظهرا. الوحدات المكدّسة المتماثلة تُحسب صفًا واحدًا؛',
     '- price: رقم تقرؤه حرفيًا فقط على بطاقة سعر أو ملصق سعر ظاهر في الصورة لذلك المنتج. إن لم تظهر بطاقة سعر ذلك المنتج بوضوح، يجب أن يكون price بقيمة null. لا تقدّر ولا تخمّن ولا تقرّب ولا تستحضر سعرًا معتادًا أو سعريًا من معرفتك بالمنتج أو علامته أو حجمه أو من منتجات أخرى في الصورة أبدًا. السعر الذي لا ترى أرقامه مطبوعة في الصورة غير موجود — أخرج null؛',
+    '- price_visible: قيمة true فقط إن كنت تقرأ أرقام ذلك السعر حرفيًا مطبوعة على بطاقة سعر أو ملصق سعر في الصورة. إن لم ترَ الأرقام، يجب أن يكون price_visible بقيمة false وأن يكون price بقيمة null. التطبيق يحذف أي سعر لا يكون price_visible له true، فالسعر المخترع عديم الفائدة فضلًا عن كونه خطأ؛',
     '- category: واحدة من food (مواد غذائية)، clothing (ملابس)، beauty (تجميل)، pharmacy (صيدلية)، electronics (إلكترونيات)، appliances (أجهزة كهرومنزلية)، furniture (أثاث)، home (منزل)، cars (سيارات)، building (مواد بناء)، sports (رياضة)، kids (أطفال)، books (كتب)، pets (حيوانات)، services (خدمات)، general (عام)، other (أخرى)؛',
-    '- barcode: أرقام الباركود فقط إن كانت كل الأرقام واضحة تمامًا، وإلا null؛',
+    '- barcode: أرقام الباركود فقط إن كانت كل الأرقام واضحة تمامًا، وإلا null. لا تخترع أرقام باركود ولا تستحضرها أبدًا؛',
+    '- barcode_visible: قيمة true فقط إن كنت تقرأ كل أرقام الباركود حرفيًا في الصورة. إن تعذّرت قراءة أي رقم، يجب أن يكون barcode_visible بقيمة false وأن يكون barcode بقيمة null. التطبيق يحذف أي باركود لا يكون barcode_visible له true؛',
     '- confidence: درجة ثقتك في هذا الصف، من 0 إلى 1.',
     'اقرأ النصوص على جوانب الأغلفة وحوافها أيضًا، لا الواجهات فقط. تجاهل الأشخاص والرفوف والخلفية. لا تخترع منتجات أو أسعارًا — اختراع سعر خطأ جسيم، وnull هي الإجابة الصحيحة دائمًا عند غياب بطاقة سعر ظاهرة.',
-    'قبل الإجابة، راجع كل سعر: هل ترى أرقامه مطبوعة في الصورة؟ إن لم ترها فاجعله null.',
+    'قبل الإجابة، راجع كل سعر وباركود: هل ترى أرقامه مطبوعة في الصورة؟ إن لم ترها فاجعل القيمة null وعلم _visible بقيمة false.',
     ...(secondChance ? ['انظر مجددًا بعناية: اذكر كل منتج تستطيع قراءة علامته أو اسمه في أي موضع من الصورة، ولو جزئيًا.'] : []),
     tail
   ].join('\n');
@@ -300,8 +336,15 @@ export function buildResponseSchema(aiMod, rootKind) {
   // The price description is a hard instruction, not documentation: the
   // model must emit null unless the price digits are literally visible
   // on a tag/label in the photo (live failure 17 Dec 2026: invented
-  // 300/300/100/1000 prices on a photo with no price tags).
+  // 300/300/100/1000 prices on a photo with no price tags). The
+  // *_visible booleans are REQUIRED (not optional) so the model must
+  // decide explicitly; normalization strips any value whose flag is
+  // not true (live failure later that day: invented 200/200/150 +
+  // barcodes despite the prompt — enforcement now lives client-side).
   const PRICE_DESC = 'Shelf price in DZD ONLY if its digits are literally readable on a price tag, shelf label or sticker visible in the photo for this product. If no price tag is clearly visible, this MUST be null. Never estimate, guess, or recall a typical price from product knowledge.';
+  const PRICE_VISIBLE_DESC = 'true ONLY if you can literally read this price\'s digits printed on a price tag, shelf label or sticker in the photo. If you cannot see the digits, this MUST be false and price MUST be null.';
+  const BARCODE_DESC = 'Barcode digits ONLY if every digit is literally readable in the photo; otherwise null. Never invent or recall barcode digits.';
+  const BARCODE_VISIBLE_DESC = 'true ONLY if you can literally read every barcode digit in the photo. If any digit is not readable, this MUST be false and barcode MUST be null.';
   const Schema = aiMod?.Schema;
   const ST = aiMod?.SchemaType;
   if (Schema && typeof Schema.object === 'function') {
@@ -309,10 +352,12 @@ export function buildResponseSchema(aiMod, rootKind) {
       properties: {
         name: Schema.string(),
         price: Schema.number({ description: PRICE_DESC, nullable: true }),
+        price_visible: Schema.boolean({ description: PRICE_VISIBLE_DESC }),
         category: typeof Schema.enumString === 'function'
           ? Schema.enumString({ enum: AI_CATEGORIES })
           : Schema.string(),
-        barcode: Schema.string(),
+        barcode: Schema.string({ description: BARCODE_DESC }),
+        barcode_visible: Schema.boolean({ description: BARCODE_VISIBLE_DESC }),
         confidence: Schema.number()
       },
       optionalProperties: ['price', 'barcode', 'confidence']
@@ -327,8 +372,10 @@ export function buildResponseSchema(aiMod, rootKind) {
       properties: {
         name: { type: ST.STRING },
         price: { type: ST.NUMBER, description: PRICE_DESC, nullable: true },
+        price_visible: { type: ST.BOOLEAN, description: PRICE_VISIBLE_DESC },
         category: { type: ST.STRING, enum: AI_CATEGORIES },
-        barcode: { type: ST.STRING },
+        barcode: { type: ST.STRING, description: BARCODE_DESC },
+        barcode_visible: { type: ST.BOOLEAN, description: BARCODE_VISIBLE_DESC },
         confidence: { type: ST.NUMBER }
       },
       optionalProperties: ['price', 'barcode', 'confidence']
@@ -518,7 +565,7 @@ export function parseAiText(text) {
   catch (e) { throw aiError('AI_PARSE', 'AI response was not valid JSON.', e); }
   const list = Array.isArray(data) ? data : (data?.products || data?.items || data?.rows);
   if (!Array.isArray(list)) throw aiError('AI_PARSE', 'AI JSON did not contain a product array.');
-  return sanitizeRows(list);
+  return normalizeRows(list);
 }
 
 async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens, secondChance = false) {

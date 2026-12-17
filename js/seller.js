@@ -761,7 +761,7 @@ function renderAiTable() {
     aiRows.map((r, i) => `
     <tr>
       <td><input data-ai="name" data-i="${i}" value="${esc(r.name || '')}"></td>
-      <td class="num-cell"><input data-ai="price" data-i="${i}" type="number" min="0" value="${r.price ?? ''}"></td>
+      <td class="num-cell"><input data-ai="price" data-i="${i}" type="number" min="0" value="${r.price ?? ''}">${r.priceVisible === false ? `<span class="ai-chip">${esc(t.aiPriceNotVisible)}</span>` : ''}</td>
       <td><select data-ai="category" data-i="${i}">${CATEGORY_IDS.map(c => `<option value="${c}" ${r.category === c ? 'selected' : ''}>${esc(catLabel(c))}</option>`).join('')}</select></td>
       <td class="num-cell"><input data-ai="barcode" data-i="${i}" value="${esc(r.barcode || '')}"></td>
       <td class="del-cell"><button class="btn-icon-sm del" data-ai-del="${i}" aria-label="${esc(t.delRow)}">🗑️</button></td>
@@ -769,6 +769,8 @@ function renderAiTable() {
   $$('#ai-table [data-ai]').forEach(el => el.addEventListener('input', () => {
     const i = +el.dataset.i;
     aiRows[i][el.dataset.ai] = el.dataset.ai === 'price' ? parseFloat(el.value) : el.value;
+    // Merchant typed a real price: the «سعر غير ظاهر» chip no longer applies.
+    if (el.dataset.ai === 'price' && parseFloat(el.value) > 0) el.closest('td')?.querySelector('.ai-chip')?.remove();
     paintAiSave();
   }));
   $$('#ai-table [data-ai-del]').forEach(b => b.addEventListener('click', () => {
