@@ -244,7 +244,7 @@ export function toggleWatch(storeId, productId, p) {
   if (isWatching(storeId, productId)) {
     S.watchlist = S.watchlist.filter(w => !(w.storeId === storeId && w.productId === productId));
     saveWatchlist(); renderWatchlist();
-    toast(t.watchTitle2 + ': ' + t.favRemoved, 1800);
+    toast(t.watchTitle2 + ': ' + t.favRemoved, 3000);
     const wbtn = $('pd-watch'); if (wbtn) { wbtn.classList.remove('on'); wbtn.innerHTML = `${icon('bell')} ${t.watchPrice}`; }
     return;
   }
@@ -255,7 +255,7 @@ export function toggleWatch(storeId, productId, p) {
   if (isNaN(target) || target <= 0) return;
   S.watchlist.push({ storeId, productId, name: p.name, target, lastPrice: cur });
   saveWatchlist(); renderWatchlist();
-  toast(t.watching, 1800);
+  toast(t.watching, 3000);
   const btn = $('pd-watch'); if (btn) { btn.classList.add('on'); btn.innerHTML = `${icon('bell')} ${t.watching}`; }
 }
 export function checkWatchlist() {

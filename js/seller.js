@@ -579,7 +579,7 @@ async function quickPrice(prodId, input) {
   try {
     const { all } = await Data.saveProduct(S.selectedSellerStoreId, data, prodId, effPrice(p));
     sellerProducts = all; renderInventory(); renderAttention();
-    toast(t.prodUpdated, 1500);
+    toast(t.prodUpdated, 3000);
     emit('products:changed');
   } catch (e) { toast(saveErrText(e)); }
 }

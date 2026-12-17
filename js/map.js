@@ -692,7 +692,7 @@ async function reroute(opts = {}) {
   if (Date.now() - nav.lastReroute < 12000) return; // min interval: no recompute storms
   nav.rerouting = true;
   nav.lastReroute = Date.now();
-  if (!opts.quiet) toast(t.navRerouting, 2500);
+  if (!opts.quiet) toast(t.navRerouting, 3000);
   try {
     const route = await fetchRoute(store.location.lat, store.location.lng);
     if (route) drawRoute(route, store);
@@ -781,7 +781,7 @@ function updateProgress() {
   const accurate = nav.lastFix?.accuracy == null || nav.lastFix.accuracy <= 50;
   if (minD > REROUTE_DIST_M && accurate) {
     nav.offCount++;
-    if (!nav.offSince) { nav.offSince = Date.now(); toast(t.navOffRoute, 2500); }
+    if (!nav.offSince) { nav.offSince = Date.now(); toast(t.navOffRoute, 3000); }
     else if (Date.now() - nav.offSince > 4000 && nav.offCount >= 2) { nav.offSince = 0; nav.offCount = 0; reroute(); }
   } else if (minD <= REROUTE_DIST_M) { nav.offSince = 0; nav.offCount = 0; }
   if (nav.idx !== prevIdx) {

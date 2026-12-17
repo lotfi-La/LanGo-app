@@ -4,7 +4,7 @@
 // WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
 // then activates, claims clients and the page reloads once —
 // installed apps update without reinstalling.
-const VERSION = 'lango-v2.2.4';
+const VERSION = 'lango-v2.2.5';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js',

@@ -533,7 +533,7 @@ export function toggleFavorite(storeId) {
     btn.classList.remove('popping'); void btn.offsetWidth; btn.classList.add('popping');
     heartPop(btn);
   }
-  toast(adding ? t.favAdded : t.favRemoved, 2000);
+  toast(adding ? t.favAdded : t.favRemoved, 3400);
   renderFavorites();
 }
 /* Price-drop chip («▼ انخفض 12%»): compares the current effective price

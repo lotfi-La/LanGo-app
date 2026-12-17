@@ -61,18 +61,41 @@ export function postsText(n, lang = 'ar') {
   return `${n} منشورًا`;
 }
 
-let toastTimer;
+let toastTimer, toastGen = 0;
 /* Round 14 toast lifecycle: exactly one toast element (a new toast
    replaces the old), auto-dismiss is timer-guaranteed (never keyed to
    animationend/WAAPI finish, which may never resolve at ×0), hiding
    cancels any WAAPI animation so no fill can pin it visible, and a
-   tap on the toast dismisses it. */
+   tap on the toast dismisses it.
+   Round 16 (live r15 verification failure): the favourite toast's
+   2000ms duration expired before it could be seen/interacted with,
+   and hideToast left the message in the DOM — the role=status text
+   lingered indefinitely and elementFromPoint at the (invisible)
+   toast's centre returned the card beneath it. Root fixes: toast
+   durations are long enough to perceive (≤4s total), hideToast
+   clears the text once the fade ends (generation-guarded so a
+   replacement toast is never wiped), and the toast node is portaled
+   to the end of <body> so its stacking can never be trapped by a
+   future ancestor. */
+function portalToast(el) {
+  if (el && el.parentElement !== document.body) document.body.appendChild(el);
+  else if (el && document.body.lastElementChild !== el) document.body.appendChild(el);
+}
 function hideToast() {
   const el = $('toast'); if (!el) return;
   clearTimeout(toastTimer);
+  const gen = ++toastGen;
   el.classList.remove('show');
   el.style.bottom = '';
   el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
+  // Clear the live-region text after the fade so no stale message
+  // lingers in the accessibility tree (r16); a newer toast (higher
+  // generation) cancels this clear.
+  setTimeout(() => {
+    if (gen !== toastGen) return;
+    el.textContent = '';
+    el.classList.remove('toast-success');
+  }, 320);
 }
 /* Round 15: while a sheet is open the toast must ride above the
    sheet's sticky footer actions — a fixed offset covered the group
@@ -94,8 +117,10 @@ function positionToast(el) {
       .filter(r => r.height > 0 && r.bottom > 0 && r.top < innerHeight);
     if (btns.length) anchorTop = Math.min(...btns.map(r => r.top));
   }
+  // Cap keeps the toast below the header chrome (r16: the old 64px
+  // cap parked it at y≈22–64, over the status/header zone).
   el.style.bottom = anchorTop != null
-    ? Math.min(innerHeight - anchorTop + 12, innerHeight - 64) + 'px'
+    ? Math.min(innerHeight - anchorTop + 12, innerHeight - 120) + 'px'
     : 'calc(96px + env(safe-area-inset-bottom))';
 }
 export function repositionToast() {
@@ -104,22 +129,24 @@ export function repositionToast() {
 }
 function armToast(el, dur) {
   clearTimeout(toastTimer);
+  toastGen++; // invalidate any pending text-clear from a prior hide
+  portalToast(el);
   el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
   positionToast(el);
   el.classList.add('show'); toastIn(el);
-  toastTimer = setTimeout(hideToast, dur);
+  toastTimer = setTimeout(hideToast, Math.min(dur, 4000));
   if (!el.dataset.tapBound) {
     el.dataset.tapBound = '1';
     el.addEventListener('click', e => { if (!e.target.closest('.toast-action')) hideToast(); });
   }
 }
-export function toast(msg, dur = 2800) {
+export function toast(msg, dur = 3200) {
   const el = $('toast'); if (!el) return;
   el.textContent = msg;
   armToast(el, dur);
 }
 // Toast with a single action button (e.g. «تراجع» undo). Icon + message + action.
-export function toastAction(msg, actionLabel, onAction, dur = 4500) {
+export function toastAction(msg, actionLabel, onAction, dur = 4000) {
   const el = $('toast'); if (!el) return;
   el.innerHTML = '';
   const span = document.createElement('span'); span.textContent = msg;
