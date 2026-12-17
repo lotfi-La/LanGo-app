@@ -1,6 +1,6 @@
 // LanGo v2 service worker — precache app shell, runtime-cache map tiles & fonts.
 // Strategy per web.dev PWA guidance: cache-first shell, stale-while-revalidate for tiles.
-const VERSION = 'lango-v2.2.0';
+const VERSION = 'lango-v2.2.1';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js',

@@ -850,7 +850,9 @@ function renderRecentSearches() {
   const input = $('header-search-input');
   const show = list.length && document.activeElement === input && !input.value.trim();
   box.hidden = !show;
-  if (!show) return;
+  // r13: rebuild even while hidden — a language switch must not leave
+  // stale Arabic chips/aria-label in the (hidden) box.
+  box.setAttribute('aria-label', t.recentSearches);
   const clearLbl = t.recentClear ?? (curLang === 'ar' ? 'مسح' : 'Clear');
   box.innerHTML = list.map(q => `<button type="button" class="chip" data-recent="${esc(q)}">${icon('clock')} ${esc(q)}</button>`).join('')
     + `<button type="button" class="chip" data-recent-clear aria-label="${esc(clearLbl)}" title="${esc(clearLbl)}">${icon('x')} ${esc(clearLbl)}</button>`;
@@ -861,7 +863,7 @@ function initRecentSearches() {
   if (!input || !searchRow || $('recent-searches')) return;
   const box = document.createElement('div');
   box.id = 'recent-searches'; box.className = 'chips-row'; box.hidden = true;
-  box.setAttribute('aria-label', t.recentSearches ?? (curLang === 'ar' ? 'عمليات بحث سابقة' : 'Recent searches'));
+  box.setAttribute('aria-label', t.recentSearches);
   searchRow.insertAdjacentElement('afterend', box);
   // pointerdown fires before the input blur hides the chips
   box.addEventListener('pointerdown', e => {
@@ -958,5 +960,5 @@ export function initStoreEvents() {
   on('store:open', openDrawer);
   on('sheet:close', id => { if (id === 'store-drawer') { S.selectedStoreId = null; emit('filters:changed'); renderStoreList(); } });
   on('favorites', renderFavorites);
-  on('lang:changed', () => { renderCatRow(); renderStoreList(); renderOffers(); renderFavorites(); renderRecentSearches(); syncFilterUI(); if (S.drawerStoreId && $('store-drawer').classList.contains('open')) { renderDrawerHeader(S.stores[S.drawerStoreId]); renderDrawerProducts(); loadDrawerRating(S.drawerStoreId); } });
+  on('lang:changed', () => { renderCatRow(); renderStoreList(); renderOffers(); renderFavorites(); renderRecentSearches(); syncFilterUI(); if (S.drawerStoreId && S.stores[S.drawerStoreId]) { renderDrawerHeader(S.stores[S.drawerStoreId]); renderDrawerProducts(); if ($('store-drawer').classList.contains('open')) loadDrawerRating(S.drawerStoreId); } if (!$('prod-sheet').classList.contains('open')) $('prod-sheet-body').innerHTML = ''; });
 }

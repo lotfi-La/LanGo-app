@@ -572,7 +572,13 @@ export function initCommunityEvents() {
   $('btn-submit-post').addEventListener('click', submitPost);
   on('lang:changed', () => {
     renderGroups();
+    // r13: group-form icon picker keeps its accessible names in sync
+    if ($('g-icons')?.children.length) $('g-icons').innerHTML = GROUP_ICONS.map(i => `<button class="icon-pick ${i === pickedIcon ? 'on' : ''}" data-icon="${esc(i)}" aria-label="${esc(t.groupIcon)}" title="${esc(t.groupIcon)}">${icon(i)}</button>`).join('');
     if ($('group-posts').classList.contains('active') && S.currentGroupId) openGroup(S.currentGroupId);
+    else { // r13: clear stale AR-rendered posts/comments; they re-render on open
+      $('posts-list').innerHTML = ''; $('comments-list').innerHTML = '';
+      const ci = $('comment-input'); if (ci) ci.placeholder = t.addComment;
+    }
   });
   // Admin status resolves async after sign-in — refresh moderation gates once known.
   // Auth identity (incl. anonymous restore) also changes "my groups" membership.

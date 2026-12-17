@@ -254,7 +254,7 @@ function renderInventory() {
       </div>
       <div class="inv-meta">
         <span class="avail-tag ${p.in_stock ? 'avail-yes' : 'avail-no'}">${p.in_stock ? t.inStock : t.outStock}</span>
-        <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="Price">
+        <input type="number" class="quick-price" data-quick="${p.id}" value="${p.hide_price ? '' : effPrice(p)}" ${p.hide_price ? 'disabled' : ''} aria-label="${esc(t.colPrice)}">
         <span class="inv-price"><bdi class="inv-amt">${p.hide_price ? t.callPrice : fmt(effPrice(p))}</bdi>${hasOffer(p) ? `<span class="prod-old">${fmt(p.price)}</span>` : ''}</span>
         <span class="inv-views" data-views="${p.id}"></span>
         <span class="inv-acts">
@@ -1356,5 +1356,8 @@ export function initSellerEvents() {
     setAuthMode(authMode);
     if (S.user) Data.onSellerStores(S.user.uid, renderSellerStores);
     if (S.selectedSellerStoreId) { renderInventory(); renderAttention(); renderSellerRatings(); }
+    // r13: closed-sheet leftovers must not keep Arabic accessible names
+    if (aiRows.length) renderAiTable();
+    const ri = $('rapid-input'); if (ri) ri.placeholder = t.rapidPlaceholder;
   });
 }

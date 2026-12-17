@@ -239,6 +239,10 @@ export const LANGS = {
  deleteReport: 'حذف البلاغ', deleteRequest: 'حذف الطلب', deleteComment: 'حذف التعليق',
  close: 'إغلاق', favorite: 'المفضلة', decrease: 'إنقاص', increase: 'زيادة', remove: 'إزالة',
  showPassword: 'إظهار كلمة المرور', hidePassword: 'إخفاء كلمة المرور',
+ // round 13: accessible names (aria-label/title/placeholder routed through t)
+ mapLayers: 'طبقات الخريطة', back: 'رجوع', removeStore: 'إزالة المحل', mainNav: 'التنقل الرئيسي',
+ country: 'الدولة', mapAttribution: 'مصادر الخريطة', expandSheet: 'توسيع', collapseSheet: 'تصغير',
+ ratingCommentPh: 'أضف تعليقاً (اختياري)...',
  mapLoading: 'جارٍ تحميل الخريطة…', aiQuotaWait: s =>`الحد ممتلئ مؤقتًا — إعادة تلقائية بعد ${s} ثانية`,
  aiErrQuotaFull: 'امتلأ حدّ الذكاء الاصطناعي اليومي. حاول لاحقًا.',
  // round 12: location pin, marker, navigation, motion, voice
@@ -507,6 +511,10 @@ export const LANGS = {
  deleteReport: 'Delete report', deleteRequest: 'Delete request', deleteComment: 'Delete comment',
  close: 'Close', favorite: 'Favorite', decrease: 'Decrease', increase: 'Increase', remove: 'Remove',
  showPassword: 'Show password', hidePassword: 'Hide password',
+ // round 13: accessible names (aria-label/title/placeholder routed through t)
+ mapLayers: 'Map layers', back: 'Back', removeStore: 'Remove store', mainNav: 'Main',
+ country: 'Country', mapAttribution: 'Map attribution', expandSheet: 'Expand', collapseSheet: 'Collapse',
+ ratingCommentPh: 'Add a comment (optional)...',
  mapLoading: 'Loading map…', aiQuotaWait: s =>`AI limit is full for now — auto-retry in ${s}s`,
  aiErrQuotaFull: 'The AI daily limit is full. Try again later.',
  // round 12: location pin, marker, navigation, motion, voice
@@ -570,12 +578,25 @@ export function setLang(l) {
  const k = el.dataset.i18n;
  if (typeof t[k] ==='string') el.textContent = t[k];
  });
+ // Round 13: accessible names + placeholders follow the UI language too —
+ // static Arabic aria-label/title attributes survived setLang before.
+ const setAttr = (sel, attr, dsKey) => document.querySelectorAll(sel).forEach(el => {
+ const v = t[el.dataset[dsKey]];
+ if (typeof v === 'string') el.setAttribute(attr, v);
+ });
+ setAttr('[data-i18n-aria]', 'aria-label', 'i18nAria');
+ setAttr('[data-i18n-title]', 'title', 'i18nTitle');
+ setAttr('[data-i18n-alt]', 'alt', 'i18nAlt');
+ document.querySelectorAll('[data-i18n-ph]').forEach(el => {
+ const v = t[el.dataset.i18nPh];
+ if (typeof v === 'string') el.placeholder = v;
+ });
  const ph = {
 'header-search-input': t.searchPlaceholder,
 'comp-search': t.compPlaceholder,'basket-search': t.basketPlaceholder,
 'd-search': t.searchProd,
 'f-min-price': t.minPrice,'f-max-price': t.maxPrice,'picker-search': t.searchPlaceholder,
-'rating-comment': curLang ==='ar'?'أضف تعليقاً (اختياري)...':'Add a comment (optional)...',
+'rating-comment': t.ratingCommentPh,
 'post-text': t.postPlaceholder,'manual-barcode': t.barcodeManual
  };
  Object.entries(ph).forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.placeholder = v; });

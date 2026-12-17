@@ -3,6 +3,7 @@
 // closed sheets kept blocking clicks — here closed = visibility:hidden + no hit area.
 import { $, $$ } from './utils.js';
 import { emit } from './state.js';
+import { t } from './i18n.js';
 import { icon as iconSvg, ICON_NAMES } from './icons.js';
 import { sheetIn, sheetOut, tabIn, motionEnabled } from './motion.js';
 
@@ -53,12 +54,17 @@ export function initSheets() {
     if (!handles.length) return;
     const expandBtn = document.createElement('button');
     expandBtn.className = 'sheet-expand'; expandBtn.type = 'button';
-    expandBtn.textContent = '⤢'; expandBtn.setAttribute('aria-label', 'Expand');
+    expandBtn.textContent = '⤢';
+    expandBtn.dataset.i18nAria = 'expandSheet'; expandBtn.dataset.i18nTitle = 'expandSheet';
+    expandBtn.setAttribute('aria-label', t.expandSheet); expandBtn.title = t.expandSheet;
     sheet.appendChild(expandBtn);
     const setFull = full => {
       sheet.classList.toggle('full', full);
       sheet.style.height = '';
       expandBtn.textContent = full ? '⤡' : '⤢';
+      const lbl = full ? 'collapseSheet' : 'expandSheet';
+      expandBtn.dataset.i18nAria = lbl; expandBtn.dataset.i18nTitle = lbl;
+      expandBtn.setAttribute('aria-label', t[lbl]); expandBtn.title = t[lbl];
     };
     expandBtn.addEventListener('click', e => { e.stopPropagation(); setFull(!sheet.classList.contains('full')); });
     let startY = null, dy = 0, startH = 0, wasFull = false, lastTap = 0;

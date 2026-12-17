@@ -90,7 +90,8 @@ const ATTR_SHORT = { streets: '© OpenStreetMap', esriStreets: '© Esri · OSM',
 function addAttrPill(mapInstance, containerEl) {
   const pill = document.createElement('button');
   pill.type = 'button'; pill.className = 'attr-pill';
-  pill.setAttribute('aria-label', 'Map attribution');
+  pill.dataset.i18nAria = 'mapAttribution';
+ pill.setAttribute('aria-label', t.mapAttribution);
   const paint = () => {
     const cfg = TILE_LAYERS[currentLayer] || TILE_LAYERS.streets;
     pill.innerHTML = pill.classList.contains('open')
@@ -861,6 +862,7 @@ export function initMapEvents() {
   $('loc-banner-manual').addEventListener('click', () => emit('loc:help'));
   $('btn-nav-stop').addEventListener('click', () => stopNavigation());
   on('stores:changed', renderPins);
+  on('lang:changed', renderPins); // r13: pin titles (verified badge) follow UI language
   on('loc:changed', renderPins);
   on('filters:changed', renderPins);
   // Every return to the customer/map screen recovers the map — seller

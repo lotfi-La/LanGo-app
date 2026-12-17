@@ -8,6 +8,7 @@
 import { CITIES, CITIES_DATA_URL } from './config.js';
 import { $, esc, calcDist } from './utils.js';
 import { t, curLang } from './i18n.js';
+import { on } from './state.js';
 import { icon } from './icons.js';
 
 let DATA = null;          // {dz:[{w,war,c:[[name,ar,lat,lng,pop]]}], world:[[name,ar,cc,lat,lng,pop]], countries:[[cc,name]]}
@@ -124,10 +125,15 @@ export function cityLabel(c) {
    {name, ar, lat, lng, cc, wilaya?, custom?}. */
 export function mountCityPicker(container, { onPick, gps = null, initialCountry = 'DZ' } = {}) {
   if (!container) return;
+  // r13: mounted pickers follow UI language switches
+  on('lang:changed', () => {
+    container.querySelector('.city-cc')?.setAttribute('aria-label', t.country);
+    const q = container.querySelector('.city-q'); if (q) q.placeholder = t.citySearchPh;
+  });
   container.innerHTML = `
     <div class="city-picker">
       <div class="city-picker-row">
-        <select class="f-input city-cc" aria-label="country"></select>
+        <select class="f-input city-cc" aria-label="${esc(t.country)}"></select>
         <input class="f-input city-q" type="text" autocomplete="off" placeholder="${esc(t.citySearchPh)}">
       </div>
       <div class="city-results"></div>
