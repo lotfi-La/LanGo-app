@@ -227,7 +227,11 @@ html[data-theme="dark"] .loc-banner{background:#3D3212;color:#FFD88A;border-colo
 .pill-btn{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:none;border:none;border-radius:18px;padding:5px 13px;min-height:56px;min-width:62px;font-size:11.5px;font-weight:700;color:var(--nav-inactive,#4A5056);transition:.2s;line-height:1.15}
 .pill-btn .pill-ico{display:flex;align-items:center;justify-content:center;font-size:17px;padding:3px 13px;border-radius:99px;transition:background-color .22s ease,color .22s ease}
 .pill-btn.active{background:none;color:var(--primary-d);font-weight:900}
-.pill-btn.active .pill-ico{background:var(--primary);color:#fff;box-shadow:0 4px 14px rgba(235,91,56,.4)}
+/* Round 15: the accent pill sits BEHIND the icon (background on the
+   .pill-ico wrapper); the filled glyph paints on top in on-primary.
+   Pill uses the AA-deepened primary-d (white glyph ≈4.6:1) instead of
+   flat --primary (3.45:1). */
+.pill-btn.active .pill-ico{background:var(--primary-d);color:var(--on-primary);box-shadow:0 4px 14px rgba(235,91,56,.4)}
 .badge-num.nav{position:absolute;top:-3px;inset-inline-end:2px}
 
 /* Nav HUD */
@@ -593,8 +597,15 @@ html[dir="rtl"] .comp-go{transform:scaleX(-1)}
 .disclaimer-check input{width:19px;height:19px;accent-color:var(--primary);flex-shrink:0;margin-top:2px}
 
 /* Toasts / banners / skeletons */
-.toast{position:fixed;bottom:calc(var(--nav-h) + 112px);left:50%;transform:translateX(-50%) translateY(8px);background:#23262A;color:#fff;padding:11px 20px;border-radius:13px;font-size:13px;font-weight:700;z-index:4000;opacity:0;transition:.3s;pointer-events:none;max-width:90vw;text-align:center;box-shadow:var(--shadow-2)}
+/* Round 15 toast layering: z 1900 sits above sheets (610), dialogs
+   (1500) and the image editor (900), but below critical fullscreen
+   layers (barcode scanner 2000, onboarding 3000, splash 5000). */
+.toast{position:fixed;bottom:calc(var(--nav-h) + 112px);left:50%;transform:translateX(-50%) translateY(8px);background:#23262A;color:#fff;padding:11px 20px;border-radius:13px;font-size:13px;font-weight:700;z-index:1900;opacity:0;transition:.3s;pointer-events:none;max-width:90vw;text-align:center;box-shadow:var(--shadow-2)}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* While a sheet is open, js/utils.js positionToast() sets an inline
+   bottom measured from the sheet's sticky footer top (a fixed CSS
+   offset covered the group form's submit button — r15 regression).
+   No-sheet default stays nav-relative above. */
 .net-toast{position:fixed;top:0;left:0;right:0;z-index:4100;text-align:center;padding:10px 16px;font-size:13px;font-weight:800;transform:translateY(-110%);transition:.4s;pointer-events:none}
 .net-toast.show{transform:translateY(0)}
 .net-toast.offline{background:var(--red);color:#fff}.net-toast.online{background:var(--green);color:#fff}
@@ -1105,8 +1116,13 @@ html.motion-off #attention-box,html.motion-off .install-banner{transition:none}
 .f-label{display:flex;align-items:center;gap:7px}
 .f-section{display:flex;align-items:center;gap:7px}
 .page-title{display:flex;align-items:center;gap:8px}
+/* Round 15: filled nav glyphs must NOT carry the `hidden` attribute —
+   the global [hidden]{display:none!important} rule beat this display
+   rule and the active tab showed an empty orange pill (live defect).
+   Filled = same glyph geometry, fill+stroke currentColor so the
+   silhouette reads solid on the accent pill. */
 .pill-btn .ic-filled{display:none}
-.pill-btn.active .ic-filled{display:block}
+.pill-btn.active .ic-filled{display:block;fill:currentColor;stroke:currentColor;stroke-width:1.3}
 .pill-btn.active .ic-outline{display:none}
 .sheet-x{width:44px;height:44px}
 .pass-eye{display:flex;align-items:center;justify-content:center;width:44px;height:44px}

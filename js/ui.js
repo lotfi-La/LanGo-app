@@ -1,7 +1,7 @@
 // LanGo v2 — UI primitives: sheet manager (✕ / backdrop / Escape / swipe-down),
 // screens, switches, stars. Audit fix: v1 sheets often could not be closed and
 // closed sheets kept blocking clicks — here closed = visibility:hidden + no hit area.
-import { $, $$ } from './utils.js';
+import { $, $$, repositionToast } from './utils.js';
 import { emit } from './state.js';
 import { t } from './i18n.js';
 import { icon as iconSvg, ICON_NAMES } from './icons.js';
@@ -32,6 +32,8 @@ export function openSheet(id) {
   const bd = $('sheet-backdrop');
   bd.hidden = false; requestAnimationFrame(() => bd.classList.add('show'));
   document.body.style.overflow = 'hidden';
+  // Toast rides above the sheet footer once the open animation settles (r15).
+  setTimeout(repositionToast, 340);
   emit('sheet:open', id);
 }
 export function closeSheet(id) {
@@ -46,6 +48,7 @@ export function closeSheet(id) {
     setTimeout(() => { if (!openStack.length) bd.hidden = true; }, 260);
     document.body.style.overflow = '';
   }
+  repositionToast();
   emit('sheet:close', id);
 }
 export function closeTopSheet() {
@@ -57,6 +60,8 @@ export const isSheetOpen = id => openStack.includes(id);
 export const anySheetOpen = () => openStack.length > 0;
 
 export function initSheets() {
+  // Keep a visible toast clear of sheet actions while the sheet scrolls (r15).
+  $$('.sheet-scroll').forEach(sc => sc.addEventListener('scroll', repositionToast, { passive: true }));
   $('sheet-backdrop').addEventListener('click', closeTopSheet);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTopSheet(); });
   $$('.sheet').forEach(sheet => {
@@ -73,6 +78,7 @@ export function initSheets() {
     const setFull = full => {
       sheet.classList.toggle('full', full);
       sheet.style.height = '';
+      setTimeout(repositionToast, 340); // footer moved with the sheet (r15)
       const lbl = full ? 'collapseSheet' : 'expandSheet';
       chevron.dataset.i18nAria = lbl; chevron.dataset.i18nTitle = lbl;
       chevron.setAttribute('aria-label', t[lbl]); chevron.title = t[lbl];

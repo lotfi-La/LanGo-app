@@ -71,11 +71,41 @@ function hideToast() {
   const el = $('toast'); if (!el) return;
   clearTimeout(toastTimer);
   el.classList.remove('show');
+  el.style.bottom = '';
   el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
+}
+/* Round 15: while a sheet is open the toast must ride above the
+   sheet's sticky footer actions — a fixed offset covered the group
+   form's submit button (r4 regression). Measure the footer top and
+   sit 12px above it; sheets without a footer keep a 96px lift.
+   Repositioned again when sheets open/close/expand (ui.js). */
+function positionToast(el) {
+  const sheet = document.querySelector('.sheet.open');
+  if (!sheet) { el.style.bottom = ''; return; }
+  // Anchor above the sheet's action zone: the sticky footer when one
+  // exists, else the highest visible primary button (the group form's
+  // submit is a plain in-flow .btn-primary.big, not a sticky footer).
+  let anchorTop = null;
+  const foot = sheet.querySelector('.sheet-actions');
+  if (foot) anchorTop = foot.getBoundingClientRect().top;
+  else {
+    const btns = [...sheet.querySelectorAll('.btn-primary.big, .btn-primary')]
+      .map(b => b.getBoundingClientRect())
+      .filter(r => r.height > 0 && r.bottom > 0 && r.top < innerHeight);
+    if (btns.length) anchorTop = Math.min(...btns.map(r => r.top));
+  }
+  el.style.bottom = anchorTop != null
+    ? Math.min(innerHeight - anchorTop + 12, innerHeight - 64) + 'px'
+    : 'calc(96px + env(safe-area-inset-bottom))';
+}
+export function repositionToast() {
+  const el = $('toast');
+  if (el && el.classList.contains('show')) positionToast(el);
 }
 function armToast(el, dur) {
   clearTimeout(toastTimer);
   el.getAnimations?.().forEach(a => { try { a.cancel(); } catch { /* ignore */ } });
+  positionToast(el);
   el.classList.add('show'); toastIn(el);
   toastTimer = setTimeout(hideToast, dur);
   if (!el.dataset.tapBound) {
