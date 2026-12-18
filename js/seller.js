@@ -11,7 +11,7 @@ import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } 
 import { extractFromImage, buildCorrectionRecord, fileToInlineData, validateImageUrl } from './ai-extract.js';
 import { mountCityPicker, cityLabel } from './cities.js';
 import { Data } from './data.js';
-import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards, confirmDialog } from './ui.js';
+import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
 import { ensureProducts, vipBadgesHTML } from './stores.js';
 import { openGroup } from './community.js';
@@ -510,7 +510,7 @@ async function saveStore() {
 async function deleteStore(id) {
   const s = S.stores[id];
   if (s?.owner !== S.user?.uid && !isAdmin()) { toast(t.noPermEdit); return; }
-  if (!(await confirmDialog(t.delStoreConfirm(s?.name || ''), { title: t.deleteStore }))) return;
+  if (!confirm(t.delStoreConfirm(s?.name || ''))) return;
   try {
     await Data.deleteStore(id, s?.owner);
     emit('store:deleted', id);
@@ -670,7 +670,7 @@ async function saveProduct() {
 }
 async function deleteProduct(storeId, prodId) {
   if (S.stores[storeId]?.owner !== S.user?.uid) { toast(t.noPermEdit); return; }
-  if (!(await confirmDialog(t.delProdConfirm, { title: t.deleteProduct }))) return;
+  if (!confirm(t.delProdConfirm)) return;
   try {
     sellerProducts = await Data.deleteProduct(storeId, prodId);
     toast(t.deleted);

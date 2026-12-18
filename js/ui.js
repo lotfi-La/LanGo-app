@@ -153,63 +153,8 @@ export function initSheets() {
 export function showScreen(id) {
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === id));
   const nav = $('pill-nav');
-  // Round 23 (Lotfi live defect): the merchant area hid the bottom nav,
-  // trapping the seller with no way back to the map/home. The pill nav
-  // now stays visible on the seller screen too; its tabs already route
-  // through goTab (map/stores/community/account), and the merchant area
-  // is re-entered from the header «دخول التجار» button.
-  nav.hidden = !['customer', 'community', 'group-posts', 'seller'].includes(id);
-  if (id === 'seller') setTab('account');
+  nav.hidden = !['customer', 'community', 'group-posts'].includes(id);
   emit('screen', id);
-}
-
-/* ── In-page confirmation dialog (round 23) ──────────────────────
-   Replaces every native confirm dialog: automated browsers auto-cancel
-   it and some webviews swallow it, which silently blocked store
-   deletion in the Admin panel. Same guard semantics: the promise
-   resolves true ONLY on an explicit confirm tap; cancel button,
-   overlay tap, and Escape all resolve false. No animation-end
-   dependencies (safe at animation scale ×0). Focus starts on
-   Cancel (safe default for destructive actions), Tab cycles
-   between the two buttons, and focus returns to the opener. */
-let confirmResolve = null;
-let confirmOpener = null;
-let confirmWired = false;
-function wireConfirmDialog() {
-  if (confirmWired) return;
-  confirmWired = true;
-  const overlay = $('confirm-modal');
-  const done = ok => {
-    overlay.hidden = true;
-    const res = confirmResolve;
-    confirmResolve = null;
-    if (confirmOpener && document.contains(confirmOpener)) confirmOpener.focus();
-    confirmOpener = null;
-    if (res) res(ok);
-  };
-  $('confirm-ok').addEventListener('click', () => done(true));
-  $('confirm-cancel').addEventListener('click', () => done(false));
-  overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
-  overlay.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { e.preventDefault(); done(false); return; }
-    if (e.key === 'Tab') {
-      const btns = [$('confirm-cancel'), $('confirm-ok')];
-      const i = btns.indexOf(document.activeElement);
-      e.preventDefault();
-      btns[(i + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus();
-    }
-  });
-}
-export function confirmDialog(text, { title = '', confirmLabel = '' } = {}) {
-  wireConfirmDialog();
-  const overlay = $('confirm-modal');
-  $('confirm-text').textContent = text;
-  $('confirm-title-text').textContent = title || t.confirmDelete;
-  $('confirm-ok').textContent = confirmLabel || t.confirmDelete;
-  confirmOpener = document.activeElement;
-  overlay.hidden = false;
-  $('confirm-cancel').focus();
-  return new Promise(res => { confirmResolve = res; });
 }
 const TAB_ORDER = ['map', 'stores', 'community', 'account'];
 let lastTab = 'map';

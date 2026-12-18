@@ -888,3 +888,6 @@ group-member migration for all
     icon-maskable-512.png, apple-touch-icon.png, favicon.ico,
     favicon-16.png, favicon-32.png, favicon-48.png, logo-mark.png,
     logo-mark-white.png.
+
+## Rollback v2.3.4 (Fri 18 Dec 2026)
+Lotfi rejected r23's logo/splash after live testing («تحديث جديد سيئ ما عجبني»، «اللي كان قبله كان خرافي») and chose a full rollback over a new update. All r23-touched files restored from commit dd27264b (v2.3.2): index.html, css/app.css, js/community.js, js/config.js, js/i18n.js, js/seller.js, js/ui.js, manifest.webmanifest, sw.js + the v2.3.2 icon set. Version bumped to 2.3.4 (config + SW cache) so PWAs update. Known losses vs r23: in-page delete dialog (native confirm returns — deletions already completed), merchant nav return, two-row header. Data residues unchanged (orphaned Dirasa deal card, stale founder banner, backfill 2-store failure) — fix in a future round.

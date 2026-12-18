@@ -70,16 +70,15 @@ input,select,textarea{font-family:var(--font);color:var(--text)}
 ::-webkit-scrollbar{width:0;height:0}
 
 /* ── Splash ── */
-/* Official logo (Lotfi, 18 Dec 2026): his orange pin #FE5D2B with the
-   white thumbs-up (faithful trace), on the original orange splash.
+/* Original v1 mark restored exactly (Lotfi, 16 Dec 2026): blue circle
+   #3b82f6 + white thumbs-up outline, on the original orange splash.
    Only proportions/scaling may adjust — never the shape. */
 /* Calm splash (Lotfi, 16 Dec 2026: «الشاشة الترحيبية ترمش بالضوء مزعجة خلها
    اهدئ»): static logo on the brand background, one gentle fade, no pulsing,
    glowing, spinning or sweeping effects. Dismissal is a JS timer, so
    animation-scale ×0 devices behave identically. */
 #splash{background:#f97316;align-items:center;justify-content:center;color:#fff;z-index:5000;cursor:pointer}
-.splash-mark{width:96px;height:96px;border-radius:50%;display:flex;align-items:center;justify-content:center}
-.splash-mark img{width:100%;height:100%;display:block}
+.splash-mark{width:96px;height:96px;border-radius:50%;background:#3b82f6;display:flex;align-items:center;justify-content:center}
 #splash .splash-mark,#splash .splash-title,#splash .splash-sub,#splash .splash-bar,#splash .splash-skip{animation:splashFade .6s ease-out both}
 @keyframes splashFade{from{opacity:0}to{opacity:1}}
 .splash-title{font-size:58px;font-weight:900;letter-spacing:-2px;margin-top:18px;text-shadow:0 4px 20px rgba(0,0,0,.15)}
@@ -193,26 +192,18 @@ html[data-theme="dark"] .active-chip{color:#FF9B7E}
 .btn-seller{background:var(--primary-soft);border:1.5px solid rgba(235,91,56,.35);color:var(--primary-d);border-radius:10px;padding:7px 12px;font-size:12px;font-weight:800;white-space:nowrap}
 html[data-theme="dark"] .btn-seller{color:#FF9B7E}
 .brand{display:flex;align-items:center;gap:7px;flex-shrink:1;min-width:0;overflow:hidden}
-.brand-mark{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex-shrink:0}
-.brand-mark img{width:100%;height:100%;display:block}
+.brand-mark{width:28px;height:28px;border-radius:50%;background:#3b82f6;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .brand-mark.lg{width:58px;height:58px;border-radius:50%}
 .brand-text{display:flex;flex-direction:column;line-height:1.12;min-width:0}
 .brand-count{overflow:hidden;text-overflow:ellipsis}
 .brand-name{font-size:22px;font-weight:900;color:#f97316;letter-spacing:-.5px;white-space:nowrap}
 .brand-count{font-size:10px;color:var(--muted);font-weight:700;white-space:nowrap}
-@media (max-width:480px){
-  /* Round 23 (Lotfi live defect): at phone widths the single header row
-     overflowed — the blue brand mark was half-clipped behind the
-     «دخول التجار» button and the brand name shrank. Two-row layout:
-     brand + seller entry on row 1 (logo at full size, proportions
-     unchanged), the five action buttons spread on row 2. No control
-     overlaps or clips at 360–480px. */
-  .header-row{flex-wrap:wrap;gap:5px}
-  .brand{order:1;flex-shrink:0;overflow:visible}
-  .btn-seller{order:2;margin-inline-start:auto;padding:6px 10px;font-size:12px}
-  .header-actions{order:3;flex-basis:100%;justify-content:space-between;gap:4px;margin-top:7px}
-  .icon-btn{width:36px;height:36px}
-  .brand-name{font-size:20px}
+@media (max-width:430px){
+  .header-row{gap:5px}
+  .btn-seller{padding:6px 9px;font-size:11.5px}
+  .icon-btn{width:35px;height:35px}
+  .header-actions{gap:4px}
+  .brand-name{font-size:18px}
 }
 .header-actions{display:flex;gap:5px}
 .icon-btn{position:relative;width:38px;height:38px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border-2);color:var(--text);display:flex;align-items:center;justify-content:center;flex-shrink:0}
@@ -297,8 +288,6 @@ body.sheet-open #map .leaflet-control-container{display:none!important}
 /* ── Pages (community, seller, auth) ── */
 #community,#group-posts,#seller{background:var(--bg)}
 .page-header{background:var(--surface);border-bottom:1px solid var(--border);padding:calc(10px + env(safe-area-inset-top)) 16px 12px;display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:20}
-.page-header .btn-admin,.page-header .btn-sm{flex-shrink:0;white-space:nowrap}
-.page-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .page-title{font-size:19px;font-weight:900;color:var(--primary)}
 .page-sub{font-size:12px;color:var(--muted)}
 .page-body{flex:1;overflow-y:auto;padding-bottom:calc(var(--nav-h) + 26px)}

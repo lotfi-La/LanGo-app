@@ -4,7 +4,7 @@
 // WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
 // then activates, claims clients and the page reloads once —
 // installed apps update without reinstalling.
-const VERSION = 'lango-v2.3.3';
+const VERSION = 'lango-v2.3.4';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js', './js/geo-fetch.js',
@@ -14,7 +14,7 @@ const SHELL = [
   './vendor/firebase/firebase-app.js', './vendor/firebase/firebase-auth.js', './vendor/firebase/firebase-database.js',
   './vendor/fonts/cairo-400.ttf', './vendor/fonts/cairo-600.ttf', './vendor/fonts/cairo-700.ttf',
   './vendor/fonts/cairo-800.ttf', './vendor/fonts/cairo-900.ttf',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/logo-mark.png', './icons/logo-mark-white.png',
+  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png', './icons/favicon-32.png', './icons/favicon-16.png', './icons/favicon-48.png', './icons/favicon.ico'
 ];
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org', 'unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];

@@ -1,5 +1,5 @@
 {
-  "background_color": "#FFFFFF",
+  "background_color": "#f97316",
   "categories": [
     "shopping",
     "utilities"
@@ -46,5 +46,5 @@
     }
   ],
   "start_url": ".",
-  "theme_color": "#FE5D2B"
+  "theme_color": "#f97316"
 }

@@ -28,7 +28,11 @@
 
 <!-- ═══════════ SPLASH ═══════════ -->
 <div id="splash" class="screen active" role="status" aria-label="LanGo">
-  <div class="splash-mark"><img src="icons/logo-mark-white.png" alt="" width="96" height="96"></div>
+  <div class="splash-mark">
+    <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/>
+    </svg>
+  </div>
   <div class="splash-title">LanGo</div>
   <div class="splash-sub" data-i18n="splashSub">كل المحلات في جيبك</div>
   <div class="splash-bar"><span></span></div>
@@ -71,7 +75,9 @@
       <div class="header-row">
         <button class="btn-seller" id="btn-seller-login"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-store"/></svg><span data-i18n="sellerLogin">دخول التجار</span></button>
         <div class="brand">
-          <span class="brand-mark"><img src="icons/logo-mark.png" alt="" width="28" height="28"></span>
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+          </span>
           <span class="brand-text"><span class="brand-name">LanGo</span><span class="brand-count" id="store-count">…</span></span>
         </div>
         <div class="header-actions">
@@ -215,7 +221,7 @@
   <div class="auth-wrap">
     <div class="auth-card">
       <div class="auth-brand">
-        <span class="brand-mark lg"><img src="icons/logo-mark.png" alt="" width="28" height="28"></span>
+        <span class="brand-mark lg"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg></span>
         <div class="auth-title">LanGo</div>
         <div class="auth-sub" data-i18n="sellerGate">بوابة التجار</div>
       </div>
@@ -261,7 +267,7 @@
 <!-- ═══════════ SELLER DASHBOARD ═══════════ -->
 <div id="seller" class="screen">
   <header class="page-header">
-    <span class="brand-mark"><img src="icons/logo-mark.png" alt="" width="28" height="28"></span>
+    <span class="brand-mark"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg></span>
     <div style="flex:1;min-width:0">
       <div class="page-title" style="font-size:17px">LanGo</div>
       <div class="page-sub" id="seller-email"></div>
@@ -905,21 +911,6 @@
     <div class="modal-actions">
       <button type="button" class="btn-soft" id="del-group-cancel" data-i18n="cancelBtn">إلغاء</button>
       <button type="button" class="btn-danger" id="del-group-confirm" data-i18n="delGroupFinal">حذف نهائي</button>
-    </div>
-  </div>
-</div>
-
-<!-- Generic destructive-action confirmation (round 23: replaces every
-     native confirm() — automated browsers auto-cancel it and some
-     webviews swallow it; the in-page dialog keeps the same guard:
-     nothing happens without an explicit confirm tap) -->
-<div class="modal-overlay" id="confirm-modal" hidden>
-  <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-    <div class="modal-title" id="confirm-title"><span class="ic-title"><svg class="ic" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-trash"/></svg><span id="confirm-title-text"></span></span></div>
-    <p class="modal-text" id="confirm-text"></p>
-    <div class="modal-actions">
-      <button type="button" class="btn-soft" id="confirm-cancel" data-i18n="cancelBtn">إلغاء</button>
-      <button type="button" class="btn-danger" id="confirm-ok"></button>
     </div>
   </div>
 </div>
