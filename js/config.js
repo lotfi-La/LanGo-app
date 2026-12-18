@@ -13,7 +13,7 @@ export const FIREBASE_CONFIG = {
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 // App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
-export const APP_VERSION = '2.2.8';
+export const APP_VERSION = '2.3.0';
 
 /* Per-store currency (round 19). Prices are stored and shown in the
    store's own currency; cross-currency comparison converts to the
@@ -22,12 +22,12 @@ export const APP_VERSION = '2.2.8';
    (EUR 260 DZD = parallel-market approximation, Dec 2026). */
 export const BASE_CURRENCY = 'DZD';
 export const CURRENCIES = {
-  DZD: { rate: 1, ar: 'د.ج', en: 'DZD' },
-  EUR: { rate: 260, ar: '€', en: '€' },
-  USD: { rate: 240, ar: '$', en: '$' },
-  GBP: { rate: 305, ar: '£', en: '£' },
-  MAD: { rate: 24, ar: 'د.م.', en: 'MAD' },
-  TND: { rate: 78, ar: 'د.ت', en: 'TND' },
+  DZD: { rate: 1, ar: 'د.ج', en: 'DZD', fr: 'DA' },
+  EUR: { rate: 260, ar: '€', en: '€', fr: '€' },
+  USD: { rate: 240, ar: '$', en: '$', fr: '$' },
+  GBP: { rate: 305, ar: '£', en: '£', fr: '£' },
+  MAD: { rate: 24, ar: 'د.م.', en: 'MAD', fr: 'MAD' },
+  TND: { rate: 78, ar: 'د.ت', en: 'TND', fr: 'TND' },
 };
 /* Default currency by ISO country for backfill of stores that never
    picked one (Algeria stays DZD). */

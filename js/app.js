@@ -2,20 +2,21 @@
 // ratings modal, settings, location help, product requests, PWA, offline handling.
 import { S, emit, on, storeThumb } from './state.js';
 import { $, $$, esc, safeId, toast, toastAction, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
-import { t, setLang, curLang, saveErrText } from './i18n.js';
+import { t, setLang, curLang, saveErrText, fmtCur } from './i18n.js';
 import { CITIES, DEMO, APP_VERSION } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI, flyToStore } from './map.js';
 import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer } from './stores.js';
-import { initCompareEvents, renderBasket, renderWatchlist } from './compare.js';
+import { initCompareEvents, renderBasket, renderWatchlist, syncWatchlistFromServer } from './compare.js';
+import { initFeatures20, claimReviewPoint, claimPendingPoints, renderPointsCard } from './features20.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
-if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, state: null }; // test hook (demo only)
+if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, state: null, swipe: null, features: null }; // test hook (demo only)
 if (DEMO) import('./state.js').then(m => { window.__lango.state = m; });
 
 /* Founders wall (round 19): public list of founder stores with
@@ -44,19 +45,25 @@ async function renderFounders() {
 }
 /* In-app notifications (round 19): follower offer notifications.
    Newest unread toasts once per visit; the settings list shows all. */
+function notifText(n) {
+  // Round 20 typed notifications render from structured fields (i18n-safe).
+  if (n.type === 'price_drop') return t.notifPriceDrop(n.text || '', fmtCur(n.price, n.currency || 'DZD'), n.storeName || '');
+  if (n.type === 'referral') return t.notifReferral(n.storeName || '');
+  return `${n.storeName || ''}: ${n.text || ''}`;
+}
 async function checkNotifications() {
   if (!S.user) return;
   const list = await Data.getMyNotifications().catch(() => []);
   const box = $('notif-list');
   if (box) {
     box.innerHTML = list.length ? list.map(n => `<div class="notif-item${esc(n.read ? '' : ' unread')}">
-      <span class="notif-text"><b>${esc(n.storeName || '')}</b> — ${esc(n.text || '')}</span>
+      <span class="notif-text">${n.type ? esc(notifText(n)) : `<b>${esc(n.storeName || '')}</b> — ${esc(n.text || '')}`}</span>
       <span class="notif-time">${timeSince(n.ts, curLang)}</span>
     </div>`).join('') : `<div class="sheet-sub">${esc(t.noNotifications)}</div>`;
   }
   const unread = list.filter(n => !n.read);
   if (unread.length) {
-    toast(`${unread[0].storeName || ''}: ${unread[0].text || ''}`, 5000);
+    toast(notifText(unread[0]), 5000);
     Data.markNotificationsRead().catch(() => {});
   }
 }
@@ -138,6 +145,7 @@ async function submitRating() {
     await Data.setRating(ratingStoreId, getUserId(), { stars, comment: $('rating-comment').value.trim(), ts: Date.now() });
     closeSheet('rating-sheet');
     toast(t.ratingThanks);
+    claimReviewPoint(ratingStoreId); // round 20 points (rules-validated)
     delete S.ratingsCache[ratingStoreId]; // force a fresh summary for the rated store
     loadRatingsSummaries([ratingStoreId]).then(renderStoreList);
   } catch (e) { toast(saveErrText(e)); }
@@ -172,6 +180,8 @@ async function renderAccount() {
     : `<span class="post-avatar">${esc(getAlias().charAt(0).toUpperCase())}</span>
        <span style="flex:1"><b>${esc(getAlias())}</b><br><span class="sheet-sub">${t.anonNote}</span>${badges}</span>`;
   $('menu-fav-n').textContent = S.favorites.length || '';
+  // Round 20: contributor points card + sweep newly-accepted claims.
+  claimPendingPoints().then(() => renderPointsCard()).catch(() => {});
 }
 
 /* ── product request (spec P3) ── */
@@ -322,6 +332,8 @@ async function boot() {
   initCommunityEvents();
   initImageEditor();
   initSellerEvents();
+  initFeatures20();
+  syncWatchlistFromServer(); // round 20: server price-watch alerts
   initVoiceSearch();
   initPWA();
   initOffline();
@@ -368,11 +380,17 @@ async function boot() {
   // «ابحث في كل المحلات» from a store drawer: land on the stores view so
   // the global matches (list + fitted map) are what the user sees.
   on('search:global', () => goTab('stores'));
-  /* Tab swipe — conflict-free rule: horizontal tab swipes apply ONLY when no
-     sheet is open (sheets keep their vertical drag/expand gestures), only on
-     the customer/community screens, and on the Map tab only from a 32px
-     screen-edge start (either edge, either direction) or from the header /
-     bottom-nav chrome, so map panning is never hijacked. Handlers run in
+  /* Tab swipe — conflict-free rule (round 20, Lotfi live defect: swipes
+     while browsing stores switched tabs / opened the map): a tab swipe
+     starts ONLY within 24px of a screen edge (either edge, either
+     direction) or on the header / bottom-nav chrome, on EVERY tab —
+     never mid-screen. It never starts on a horizontally scrollable
+     element (store-card rows, image carousels, chip rows): elements
+     marked data-no-swipe and any ancestor that actually scrolls
+     horizontally veto the gesture. Vertical scrolling is never
+     touched (engagement requires horizontal-dominant movement).
+     Sheets keep their own gestures (only the account sheet may be
+     swiped away, edge-gated like everything else). Handlers run in
      the CAPTURE phase and, once an edge drag passes the horizontal
      threshold, stop the move from reaching Leaflet — otherwise Leaflet
      swallows the drag as a pan (live defect: wrap from Map failed).
@@ -381,34 +399,72 @@ async function boot() {
      directions always work — including from the account sheet (horizontal
      swipe closes it and moves on). A completed drag suppresses the click
      that follows it, so dragging over a card never opens the card. */
-  const SWIPE_EDGE = 32;
+  const SWIPE_EDGE = 24;
   let swipeStart = null;
   let suppressClickUntil = 0;
+  // Round 20: any real horizontal drag (even a vetoed/mid-screen one
+  // that must NOT switch tabs) still suppresses its trailing click —
+  // dragging across a card is not a tap on it.
+  let dragStart = null, dragSuppressed = false;
   const atEdge = x => x <= SWIPE_EDGE || x >= innerWidth - SWIPE_EDGE;
+  /* True when the gesture starts on (or inside) an element that owns
+     horizontal movement: explicit data-no-swipe markers, form fields,
+     or any ancestor that is actually horizontally scrollable right
+     now (scrollWidth beyond clientWidth with overflow-x auto/scroll).
+     The map container is excluded — Leaflet pans are protected by the
+     edge rule, not by this veto. */
+  function swipeVetoed(target) {
+    if (!target?.closest) return true;
+    if (target.closest('[data-no-swipe], input, textarea, select')) return true;
+    let el = target;
+    while (el && el !== document.body) {
+      if (el.id === 'map') break;
+      if (el.scrollWidth > el.clientWidth + 4) {
+        const ox = getComputedStyle(el).overflowX;
+        if (ox === 'auto' || ox === 'scroll') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
   function beginSwipe(x, y, target) {
+    // Synthetic/document-level events carry no element target — resolve
+    // the real element under the finger so vetoes see the true surface.
+    if (!target?.closest) target = document.elementFromPoint(x, y) || document.body;
+    dragStart = { x, y }; dragSuppressed = false;
     const accountOpen = document.getElementById('account-sheet')?.classList.contains('open');
     if (anySheetOpen() && !accountOpen) { swipeStart = null; return; }
     const scr = document.querySelector('.screen.active')?.id;
     if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
+    const fromChrome = !!target?.closest?.('.float-header, #pill-nav');
+    if (!fromChrome && !atEdge(x)) { swipeStart = null; return; } // mid-screen drags belong to content
+    if (swipeVetoed(target)) { swipeStart = null; return; }
     swipeStart = {
       x, y, time: Date.now(),
       tab: accountOpen ? 'account' : currentTab(),
       fromAccount: accountOpen,
-      fromChrome: !!target?.closest?.('.float-header, #pill-nav'),
+      fromChrome,
       engaged: false
     };
   }
   function trackSwipeMove(x, y, e) {
+    if (dragStart && !dragSuppressed) {
+      const ddx = x - dragStart.x, ddy = y - dragStart.y;
+      if (Math.abs(ddx) > 40 && Math.abs(ddx) > Math.abs(ddy) * 1.6) {
+        dragSuppressed = true;
+        suppressClickUntil = Date.now() + 600;
+      }
+    }
     if (!swipeStart || swipeStart.engaged) return;
     const dx = x - swipeStart.x, dy = y - swipeStart.y;
-    if (swipeStart.tab === 'map' && !swipeStart.fromChrome && atEdge(swipeStart.x)
-      && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      swipeStart.engaged = true; // this drag is a tab swipe, not a pan
+    if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      swipeStart.engaged = true; // this drag is a tab swipe, not a pan/scroll
       e.preventDefault();
-      e.stopPropagation(); // keep Leaflet from panning under the swipe
+      e.stopPropagation(); // keep Leaflet / scrollers from claiming the drag
     }
   }
   function endSwipe(x, y) {
+    dragStart = null;
     if (!swipeStart) return;
     const dx = x - swipeStart.x, dy = y - swipeStart.y;
     const dt = Date.now() - swipeStart.time;
@@ -416,7 +472,7 @@ async function boot() {
     swipeStart = null;
     if (dt > 600 || Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
     suppressClickUntil = Date.now() + 600; // the drag's trailing click must not activate anything
-    if (fromTab === 'map' && !fromChrome && !atEdge(startX)) return; // map panning wins; BOTH edges switch
+    if (!fromChrome && !atEdge(startX)) return; // content gestures win; BOTH edges switch
     const rtl = document.documentElement.dir === 'rtl' || getComputedStyle(document.body).direction === 'rtl';
     const dir = (dx < 0 ? 1 : -1) * (rtl ? -1 : 1); // +1 = next tab
     const idx = (TABS.indexOf(fromTab) + dir + TABS.length) % TABS.length; // wrap-around
@@ -450,14 +506,23 @@ async function boot() {
      only a real drag suppresses the trailing click. Text inputs and
      selects keep their native behavior. */
   let mouseSwipe = null;
+  let pointerDrag = null; // round 20: click suppression for ANY mouse drag
   document.addEventListener('pointerdown', e => {
     if (e.pointerType === 'touch' || e.button !== 0) return;
+    pointerDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, suppressed: false };
     if (e.target.closest('input, textarea, select, [data-no-swipe]')) { mouseSwipe = null; return; }
     beginSwipe(e.clientX, e.clientY, e.target);
     if (!swipeStart) { mouseSwipe = null; return; }
     mouseSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
   }, true);
   document.addEventListener('pointermove', e => {
+    if (pointerDrag && e.pointerId === pointerDrag.id && !pointerDrag.suppressed) {
+      const pdx = e.clientX - pointerDrag.x, pdy = e.clientY - pointerDrag.y;
+      if (Math.abs(pdx) > 40 && Math.abs(pdx) > Math.abs(pdy) * 1.6) {
+        pointerDrag.suppressed = true;
+        suppressClickUntil = Date.now() + 600;
+      }
+    }
     if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
     trackSwipeMove(e.clientX, e.clientY, e);
     const dx = e.clientX - mouseSwipe.x, dy = e.clientY - mouseSwipe.y;
@@ -469,6 +534,7 @@ async function boot() {
     if (mouseSwipe.dragging) e.preventDefault();
   }, true);
   const endMouseSwipe = e => {
+    if (pointerDrag && e.pointerId === pointerDrag.id) pointerDrag = null;
     if (!mouseSwipe || e.pointerId !== mouseSwipe.id) return;
     const wasDragging = mouseSwipe.dragging;
     mouseSwipe = null;
@@ -478,6 +544,7 @@ async function boot() {
   };
   document.addEventListener('pointerup', endMouseSwipe, true);
   document.addEventListener('pointercancel', endMouseSwipe, true);
+  if (DEMO) window.__lango.swipe = { beginSwipe, trackSwipeMove, endSwipe, atEdge, swipeVetoed, currentTab, goTab, SWIPE_EDGE };
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
   $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
   $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });

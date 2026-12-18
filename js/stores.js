@@ -9,6 +9,7 @@ import { Data, saveProdToCache, loadFromCache, saveToCache } from './data.js';
 import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap, fitStores, fitStoreIds, startNavigation, refreshMapAndRefit } from './map.js';
 import { addToBasket, isInBasket, basketQty, setBasketQty, toggleWatch, isWatching, checkWatchlist } from './compare.js';
+import { trustBadgeHTML, trustDetailHTML, claimConfirmationPoint } from './features20.js';
 
 const catIcon = c => icon(CAT_ICON[c] || 'tag');
 
@@ -541,7 +542,7 @@ export function storeCardHTML(id) {
   return `<button class="store-card ${esc(id === S.selectedStoreId ? 'selected' : '')} ${esc(isOpenForGrouping(s) ? '' : 'is-closed')}" data-store="${esc(id)}" role="listitem">
     <span class="store-thumb rich">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">` : icon('store')}</span>
     <span class="store-info">
-      <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${verifiedBadgeHTML(id)}${vipBadgesHTML(s)}${statusBadge(s)}</span>
+      <span class="store-name-row"><span class="store-name">${esc(s.name)}</span>${verifiedBadgeHTML(id)}${vipBadgesHTML(s)}${statusBadge(s)}${trustBadgeHTML(id)}</span>
       <span class="store-meta">${esc(storeCatLabel(s))}${s.subcategory ? ' · ' + esc(subcatLabel(s.subcategory)) : ''}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</span>
       ${routeLine}
       ${matchLine}
@@ -789,7 +790,8 @@ function renderDrawerHeader(s) {
     <div class="drawer-head"${accent}>
       <span class="drawer-ico">${cover ? `<img id="d-ico-img" src="${esc(cover)}" alt="" decoding="async">` : icon('store')}</span>
       <div style="flex:1;min-width:0">
-        <div class="drawer-name">${esc(s.name)} ${verifiedBadgeHTML(S.drawerStoreId)} ${vipBadgesHTML(s)}${s.tierRank && !s.testStore ? `<span class="store-number" title="${esc(t.storeNumber(s.tierRank))}">#${s.tierRank}</span>` : ''} ${statusBadge(s)}</div>
+        <div class="drawer-name">${esc(s.name)} ${verifiedBadgeHTML(S.drawerStoreId)} ${vipBadgesHTML(s)}${s.tierRank && !s.testStore ? `<span class="store-number" title="${esc(t.storeNumber(s.tierRank))}">#${s.tierRank}</span>` : ''} ${statusBadge(s)} ${trustBadgeHTML(S.drawerStoreId, { full: true })}</div>
+        ${trustDetailHTML(S.drawerStoreId)}
         <div class="drawer-meta">${esc(catLabel(s.category))}${s.location?.address_name ? ` · ${icon('map-pin')} ${esc(s.location.address_name)}` : ''}</div>
         ${d != null ? `<div class="drawer-meta">${icon('route')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(d, curLang)}`)} · ${bdi(walkEta(d, curLang))}</div>` : ''}
         ${s.phone ? `<div class="drawer-meta">${icon('phone')} <a href="tel:${esc(s.phone)}" dir="ltr" class="num">${esc(s.phone)}</a></div>` : ''}
@@ -1115,7 +1117,10 @@ export async function openProdDetail(storeId, prodId) {
     try {
       const okNew = await Data.confirmPrice(storeId, prodId);
       toast(okNew ? t.priceConfirmed : t.priceAlreadyConfirmed);
-      if (okNew) { await loadTrustData(); renderDrawerProducts(); }
+      if (okNew) {
+        await loadTrustData(); renderDrawerProducts();
+        claimConfirmationPoint(storeId, prodId); // round 20 points (rules-validated)
+      }
     } catch (e) { toast(saveErrText(e)); }
   });
   $('pd-report').addEventListener('click', () => {
@@ -1151,7 +1156,7 @@ async function upgradeCarousel(storeId, p) {
   }
   const host = $('pd-media');
   if (!host || imgs.length < 2) return;
-  host.innerHTML = `<div class="pd-carousel"><div class="pd-track">${imgs.map(u =>
+  host.innerHTML = `<div class="pd-carousel" data-no-swipe><div class="pd-track">${imgs.map(u =>
     `<div class="pd-slide"><img src="${esc(u)}" alt="" loading="lazy" data-img-fallback="parent"></div>`).join('')}</div>
     <div class="pd-dots">${imgs.map((_, i) => `<span class="${esc(i === 0 ? 'active' : '')}"></span>`).join('')}</div></div>`;
   const track = host.querySelector('.pd-track'), dots = [...host.querySelectorAll('.pd-dots span')];

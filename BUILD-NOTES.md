@@ -620,3 +620,94 @@ group-member migration for all
     during transition, then is retired. Current split already caps
     viewport payload; Storage mainly removes base64 from RTDB reads
     and enables CDN caching.
+42. Round-20 defect (live, 17 Dec 2026 21:46, in-app browser viewport):
+    Settings icon at top-right slightly clipped by header edge. Fix
+    header right padding/safe-area so the icon is fully inside.
+43. Round-20 defect (Lotfi live, 17 Dec 2026 21:57): tab-swipe hijacks
+    horizontal gestures while browsing stores — swipe right switches
+    tab, swipe left opens the map, even when he is moving between
+    stores. Fix: tab swipe only from screen edge (~24px) and never
+    when the gesture starts on a horizontally scrollable element
+    (store cards row, image carousels, chips) — mark those
+    data-no-swipe. Also from his 21:51 screenshot: admin store list
+    renders owner UID as vertical stacked letters (broken narrow
+    column) — fix layout (truncate UID, LTR, min-width).
+44. Round-20 data fixes: Mud rank 6 but tier 'vip' (must be founder);
+    «محل اختبار الاستيراد» took founder rank #7 — it is a test store:
+    mark testStore, release rank 7 (no real merchant affected yet),
+    set storeCounter back to 6 real ranks. Extend admin backfill to
+    repair tier/rank consistency idempotently.
+45. Night delegation (17 Dec 2026 21:58): Lotfi sleeping — test more,
+    add more, propose more. Round 20 publishes only on his morning
+    approval. All 38 current stores are test data, deleted on his
+    word before real launch (ranks restart clean).
+46. Round 20 (18 Dec 2026, v2.3.0) — fixes: (a) tab swipe is now
+    edge-only (24px, both edges) on every tab and vetoed on
+    horizontally scrollable ancestors / data-no-swipe markers / form
+    fields (js/app.js swipeVetoed; markers on header chips, offers,
+    founders strip, mentioned list, drawer cats, product carousel);
+    vertical scrolling untouched; synthetic-sequence tests in
+    test-r20. (b) Header: safe-area padding on .float-header, brand
+    shrinks with ellipsis — settings icon fully inside. (c) Admin
+    store list: rows wrap, owner UID truncated (8 chars + …, full in
+    tooltip), .admin-uid monospace LTR nowrap; overflow-wrap:anywhere
+    removed from .admin-row .mt. (d) Backfill (backfillAllStores)
+    repairs tier/rank bands idempotently (rank<=100 founder,
+    101-3000 vip, tierUntil recomputed when missing), strips ranks
+    from test stores first (releasing claims), refreshes
+    product_index entries (category/barcode now indexed).
+47. Round 20 features (Lotfi's six, approved 17 Dec 20:51):
+    (5) Server price watchlist: watchlist/$uid (private) +
+    product_watchers registry; merchant price drop creates a
+    rules-gated price_drop notification (crossing semantics — alert
+    when the target is reached, not on every further drop); local
+    watchlist syncs both ways. (6) Scan-in-store: header scan button
+    reuses the barcode modal (external-handler routing in seller.js);
+    results from product_index by barcode, cheapest within radius
+    first, «وفّر X» vs the store you're in / nearest. (7) Image
+    search: ai-extract identify mode (name+category only — the schema
+    has no price/barcode fields, nothing to invent) → price search.
+    (8) Trust score 0-100 display-side from public signals (Bayesian
+    rating with evidence weighting, confirmations capped at 25 pts,
+    price freshness from lastPriceUpdateAt, store age, verified
+    bonus; verified_revoked caps at 20) — badge on cards + detail
+    box in drawer. (9) Price heatmap: geohash-6 cells colored by
+    average base price (product or category mode), canvas rectangles
+    + price labels + legend, refreshes on map move. (10) Contributor
+    points: create-only ledger cross-validated in rules against the
+    real action (confirmation key, accepted suggestion/report,
+    existing rating); 2/10/3/5 points; badges at 10/50/150/400;
+    pending sweep on account open. Referrals: ?ref=<storeId> capture,
+    referrals + referral_credits (exactly-once) + ai_bonus (+10,
+    YYYYMM month) with anti-abuse validates (different owners,
+    phone-differ-or-branch, ~30m distance, non-test both sides,
+    referredBy immutable after store creation); seller referral card
+    (copy/WhatsApp share/stats), admin referral list + revoke.
+    Admin launch reset (danger zone, typed RESET confirmation):
+    deletes test stores, strips ranks from survivors, zeroes
+    storeCounter/rankClaims, wipes referrals/credits/bonuses —
+    built and demo-tested, NOT run on live data.
+48. Round 20 i18n: French complete (869/869 keys ar/en/fr incl. 61
+    new round-20 keys; fr-FR number formatting; currency symbols
+    DA/€/$; utils helpers fr-branched). es/hi/zh remain deferred.
+49. Round 20 rules diff (firebase-rules.json + publish file, regex
+    literals only): new nodes watchlist, product_watchers, points,
+    referrals, referral_credits, ai_bonus; notifications create
+    extended to watcher-gated merchant writes + typed validate;
+    price_suggestions status lifecycle (owner accepts/dismisses;
+    suggester cannot self-accept) + uid indexes on suggestions and
+    reports; product_index .indexOn += barcode, category + validate;
+    stores.referredBy validate (immutable after creation).
+    Security suite test-r20-security 33/33. Residual risks: points
+    Sybil via anonymous accounts (confirmations capped; points have
+    no cash value); referral distance/phone checks raise cost but a
+    determined multi-account merchant can still farm +10s — admin
+    revoke exists; watcher notifications are merchant-triggered (a
+    merchant who never saves a price never notifies — by design);
+    FCM push still pending (in-app notifications only).
+50. Round 20 tests: test-r20 35/35 (swipe sequences, watchlist
+    crossing/unwatch, scan math, image search demo, trust cases,
+    heatmap render/toggle, points denials, referral exactly-once,
+    backfill repair, demo reset, fr LTR, empty states). Night
+    delegation: proposals in PROPOSALS-r20.md. Publishing waits for
+    Lotfi's morning approval; rules publish after code approval.

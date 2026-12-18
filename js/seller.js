@@ -158,6 +158,7 @@ async function selectSellerStore(id) {
     renderSellerRatings();
     renderMentions();
     renderRequests();
+    emit('seller:rendered'); // round 20: referral card
     renderTierCard();
     renderAnalytics();
     renderMarketReport();
@@ -773,7 +774,13 @@ function resumeScanning() {
   $('barcode-status').textContent = t.bcScanning;
   scanner?.resume();
 }
+/* Round 20: customer scan-cheapest reuses this modal; when an
+   external handler is registered, scanned/manual/photo codes route
+   to it instead of the seller add-product flow. */
+let externalScanHandler = null;
+export function setExternalScanHandler(fn) { externalScanHandler = fn || null; }
 async function handleScannedCode(code, { force = false } = {}) {
+  if (externalScanHandler) { await externalScanHandler(code); return; }
   if (scanBusy) return;
   if (!force && code === scanHandledCode) return;
   scanBusy = true;
@@ -1042,10 +1049,14 @@ async function onRapidCode(code) {
 /* ═══════════ AI SHELF EXTRACTION ═══════════ */
 let aiRows = [], aiOriginals = [];
 async function aiQuotaState() {
-  if (DEMO || !S.user) return { quota: Infinity, used: 0, left: Infinity };
+  if (DEMO || !S.user) return { quota: Infinity, used: 0, left: Infinity, bonus: 0 };
   const quota = aiQuotaFor(S.stores);
-  const used = await Data.getAiUsage(S.user.uid, quotaMonth()).catch(() => 0);
-  return { quota, used, left: Math.max(0, quota - used) };
+  const month = quotaMonth();
+  const [used, bonus] = await Promise.all([
+    Data.getAiUsage(S.user.uid, month).catch(() => 0),
+    Data.getAiBonus(S.user.uid, month).catch(() => 0) // referral +10s (round 20)
+  ]);
+  return { quota, used, bonus, left: Math.max(0, quota + bonus - used) };
 }
 async function openAi() {
   if (!S.selectedSellerStoreId) { toast(t.selectStore); return; }
@@ -1204,6 +1215,10 @@ function maybeWizardDone() {
    query) instead of relying on a whole-tree client copy; product count
    comes from paginated product_index counting. */
 let adminCursor = null, adminStores = {};
+/* Owner UIDs are 28 chars — in the narrow admin meta line they wrapped
+   per-character (Lotfi live defect, round 20). Show a truncated LTR
+   form; the full UID stays in the title tooltip. */
+const shortUid = uid => !uid ? '—' : (uid.length > 10 ? uid.slice(0, 8) + '…' : uid);
 /* Rank review (round 19 security): flags duplicate ranks, ranks
    above the counter, and ranks without a matching claim — the
    squatting/forgery tripwire for Founder seats. */
@@ -1226,7 +1241,7 @@ async function renderRankReview(storesSorted) {
     if (!claim || claim.sid !== id) flags.push(t.rankNoClaim);
     return `<div class="admin-row">
       <span class="info"><span class="nm"><span class="num" dir="ltr">#${esc(s.tierRank)}</span> ${esc(s.name)} ${vipBadgesHTML(s)}</span>
-      <span class="mt" style="display:block">${esc(s.owner || '—')} · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}${flags.length ? ` · <b class="rank-flag">${esc(flags.join(' · '))}</b>` : ''}</span></span>
+      <span class="mt" style="display:block"><span class="admin-uid" title="${esc(s.owner || '')}">${esc(shortUid(s.owner))}</span> · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}${flags.length ? ` · <b class="rank-flag">${esc(flags.join(' · '))}</b>` : ''}</span></span>
     </div>`;
   });
   box.innerHTML = rows.length ? rows.join('') : emptyState('crown', t.noStores);
@@ -1242,6 +1257,7 @@ async function openAdmin() {
   await loadAdminPage();
   renderAdminStats().catch(() => {});
   renderAdminReports().catch(() => {});
+  emit('admin:opened'); // round 20: referrals + launch reset sections
 }
 async function loadAdminPage() {
   const page = await Data.getStoresPage(adminCursor, 100).catch(() => ({ stores: {}, done: true }));
@@ -1257,7 +1273,7 @@ async function loadAdminPage() {
     <div class="admin-row">
       <span class="info">
         <span class="nm">${esc(s.name)} ${vipBadgesHTML(s)}${s.tierRank ? ` <span class="num" dir="ltr">#${s.tierRank}</span>` : ''}${s.testStore ? ` <span class="badge b-closed">${esc(t.testStoreLbl)}</span>` : ''}${s.paid ? ` <span class="badge b-open">${esc(t.paidLbl)}</span>` : ''}${s.suspended ? `<span class="badge b-closed">${t.suspendedLbl}</span>` : ''}</span>
-        <span class="mt" style="display:block">${esc(s.owner || '—')} · ${esc(s.location?.address_name || '')} · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}</span>
+        <span class="mt" style="display:block"><span class="admin-uid" title="${esc(s.owner || '')}">${esc(shortUid(s.owner))}</span> · ${esc(s.location?.address_name || '')} · ${s.created_at ? new Date(s.created_at).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : ''}</span>
       </span>
       <span class="admin-acts">
         <button class="btn-admin-sm ${esc(tier === 'founder' ? 'on' : '')}" data-admin-tier="${esc(id)}:founder">${esc(t.tierGrantFounder)}</button>
@@ -1384,8 +1400,12 @@ async function renderTierCard() {
   let quotaHTML = '';
   if (!DEMO && S.user) {
     const quota = aiQuotaFor({ [S.selectedSellerStoreId]: s });
-    const used = await Data.getAiUsage(S.user.uid, quotaMonth()).catch(() => 0);
-    quotaHTML = `<div class="sheet-sub">${icon('sparkles')} ${esc(t.aiQuotaLeft(Math.max(0, quota - used)))}</div>`;
+    const month = quotaMonth();
+    const [used, bonus] = await Promise.all([
+      Data.getAiUsage(S.user.uid, month).catch(() => 0),
+      Data.getAiBonus(S.user.uid, month).catch(() => 0)
+    ]);
+    quotaHTML = `<div class="sheet-sub">${icon('sparkles')} ${esc(t.aiQuotaLeft(Math.max(0, quota + bonus - used)))}${bonus ? ` · ${esc(t.referralBonusLbl(bonus))}` : ''}</div>`;
   }
   box.innerHTML = `<div class="sec-title">${icon('crown')} ${esc(t.adminTiers)} ${vipBadgesHTML(s)}</div>
     ${s.tierRank ? `<div class="sheet-sub"><b>${esc(t.storeNumber(s.tierRank))}</b>${s.tierRank <= 100 ? ` — ${esc(t.storeNumberEarly)}` : ''}</div>` : ''}

@@ -418,6 +418,29 @@ export function validateImageUrl(raw, opts = {}) {
 /* ───────────────────────── prompt + schema ───────────────────────── */
 
 export function buildPrompt(lang, rootKind, secondChance = false) {
+  // Round 20 image search: identify ONE product for a price search.
+  // No price/barcode fields exist in this mode — nothing to invent.
+  if (rootKind === 'identify') {
+    return lang === 'en'
+      ? [
+        'You are looking at a photo of a single product (packaging or the product itself) in Algeria.',
+        'Identify the ONE main product. Return ONLY a JSON object: {"name": "...", "category": "...", "confidence": 0.0}.',
+        '- name: brand + product + variant exactly as printed (Arabic or French), including size/weight when visible;',
+        '- category: one of food, clothing, beauty, pharmacy, electronics, appliances, furniture, home, cars, building, sports, kids, books, pets, services, general, other;',
+        '- confidence: your confidence, 0 to 1.',
+        'Do NOT output any price or barcode. If no product is identifiable, return {"name": "", "category": "general", "confidence": 0}.',
+        'Return ONLY the JSON object. No markdown, no explanation.'
+      ].join('\n')
+      : [
+        'أنت تنظر إلى صورة منتج واحد (غلافه أو المنتج نفسه) في الجزائر.',
+        'تعرّف على المنتج الرئيسي الواحد. أعد فقط كائن JSON: {"name": "...", "category": "...", "confidence": 0.0}.',
+        '- name: العلامة + اسم المنتج + النوع كما هو مطبوع تمامًا (بالعربية أو الفرنسية)، مع الحجم/الوزن إن ظهرا؛',
+        '- category: واحدة من food, clothing, beauty, pharmacy, electronics, appliances, furniture, home, cars, building, sports, kids, books, pets, services, general, other؛',
+        '- confidence: درجة ثقتك، من 0 إلى 1.',
+        'لا تُخرج أي سعر أو باركود. إن تعذّر التعرف على أي منتج فأعد {"name": "", "category": "general", "confidence": 0}.',
+        'أعد كائن JSON فقط. دون markdown ودون شرح.'
+      ].join('\n');
+  }
   const tail = rootKind === 'object'
     ? 'Return ONLY a JSON object of the form {"products": [ ... ]}. No markdown, no explanation.'
     : 'Return ONLY a JSON array of product objects. No markdown, no explanation.';
@@ -472,6 +495,32 @@ export function buildResponseSchema(aiMod, rootKind) {
   const BARCODE_VISIBLE_DESC = 'true ONLY if you can literally read every barcode digit in the photo. If any digit is not readable, this MUST be false and barcode MUST be null.';
   const Schema = aiMod?.Schema;
   const ST = aiMod?.SchemaType;
+  if (rootKind === 'identify') {
+    if (Schema && typeof Schema.object === 'function') {
+      return Schema.object({
+        properties: {
+          name: Schema.string(),
+          category: typeof Schema.enumString === 'function'
+            ? Schema.enumString({ enum: AI_CATEGORIES })
+            : Schema.string(),
+          confidence: Schema.number()
+        },
+        optionalProperties: ['confidence']
+      });
+    }
+    if (ST) {
+      return {
+        type: ST.OBJECT,
+        properties: {
+          name: { type: ST.STRING },
+          category: { type: ST.STRING, enum: AI_CATEGORIES },
+          confidence: { type: ST.NUMBER }
+        },
+        optionalProperties: ['confidence']
+      };
+    }
+    return undefined;
+  }
   if (Schema && typeof Schema.object === 'function') {
     const item = Schema.object({
       properties: {
@@ -593,7 +642,7 @@ async function buildModel(opts, modelName, rootKind, useLimitedUseTokens) {
   for (const version of versions) {
     try {
       const { aiMod, acMod } = await loadSdk(version);
-      const schema = rootKind === 'none' ? undefined : buildResponseSchema(aiMod, rootKind);
+      const schema = (rootKind === 'none' || rootKind === 'identify-none') ? undefined : buildResponseSchema(aiMod, rootKind);
       try {
         await prefetchAppCheckToken(acMod, opts.firebaseApp, opts.appCheckSiteKey);
         return makeModel(aiMod, opts.firebaseApp, modelName, schema, useLimitedUseTokens);
@@ -693,9 +742,23 @@ export function parseAiText(text) {
   return normalizeRows(list);
 }
 
+export function parseIdentifyText(text) {
+  if (typeof text !== 'string' || !text.trim()) throw aiError('AI_PARSE', 'Empty AI response.');
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  let data;
+  try { data = JSON.parse(cleaned); }
+  catch (e) { throw aiError('AI_PARSE', 'AI response was not valid JSON.', e); }
+  const obj = Array.isArray(data) ? data[0] : data;
+  const name = String(obj?.name || '').trim().slice(0, 120);
+  const category = AI_CATEGORIES.includes(obj?.category) ? obj.category : 'general';
+  const confidence = Math.max(0, Math.min(1, Number(obj?.confidence) || 0));
+  // Chain-compatible shape: a one-row list (empty name = unusable row).
+  return name ? [{ name, category, confidence }] : [];
+}
+
 async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens, secondChance = false) {
   const model = await getModel(opts, modelName, rootKind, useLimitedUseTokens);
-  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind === 'object' ? 'object' : 'array', secondChance);
+  const prompt = buildPrompt(opts.lang === 'en' ? 'en' : 'ar', rootKind.startsWith('identify') ? 'identify' : (rootKind === 'object' ? 'object' : 'array'), secondChance);
   let result;
   try {
     result = await withTimeout(model.generateContent([prompt, { inlineData: inline }]), AI_TIMEOUT_MS);
@@ -703,7 +766,7 @@ async function callModel(opts, modelName, rootKind, inline, useLimitedUseTokens,
     throw stageError('model-call', e);
   }
   const text = result?.response?.text?.();
-  return parseAiText(text);
+  return rootKind.startsWith('identify') ? parseIdentifyText(text) : parseAiText(text);
 }
 
 async function extractWithModel(opts, modelName, inline, useLimitedUseTokens) {
@@ -956,6 +1019,69 @@ export async function extractFromImage(file, opts = {}) {
     return pending;
   }
   return extractLive(file, o);
+}
+
+async function identifyWithModel(opts, modelName, inline, useLimitedUseTokens) {
+  try {
+    return await callModel(opts, modelName, 'identify', inline, useLimitedUseTokens);
+  } catch (e) {
+    if (e?.code === 'AI_PARSE' || !isSchemaError(e)) throw e;
+    return callModel(opts, modelName, 'identify-none', inline, useLimitedUseTokens);
+  }
+}
+
+/**
+ * Identify ONE product from a photo for image search (round 20).
+ * Returns { name, category, confidence, source, model } — name is ''
+ * when nothing is identifiable. Never returns prices or barcodes:
+ * the identify schema has no such fields, so there is nothing to
+ * invent. Demo mode returns a deterministic mock product.
+ */
+export async function identifyFromImage(file, opts = {}) {
+  const o = {
+    demo: !!opts.demo,
+    firebaseApp: opts.firebaseApp || null,
+    appCheckSiteKey: opts.appCheckSiteKey || '',
+    lang: opts.lang === 'en' ? 'en' : 'ar',
+    model: opts.model || undefined,
+    sdkVersion: opts.sdkVersion || undefined,
+    inlineData: opts.inlineData || undefined,
+    onStage: typeof opts.onStage === 'function' ? opts.onStage : undefined,
+    onQuotaWait: typeof opts.onQuotaWait === 'function' ? opts.onQuotaWait : undefined,
+    isCancelled: typeof opts.isCancelled === 'function' ? opts.isCancelled : undefined,
+    paceMs: opts.paceMs
+  };
+  msgLang = o.lang;
+  if (o.demo) {
+    await new Promise(r => setTimeout(r, 700));
+    const name = String(file?.name || '').toLowerCase();
+    if (name.includes('empty')) return { name: '', category: 'general', confidence: 0, source: 'mock' };
+    return { name: 'حليب كانديا 1ل', category: 'food', confidence: 0.95, source: 'mock' };
+  }
+  if (!o.firebaseApp) throw aiError('AI_NOT_CONFIGURED', 'No Firebase app was provided for the live AI path.');
+  const inline = o.inlineData || await fileToInlineData(file);
+  await paceGate(o.paceMs ?? 3000);
+  const primary = o.model || DEFAULT_AI_MODEL;
+  const modelChain = [primary, ...AI_MODEL_CHAIN].filter((m, i, a) => a.indexOf(m) === i);
+  const tokenModes = o.appCheckSiteKey ? [false, true] : [false];
+  let lastErr = null;
+  for (const useLimitedUseTokens of tokenModes) {
+    try {
+      const { rows, model } = await runModelChain(modelChain, async modelName => {
+        try { return await identifyWithModel(o, modelName, inline, useLimitedUseTokens); }
+        catch (e) {
+          console.error('[LanGo AI] identify model', modelName, 'failed:', errorDetail(e));
+          throw e;
+        }
+      }, { onStage: o.onStage, onQuotaWait: o.onQuotaWait, isCancelled: o.isCancelled });
+      const top = rows[0] || { name: '', category: 'general', confidence: 0 };
+      return { ...top, source: 'ai', model };
+    } catch (e) {
+      lastErr = e;
+      if (classifyError(e) !== 'AI_APPCHECK') throw e;
+    }
+  }
+  throw aiError('AI_APPCHECK', lastErr?.message || 'App Check token exchange failed.', lastErr);
 }
 
 /**

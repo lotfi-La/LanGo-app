@@ -4,7 +4,7 @@
 import { FIREBASE_CONFIG, DEMO, CACHE_KEY, CACHE_TTL, CURRENCY_BY_COUNTRY, TEST_OWNER_UID, FOUNDER_LIMIT, VIP_LIMIT, FOUNDER_MS, VIP_MS, OFFER_INTERVAL_MS } from './config.js';
 import { geohashEncode, boundsContain, normSearch, calcDist, makeThumb, isDataUrl } from './utils.js';
 import { fetchNearestStores } from './geo-fetch.js';
-import { tierOf, tierActive, storeCurrency } from './state.js';
+import { tierOf, tierActive, storeCurrency, quotaMonth } from './state.js';
 
 /* Round 17 — viewport loading. The client NEVER reads the whole stores
    or products tree: stores load by geohash-prefix cells covering the
@@ -23,6 +23,7 @@ const productIndexEntry = (storeId, pid, data, currency) => ({
   price: (data.offer_price != null && data.offer_price < data.price) ? data.offer_price : (data.price ?? null),
   currency: currency || 'DZD',
   barcode: data.barcode || null,
+  category: data.category || 'general', // round 20: category heatmap + scan lookups
   updated_at: Date.now()
 });
 /* Suffix-token index entries: RTDB only supports prefix ranges, so a
@@ -284,8 +285,29 @@ class FirebaseData {
     if (data.location?.lat != null && data.location?.lng != null)
       data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
     data = await this._splitStorePhoto(sid, data);
+    // Referral (round 20): a ?ref=<storeId> captured at boot rides
+    // into the FIRST store this account creates. referredBy is
+    // immutable server-side after creation (rules), so it must be
+    // present in the creation write itself.
+    let refSid = null;
+    if (!existingId && !data.testStore && !data.branchOf) {
+      try { refSid = localStorage.getItem('lango_ref') || null; } catch { /* private mode */ }
+      if (refSid && refSid !== sid) data = { ...data, referredBy: refSid };
+      else refSid = null;
+    }
     await set(ref(this.db, `stores/${sid}`), data);
     await set(ref(this.db, `sellers/${data.owner}/stores/${sid}`), true);
+    if (refSid) {
+      try {
+        const inviter = await this.getStore(refSid).catch(() => null);
+        if (inviter && !inviter.testStore && inviter.owner !== data.owner) {
+          await set(ref(this.db, `referrals/${refSid}/${sid}`), {
+            inviterUid: inviter.owner, inviteeUid: data.owner, status: 'pending', ts: Date.now()
+          });
+        }
+        localStorage.removeItem('lango_ref');
+      } catch { /* referral is best-effort; store creation already succeeded */ }
+    }
     if (!existingId && !data.testStore) {
       if (data.branchOf) {
         // Branches inherit the main store's tier; no rank, no counter.
@@ -315,6 +337,19 @@ class FirebaseData {
       remove(ref(this.db, `products/${sid}`)),
       remove(ref(this.db, `ratings/${sid}`)),
       ownerUid ? remove(ref(this.db, `sellers/${ownerUid}/stores/${sid}`)) : Promise.resolve()
+    ]);
+    // Round 20: clear the store's satellite nodes too (best-effort —
+    // some are admin-only under rules, e.g. referral_credits).
+    await Promise.all([
+      remove(ref(this.db, `photos/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `price_history/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `price_confirmations/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `views/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `stats/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `store_followers/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `product_watchers/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `referrals/${sid}`)).catch(() => {}),
+      remove(ref(this.db, `referral_credits/${sid}`)).catch(() => {})
     ]);
   }
   async _syncProductNames(storeId) {
@@ -383,6 +418,12 @@ class FirebaseData {
     if (priceChanged) storePatch.lastPriceUpdateAt = Date.now();
     if (gate.featured) storePatch.lastOfferAt = Date.now();
     if (Object.keys(storePatch).length) await update(ref(this.db, `stores/${storeId}`), storePatch).catch(() => {});
+    // Round 20: a real price drop notifies watchers (merchant-side
+    // trigger — the notification exists before the watcher returns);
+    // a first priced product credits a pending referral.
+    if (priceChanged && prevPrice != null && eff > 0 && eff < prevPrice)
+      this.notifyWatchers(storeId, pid, eff, prevPrice).catch(() => {});
+    if (eff > 0 && !data.hide_price) this.maybeCreditReferral(storeId).catch(() => {});
     const all = await this.getProducts(storeId);
     return { pid, all, offerFeatured: gate.featured, nextOfferAt: gate.nextAt };
   }
@@ -455,7 +496,7 @@ class FirebaseData {
     return { geo, photos, cur, test };
   }
   async backfillAllStores(onProgress) {
-    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, failed: 0 };
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0 };
     const all = [];
     let after = null;
     for (;;) {
@@ -474,6 +515,22 @@ class FirebaseData {
         if (r.cur) totals.currencies++;
         if (r.test) s.testStore = true;
       } catch { totals.failed++; }
+    }
+    // Round 20 repair (part 1, BEFORE rank assignment): a test
+    // store must hold no rank — strip it and release its claim so
+    // the number can never collide with a fresh real claim below.
+    for (const [sid, s] of all) {
+      const isTest = s.testStore || s.owner === TEST_OWNER_UID;
+      if (isTest && s.tierRank) {
+        try {
+          await this.D.update(this.D.ref(this.db), {
+            [`stores/${sid}/tierRank`]: null, [`stores/${sid}/tier`]: null, [`stores/${sid}/tierUntil`]: null,
+            [`meta/rankClaims/${s.tierRank}`]: null
+          });
+          s.tierRank = null; s.tier = null; s.tierUntil = null;
+          totals.repaired++;
+        } catch { totals.failed++; }
+      }
     }
     // Ranks by registration order for unranked real stores (test
     // stores and branches excluded); counter = highest rank.
@@ -502,7 +559,39 @@ class FirebaseData {
       if (!s.tierRank) continue;
       try { await this.D.set(this.D.ref(this.db, `meta/rankClaims/${s.tierRank}`), { uid: s.owner, sid, ts: s.created_at || Date.now() }); } catch { /* pre-rules */ }
     }
+    // Round 20 repair (part 2): a ranked real store's tier must
+    // match its rank band (≤100 founder, 101–3000 vip) — idempotent.
+    for (const [sid, s] of real) {
+      if (!s.tierRank) continue;
+      const expected = tierForRank(s.tierRank);
+      if (expected && s.tier !== expected) {
+        const patch = { tier: expected };
+        if (!s.tierUntil) patch.tierUntil = (s.created_at || Date.now()) + (expected === 'founder' ? FOUNDER_MS : VIP_MS);
+        try {
+          await this.D.update(this.D.ref(this.db, `stores/${sid}`), patch);
+          Object.assign(s, patch);
+          totals.repaired++;
+        } catch { totals.failed++; }
+      }
+    }
     try { await this.D.set(this.D.ref(this.db, 'meta/storeCounter'), counter); } catch { /* pre-rules */ }
+    // Round 20: refresh product_index entries so every product
+    // carries category + barcode (scan lookups, category heatmap).
+    for (const [sid, s] of all) {
+      try {
+        const prods = await this.getProducts(sid);
+        const entries = {};
+        for (const [pid, p] of Object.entries(prods))
+          Object.assign(entries, productIndexEntries(sid, pid, p, storeCurrency(s)));
+        const keys = Object.keys(entries);
+        for (let i = 0; i < keys.length; i += 50) {
+          const chunk = {};
+          for (const k of keys.slice(i, i + 50)) chunk[`product_index/${k}`] = entries[k];
+          await this.D.update(this.D.ref(this.db), chunk);
+          totals.indexed += Math.min(50, keys.length - i);
+        }
+      } catch { totals.failed++; }
+    }
     // Legacy offers: grandfather one existing offer per eligible
     // store into the strip (see legacyFeaturedOffer).
     for (const [sid, s] of all) {
@@ -561,10 +650,13 @@ class FirebaseData {
   async getSuggestionsForStore(sid) {
     const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
     const s = await get(query(ref(this.db, 'price_suggestions'), orderByChild('sid'), equalTo(sid), limitToLast(100)));
-    return Object.entries(s.val() || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+    // Round 20: accepted suggestions stay on record (status) so the
+    // suggester can claim contributor points; the inbox shows open ones.
+    return Object.entries(s.val() || {}).map(([id, v]) => ({ id, ...v }))
+      .filter(v => !v.status).sort((a, b) => b.ts - a.ts);
   }
   async confirmSuggestion(id) {
-    const { ref, get, remove } = this.D;
+    const { ref, get, remove, update } = this.D;
     const s = await get(ref(this.db, `price_suggestions/${id}`));
     const sug = s.val();
     if (!sug) return null;
@@ -574,7 +666,9 @@ class FirebaseData {
     const prevEff = (p.offer_price != null && p.offer_price < p.price) ? p.offer_price : p.price;
     const data = { ...p, price: sug.price, offer_price: (p.offer_price != null && p.offer_price < sug.price) ? p.offer_price : null, hide_price: false, updated_at: Date.now() };
     const res = await this.saveProduct(sug.sid, data, sug.pid, prevEff);
-    await remove(ref(this.db, `price_suggestions/${id}`));
+    // Keep the record with status 'accepted' (points ledger validates
+    // against it); deletion would erase the suggester's proof.
+    await update(ref(this.db, `price_suggestions/${id}`), { status: 'accepted', acceptedAt: Date.now() }).catch(async () => { await remove(ref(this.db, `price_suggestions/${id}`)).catch(() => {}); });
     return res;
   }
   async dismissSuggestion(id) { await this.D.remove(this.D.ref(this.db, `price_suggestions/${id}`)); }
@@ -639,6 +733,183 @@ class FirebaseData {
   async getStoreStats(sid) {
     const s = await this.D.get(this.D.ref(this.db, `stats/${sid}`));
     return s.val() || {};
+  }
+  /* ── Round 20: watchlist alerts, scan/category lookups, points,
+     referrals, launch reset ── */
+  async watchProduct(sid, pid, { name = '', target = null, watchedPrice = null } = {}) {
+    const uid = await this.ensureAuth();
+    const { ref, set } = this.D;
+    const entry = { sid, pid, name: String(name || '').slice(0, 120), ts: Date.now() };
+    if (target != null && target > 0) entry.target = target;
+    if (watchedPrice != null && watchedPrice >= 0) entry.watchedPrice = watchedPrice;
+    await set(ref(this.db, `watchlist/${uid}/${sid}__${pid}`), entry);
+    await set(ref(this.db, `product_watchers/${sid}/${pid}/${uid}`),
+      { ts: Date.now(), ...(entry.target != null ? { target: entry.target } : {}) });
+  }
+  async unwatchProduct(sid, pid) {
+    const uid = await this.ensureAuth();
+    const { ref, remove } = this.D;
+    await remove(ref(this.db, `watchlist/${uid}/${sid}__${pid}`)).catch(() => {});
+    await remove(ref(this.db, `product_watchers/${sid}/${pid}/${uid}`)).catch(() => {});
+  }
+  async getMyWatchlist() {
+    const uid = await this.ensureAuth();
+    const s = await this.D.get(this.D.ref(this.db, `watchlist/${uid}`)).catch(() => null);
+    return Object.values(s?.val() || {});
+  }
+  async getProductWatchers(sid, pid) {
+    const s = await this.D.get(this.D.ref(this.db, `product_watchers/${sid}/${pid}`)).catch(() => null);
+    return s?.val() || {};
+  }
+  /* Merchant-side drop trigger: rules let a store owner create a
+     notification only for followers/watchers of that store/product.
+     A watcher with a target is notified when the new price reaches
+     it; a target-less watcher is notified on any drop. */
+  async notifyWatchers(sid, pid, newPrice, oldPrice) {
+    const { ref, push, set } = this.D;
+    const watchers = await this.getProductWatchers(sid, pid);
+    // Crossing semantics: alert when the price reaches the target,
+    // not on every further drop below it (no alert spam).
+    const uids = Object.entries(watchers)
+      .filter(([, w]) => w?.target == null || (newPrice <= w.target && (oldPrice == null || oldPrice > w.target)))
+      .map(([uid]) => uid).slice(0, 500);
+    if (!uids.length) return 0;
+    const store = await this.getStore(sid).catch(() => null);
+    const prods = await this.getProducts(sid).catch(() => ({}));
+    const name = prods[pid]?.name || '';
+    await Promise.all(uids.map(uid => set(push(ref(this.db, `notifications/${uid}`)), {
+      sid, pid, type: 'price_drop', storeName: store?.name || '',
+      text: name, price: newPrice, ts: Date.now(), read: false
+    }).catch(() => {})));
+    return uids.length;
+  }
+  async searchByBarcode(code) {
+    const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
+    const s = await get(query(ref(this.db, 'product_index'), orderByChild('barcode'), equalTo(String(code)), limitToFirst(60))).catch(() => null);
+    const seen = new Set(), out = [];
+    for (const e of Object.values(s?.val() || {})) {
+      const k = `${e.storeId}/${e.pid}`;
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(e);
+    }
+    return out;
+  }
+  async searchByCategory(cat, limit = 300) {
+    const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
+    const s = await get(query(ref(this.db, 'product_index'), orderByChild('category'), equalTo(cat), limitToFirst(limit))).catch(() => null);
+    const seen = new Set(), out = [];
+    for (const e of Object.values(s?.val() || {})) {
+      const k = `${e.storeId}/${e.pid}`;
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(e);
+    }
+    return out;
+  }
+  /* Contributor points: create-only ledger entries, each validated
+     server-side against the real action (confirmation / accepted
+     suggestion / rating / accepted report). Totals are computed
+     client-side from the ledger — there is no writable total. */
+  async claimPoint(kind, eid, fields = {}) {
+    const uid = await this.ensureAuth();
+    await this.D.set(this.D.ref(this.db, `points/${uid}/${kind}/${eid}`), { ...fields, ts: Date.now() });
+    return true;
+  }
+  async getPoints(uid) {
+    const s = await this.D.get(this.D.ref(this.db, `points/${uid}`)).catch(() => null);
+    return s?.val() || {};
+  }
+  async getMyPoints() {
+    const uid = await this.ensureAuth();
+    return this.getPoints(uid);
+  }
+  async getMySuggestions() {
+    const uid = await this.ensureAuth();
+    const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
+    const s = await get(query(ref(this.db, 'price_suggestions'), orderByChild('uid'), equalTo(uid), limitToLast(100))).catch(() => null);
+    return Object.entries(s?.val() || {}).map(([id, v]) => ({ id, ...v }));
+  }
+  async getMyReports() {
+    const uid = await this.ensureAuth();
+    const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
+    const s = await get(query(ref(this.db, 'reports'), orderByChild('uid'), equalTo(uid), limitToLast(100))).catch(() => null);
+    return Object.entries(s?.val() || {}).map(([id, v]) => ({ id, ...v }));
+  }
+  /* Referral credit: fires when the invited store publishes a priced
+     product. referral_credits is the exactly-once binding (rules);
+     ai_bonus is a +10 ledger the inviter's quota reads. */
+  async maybeCreditReferral(sid) {
+    const { ref, get, set, update } = this.D;
+    const store = await this.getStore(sid).catch(() => null);
+    if (!store?.referredBy || store.testStore) return false;
+    const inviterSid = store.referredBy;
+    if (inviterSid === sid) return false;
+    const existing = await get(ref(this.db, `referral_credits/${sid}`)).catch(() => null);
+    if (existing?.exists()) return false;
+    const referral = await get(ref(this.db, `referrals/${inviterSid}/${sid}`)).catch(() => null);
+    if (!referral?.exists() || referral.val()?.status !== 'pending') return false;
+    const inviter = await this.getStore(inviterSid).catch(() => null);
+    if (!inviter || inviter.testStore || inviter.owner === store.owner) return false;
+    const prods = await this.getProducts(sid).catch(() => ({}));
+    const hasPriced = Object.values(prods).some(p => p && !p.hide_price && (p.offer_price > 0 || p.price > 0));
+    if (!hasPriced) return false;
+    await set(ref(this.db, `referral_credits/${sid}`), { inviterSid, inviterUid: inviter.owner, ts: Date.now() });
+    await update(ref(this.db, `referrals/${inviterSid}/${sid}`), { status: 'credited', creditedAt: Date.now() }).catch(() => {});
+    const month = quotaMonth();
+    await set(ref(this.db, `ai_bonus/${inviter.owner}/${month}/${sid}`), 10).catch(() => {});
+    await set(this.D.push(ref(this.db, `notifications/${inviter.owner}`)), {
+      sid, type: 'referral', storeName: store.name || '', text: '', ts: Date.now(), read: false
+    }).catch(() => {}); // inviter-owner create clause needs follower/watcher — best-effort only
+    return true;
+  }
+  async getReferralStats(sid) {
+    const s = await this.D.get(this.D.ref(this.db, `referrals/${sid}`)).catch(() => null);
+    const all = Object.entries(s?.val() || {}).map(([inviteeSid, v]) => ({ inviteeSid, ...v }));
+    return { total: all.length, credited: all.filter(r => r.status === 'credited').length, list: all };
+  }
+  async revokeReferral(inviterSid, inviteeSid) {
+    await this.D.update(this.D.ref(this.db, `referrals/${inviterSid}/${inviteeSid}`), { status: 'revoked' });
+  }
+  async getAiBonus(uid, month) {
+    const s = await this.D.get(this.D.ref(this.db, `ai_bonus/${uid}/${month}`)).catch(() => null);
+    return Object.values(s?.val() || {}).reduce((a, v) => a + (Number(v) || 0), 0);
+  }
+  /* Launch reset (admin, round 20): deletes test stores and resets
+     the founder economy so real launch starts clean. Built ready;
+     runs only from the admin danger zone after typed confirmation. */
+  async resetLaunchData(onProgress) {
+    const { ref, remove, set, update } = this.D;
+    const totals = { storesDeleted: 0, ranksReset: 0, failed: 0 };
+    const all = [];
+    let after = null;
+    for (;;) {
+      const page = await this.getStoresPage(after, 100);
+      for (const [sid, s] of Object.entries(page.stores)) all.push([sid, s]);
+      after = page.lastKey;
+      if (page.done) break;
+    }
+    const testStores = all.filter(([, s]) => s.testStore || s.owner === TEST_OWNER_UID);
+    let done = 0;
+    for (const [sid, s] of testStores) {
+      onProgress?.(++done, testStores.length);
+      try { await this.deleteStore(sid, s.owner); totals.storesDeleted++; }
+      catch { totals.failed++; }
+    }
+    // Strip ranks/tiers from any remaining store, clear the ledger.
+    for (const [sid, s] of all) {
+      if (s.testStore || s.owner === TEST_OWNER_UID) continue;
+      if (s.tierRank || s.tier) {
+        try {
+          await update(ref(this.db, `stores/${sid}`), { tierRank: null, tier: null, tierUntil: null });
+          totals.ranksReset++;
+        } catch { totals.failed++; }
+      }
+    }
+    await set(ref(this.db, 'meta/storeCounter'), 0).catch(() => {});
+    await remove(ref(this.db, 'meta/rankClaims')).catch(() => {});
+    await remove(ref(this.db, 'referrals')).catch(() => {});
+    await remove(ref(this.db, 'referral_credits')).catch(() => {});
+    await remove(ref(this.db, 'ai_bonus')).catch(() => {});
+    return totals;
   }
   onAuth(cb) { this._whenReady(() => this.A.onAuthStateChanged(this.auth, cb)); }
   authUid() { return this.auth?.currentUser?.uid || null; }
@@ -1061,6 +1332,9 @@ class DemoData {
     // Round 19 nodes.
     for (const k of ['photos', 'price_suggestions', 'ai_usage', 'follows', 'store_followers', 'notifications', 'stats'])
       if (!this.db[k]) this.db[k] = {};
+    // Round 20 nodes.
+    for (const k of ['watchlist', 'product_watchers', 'points', 'referrals', 'referral_credits', 'ai_bonus'])
+      if (!this.db[k]) this.db[k] = {};
     if (!this.db.meta) this.db.meta = { storeCounter: 0 };
     // Round 19 security: membership moved to group_members.
     if (!this.db.group_members) {
@@ -1176,6 +1450,13 @@ class DemoData {
     const sid = existingId || 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     if (data.location?.lat != null && data.location?.lng != null)
       data = { ...data, geohash: geohashEncode(data.location.lat, data.location.lng, 9) };
+    // Referral (round 20 demo mirror).
+    let refSid = null;
+    if (!existingId && !data.testStore && !data.branchOf) {
+      try { refSid = localStorage.getItem('lango_ref') || null; } catch { /* ignore */ }
+      if (refSid && refSid !== sid) data = { ...data, referredBy: refSid };
+      else refSid = null;
+    }
     if (isDataUrl(data.cover_image_url)) {
       const thumb = await makeThumb(data.cover_image_url);
       if (thumb) {
@@ -1199,6 +1480,14 @@ class DemoData {
         if (tier) { this.db.stores[sid].tier = tier; this.db.stores[sid].tierUntil = Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
       }
     }
+    if (refSid) {
+      const inviter = this.db.stores[refSid];
+      if (inviter && !inviter.testStore && inviter.owner !== data.owner) {
+        this.db.referrals[refSid] = this.db.referrals[refSid] || {};
+        this.db.referrals[refSid][sid] = { inviterUid: inviter.owner, inviteeUid: data.owner, status: 'pending', ts: Date.now() };
+      }
+      try { localStorage.removeItem('lango_ref'); } catch { /* ignore */ }
+    }
     this._save(); this._emitStores();
     return sid;
   }
@@ -1208,6 +1497,12 @@ class DemoData {
       for (const k of Object.keys(this.db.product_index)) if (pids.has(k.split('__')[0])) delete this.db.product_index[k];
     }
     delete this.db.stores[sid]; delete this.db.products[sid]; delete this.db.ratings[sid];
+    // Round 20 satellite cleanup (demo mirror).
+    delete this.db.photos?.[sid]; delete this.db.history?.[sid];
+    delete this.db.price_confirmations?.[sid]; delete this.db.views?.[sid];
+    delete this.db.stats?.[sid]; delete this.db.store_followers?.[sid];
+    delete this.db.product_watchers?.[sid]; delete this.db.referrals?.[sid];
+    delete this.db.referral_credits?.[sid];
     this._save(); this._emitStores();
   }
   async saveProduct(storeId, data, existingId, prevPrice) {
@@ -1245,6 +1540,9 @@ class DemoData {
         this.db.products[storeId][pid] = { ...data, image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` };
       }
     }
+    if (priceChanged && prevPrice != null && eff > 0 && eff < prevPrice)
+      await this.notifyWatchers(storeId, pid, eff, prevPrice).catch(() => {});
+    if (eff > 0 && !data.hide_price) await this.maybeCreditReferral(storeId).catch(() => {});
     this._save(); this._emitStores();
     return { pid, all: structuredClone(this.db.products[storeId]), offerFeatured: gate.featured, nextOfferAt: gate.nextAt };
   }
@@ -1289,7 +1587,7 @@ class DemoData {
     return { geo, photos, cur, test };
   }
   async backfillAllStores(onProgress) {
-    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, failed: 0 };
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0 };
     const all = Object.entries(this.db.stores);
     for (const [sid, s] of all) {
       totals.stores++;
@@ -1298,6 +1596,14 @@ class DemoData {
       if (r.geo) totals.geo++;
       totals.photos += r.photos;
       if (r.cur) totals.currencies++;
+    }
+    // Round 20 repair part 1 (demo mirror): test stores hold no rank.
+    for (const [sid, s] of all) {
+      if ((s.testStore || s.owner === TEST_OWNER_UID) && s.tierRank) {
+        if (this.db.meta.rankClaims) delete this.db.meta.rankClaims[s.tierRank];
+        s.tierRank = null; s.tier = null; s.tierUntil = null;
+        totals.repaired++;
+      }
     }
     const real = all.filter(([, s]) => !s.testStore && s.owner !== TEST_OWNER_UID && !s.branchOf)
       .sort((a, b) => (a[1].created_at || 0) - (b[1].created_at || 0));
@@ -1312,6 +1618,24 @@ class DemoData {
       totals.ranks++;
     }
     this.db.meta.storeCounter = counter;
+    // Round 20 repair part 2 (demo mirror): tier band consistency +
+    // product_index refresh with category/barcode.
+    for (const [, s] of real) {
+      if (!s.tierRank) continue;
+      const expected = tierForRank(s.tierRank);
+      if (expected && s.tier !== expected) {
+        s.tier = expected;
+        if (!s.tierUntil) s.tierUntil = (s.created_at || Date.now()) + (expected === 'founder' ? FOUNDER_MS : VIP_MS);
+        totals.repaired++;
+      }
+    }
+    this.db.product_index = this.db.product_index || {};
+    for (const [sid, s] of all) {
+      for (const [pid, p] of Object.entries(this.db.products[sid] || {})) {
+        Object.assign(this.db.product_index, productIndexEntries(sid, pid, p, storeCurrency(s)));
+        totals.indexed++;
+      }
+    }
     for (const [sid, s] of all) {
       if (s.testStore || s.owner === TEST_OWNER_UID || s.lastOfferAt || !tierOf(s) || !tierActive(s)) continue;
       const prods = this.db.products[sid] || {};
@@ -1356,7 +1680,7 @@ class DemoData {
     return id;
   }
   async getSuggestionsForStore(sid) {
-    return Object.entries(this.db.price_suggestions).filter(([, v]) => v.sid === sid)
+    return Object.entries(this.db.price_suggestions).filter(([, v]) => v.sid === sid && !v.status)
       .map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
   }
   async confirmSuggestion(id) {
@@ -1367,7 +1691,7 @@ class DemoData {
     const prevEff = (p.offer_price != null && p.offer_price < p.price) ? p.offer_price : p.price;
     const data = { ...p, price: sug.price, offer_price: (p.offer_price != null && p.offer_price < sug.price) ? p.offer_price : null, hide_price: false, updated_at: Date.now() };
     const res = await this.saveProduct(sug.sid, data, sug.pid, prevEff);
-    delete this.db.price_suggestions[id];
+    sug.status = 'accepted'; sug.acceptedAt = Date.now(); // round 20: proof for points
     this._save();
     return res;
   }
@@ -1420,6 +1744,146 @@ class DemoData {
     this._save();
   }
   async getStoreStats(sid) { return { ...(this.db.stats[sid] || {}) }; }
+  /* ── Round 20 demo mirrors ── */
+  async watchProduct(sid, pid, { name = '', target = null, watchedPrice = null } = {}) {
+    const uid = await this.ensureAuth();
+    const entry = { sid, pid, name: String(name || '').slice(0, 120), ts: Date.now() };
+    if (target != null && target > 0) entry.target = target;
+    if (watchedPrice != null && watchedPrice >= 0) entry.watchedPrice = watchedPrice;
+    (this.db.watchlist[uid] = this.db.watchlist[uid] || {})[`${sid}__${pid}`] = entry;
+    ((this.db.product_watchers[sid] = this.db.product_watchers[sid] || {})[pid] = this.db.product_watchers[sid][pid] || {})[uid] =
+      { ts: Date.now(), ...(entry.target != null ? { target: entry.target } : {}) };
+    this._save();
+  }
+  async unwatchProduct(sid, pid) {
+    const uid = await this.ensureAuth();
+    if (this.db.watchlist[uid]) delete this.db.watchlist[uid][`${sid}__${pid}`];
+    if (this.db.product_watchers[sid]?.[pid]) delete this.db.product_watchers[sid][pid][uid];
+    this._save();
+  }
+  async getMyWatchlist() {
+    const uid = await this.ensureAuth();
+    return Object.values(this.db.watchlist[uid] || {});
+  }
+  async getProductWatchers(sid, pid) { return structuredClone(this.db.product_watchers[sid]?.[pid] || {}); }
+  async notifyWatchers(sid, pid, newPrice, oldPrice) {
+    const watchers = this.db.product_watchers[sid]?.[pid] || {};
+    const uids = Object.entries(watchers)
+      .filter(([, w]) => w?.target == null || (newPrice <= w.target && (oldPrice == null || oldPrice > w.target)))
+      .map(([uid]) => uid).slice(0, 500);
+    if (!uids.length) return 0;
+    const store = this.db.stores[sid];
+    const name = this.db.products[sid]?.[pid]?.name || '';
+    for (const uid of uids) {
+      const id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      (this.db.notifications[uid] = this.db.notifications[uid] || {})[id] =
+        { sid, pid, type: 'price_drop', storeName: store?.name || '', text: name, price: newPrice, ts: Date.now(), read: false };
+    }
+    this._save();
+    return uids.length;
+  }
+  async searchByBarcode(code) {
+    const seen = new Set(), out = [];
+    for (const e of Object.values(this.db.product_index || {})) {
+      if (String(e.barcode || '') !== String(code)) continue;
+      const k = `${e.storeId}/${e.pid}`;
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(structuredClone(e));
+    }
+    return out;
+  }
+  async searchByCategory(cat, limit = 300) {
+    const seen = new Set(), out = [];
+    for (const e of Object.values(this.db.product_index || {})) {
+      if (e.category !== cat) continue;
+      const k = `${e.storeId}/${e.pid}`;
+      if (seen.has(k)) continue;
+      seen.add(k); out.push(structuredClone(e));
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  async claimPoint(kind, eid, fields = {}) {
+    const uid = await this.ensureAuth();
+    // Rules-faithful validation mirrors (demo catches what live denies).
+    if (kind === 'confirmations') {
+      const ok = this.db.price_confirmations?.[fields.sid]?.[fields.pid]?.[`${uid}_${fields.day}`];
+      if (!ok) this._deny();
+    } else if (kind === 'suggestions') {
+      const s = this.db.price_suggestions[eid];
+      if (!s || s.uid !== uid || s.status !== 'accepted') this._deny();
+    } else if (kind === 'reviews') {
+      if (!this.db.ratings?.[eid]?.[uid]) this._deny();
+    } else if (kind === 'reports') {
+      const r = this.db.reports?.[eid];
+      if (!r || r.uid !== uid || r.status !== 'accepted') this._deny();
+    }
+    const bucket = ((this.db.points[uid] = this.db.points[uid] || {})[kind] = this.db.points[uid][kind] || {});
+    if (bucket[eid]) this._deny(); // create-only
+    bucket[eid] = { ...fields, ts: Date.now() };
+    this._save();
+    return true;
+  }
+  async getPoints(uid) { return structuredClone(this.db.points[uid] || {}); }
+  async getMyPoints() { const uid = await this.ensureAuth(); return this.getPoints(uid); }
+  async getMySuggestions() {
+    const uid = await this.ensureAuth();
+    return Object.entries(this.db.price_suggestions).filter(([, v]) => v.uid === uid).map(([id, v]) => ({ id, ...v }));
+  }
+  async getMyReports() {
+    const uid = await this.ensureAuth();
+    return Object.entries(this.db.reports || {}).filter(([, v]) => v.uid === uid).map(([id, v]) => ({ id, ...v }));
+  }
+  async maybeCreditReferral(sid) {
+    const store = this.db.stores[sid];
+    if (!store?.referredBy || store.testStore) return false;
+    const inviterSid = store.referredBy;
+    if (inviterSid === sid || this.db.referral_credits[sid]) return false;
+    const referral = this.db.referrals[inviterSid]?.[sid];
+    if (!referral || referral.status !== 'pending') return false;
+    const inviter = this.db.stores[inviterSid];
+    if (!inviter || inviter.testStore || inviter.owner === store.owner) return false;
+    const hasPriced = Object.values(this.db.products[sid] || {}).some(p => p && !p.hide_price && (p.offer_price > 0 || p.price > 0));
+    if (!hasPriced) return false;
+    this.db.referral_credits[sid] = { inviterSid, inviterUid: inviter.owner, ts: Date.now() };
+    referral.status = 'credited'; referral.creditedAt = Date.now();
+    const month = quotaMonth();
+    ((this.db.ai_bonus[inviter.owner] = this.db.ai_bonus[inviter.owner] || {})[month] = this.db.ai_bonus[inviter.owner][month] || {})[sid] = 10;
+    const nid = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    (this.db.notifications[inviter.owner] = this.db.notifications[inviter.owner] || {})[nid] =
+      { sid, type: 'referral', storeName: store.name || '', text: '', ts: Date.now(), read: false };
+    this._save();
+    return true;
+  }
+  async getReferralStats(sid) {
+    const all = Object.entries(this.db.referrals[sid] || {}).map(([inviteeSid, v]) => ({ inviteeSid, ...v }));
+    return { total: all.length, credited: all.filter(r => r.status === 'credited').length, list: all };
+  }
+  async revokeReferral(inviterSid, inviteeSid) {
+    if (this.db.referrals[inviterSid]?.[inviteeSid]) this.db.referrals[inviterSid][inviteeSid].status = 'revoked';
+    this._save();
+  }
+  async getAiBonus(uid, month) {
+    return Object.values(this.db.ai_bonus[uid]?.[month] || {}).reduce((a, v) => a + (Number(v) || 0), 0);
+  }
+  async resetLaunchData(onProgress) {
+    const totals = { storesDeleted: 0, ranksReset: 0, failed: 0 };
+    const testStores = Object.entries(this.db.stores).filter(([, s]) => s.testStore || s.owner === TEST_OWNER_UID);
+    let done = 0;
+    for (const [sid] of testStores) {
+      onProgress?.(++done, testStores.length);
+      await this.deleteStore(sid);
+      totals.storesDeleted++;
+    }
+    for (const s of Object.values(this.db.stores)) {
+      if (s.tierRank || s.tier) { s.tierRank = null; s.tier = null; s.tierUntil = null; totals.ranksReset++; }
+    }
+    this.db.meta.storeCounter = 0;
+    this.db.meta.rankClaims = {};
+    this.db.referrals = {}; this.db.referral_credits = {}; this.db.ai_bonus = {};
+    this._save(); this._emitStores();
+    return totals;
+  }
   async getPriceHistory(sid, pid) { return [...(this.db.history[sid]?.[pid] || [])].sort((a, b) => a.ts - b.ts); }
   onAuth(cb) { this.authCbs.push(cb); setTimeout(() => cb(this.user), 30); }
   authUid() { return this.user?.uid || this._anonUid || null; }
@@ -1490,8 +1954,9 @@ class DemoData {
   async deleteReport(id) { delete this.db.reports[id]; this._save(); }
   /* ── price confirmations + report loop (round 12) ── */
   async confirmPrice(storeId, pid) {
+    const uid = await this.ensureAuth();
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    const key = `demo-uid_${day}`;
+    const key = `${uid}_${day}`;
     this.db.price_confirmations = this.db.price_confirmations || {};
     const byStore = this.db.price_confirmations[storeId] = this.db.price_confirmations[storeId] || {};
     const byProd = byStore[pid] = byStore[pid] || {};

@@ -296,6 +296,7 @@ export function toggleWatch(storeId, productId, p) {
   if (isWatching(storeId, productId)) {
     S.watchlist = S.watchlist.filter(w => !(w.storeId === storeId && w.productId === productId));
     saveWatchlist(); renderWatchlist();
+    Data.unwatchProduct(storeId, productId).catch(() => {}); // round 20 server sync
     toast(t.watchTitle2 + ': ' + t.favRemoved, 3000);
     const wbtn = $('pd-watch'); if (wbtn) { wbtn.classList.remove('on'); wbtn.innerHTML = `${icon('bell')} ${t.watchPrice}`; }
     return;
@@ -307,8 +308,32 @@ export function toggleWatch(storeId, productId, p) {
   if (isNaN(target) || target <= 0) return;
   S.watchlist.push({ storeId, productId, name: p.name, target, lastPrice: cur });
   saveWatchlist(); renderWatchlist();
+  // Round 20: server watchlist + watcher registry so a merchant
+  // price drop creates a real notification (rules-gated).
+  Data.watchProduct(storeId, productId, { name: p.name, target, watchedPrice: cur }).catch(() => {});
   toast(t.watching, 3000);
   const btn = $('pd-watch'); if (btn) { btn.classList.add('on'); btn.innerHTML = `${icon('bell')} ${t.watching}`; }
+}
+/* Round 20: merge the server watchlist into the local one (server
+   target wins), and push local-only entries up. Runs on boot/auth. */
+export async function syncWatchlistFromServer() {
+  try {
+    const server = await Data.getMyWatchlist();
+    const byKey = new Map(S.watchlist.map(w => [`${w.storeId}__${w.productId}`, w]));
+    for (const e of server) {
+      const k = `${e.sid}__${e.pid}`;
+      const local = byKey.get(k);
+      if (local) { local.target = e.target ?? local.target; local.name = e.name || local.name; }
+      else byKey.set(k, { storeId: e.sid, productId: e.pid, name: e.name || '', target: e.target ?? null, lastPrice: e.watchedPrice ?? null });
+    }
+    S.watchlist = [...byKey.values()];
+    saveWatchlist();
+    for (const w of S.watchlist) {
+      if (!server.some(e => e.sid === w.storeId && e.pid === w.productId))
+        Data.watchProduct(w.storeId, w.productId, { name: w.name, target: w.target, watchedPrice: w.lastPrice }).catch(() => {});
+    }
+    renderWatchlist();
+  } catch { /* offline: local watchlist still works */ }
 }
 export function checkWatchlist() {
   let hits = 0;

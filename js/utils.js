@@ -31,23 +31,27 @@ export const debounce = (fn, ms = 250) => { let t; return (...a) => { clearTimeo
 export const fmtDist = (km, lang = 'ar') => km == null || !isFinite(km) ? '' : lang !== 'ar'
   ? (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`)
   : (km < 1 ? `${Math.round(km * 1000)} م` : `${km.toFixed(1)} كم`);
-export const walkEta = (km, lang = 'ar') => km == null ? '' : lang !== 'ar'
+export const walkEta = (km, lang = 'ar') => km == null ? '' : lang === 'fr'
+  ? (km < 0.15 ? '1 min à pied' : `${Math.max(1, Math.round(km / 5 * 60))} min à pied`)
+  : lang !== 'ar'
   ? (km < 0.15 ? '1 min walk' : `${Math.max(1, Math.round(km / 5 * 60))} min walk`)
   : (km < 0.15 ? 'دقيقة مشيًا' : `${Math.max(1, Math.round(km / 5 * 60))} د مشيًا`);
-export const driveEta = (km, lang = 'ar') => km == null ? '' : lang !== 'ar'
+export const driveEta = (km, lang = 'ar') => km == null ? '' : lang === 'fr'
+  ? `${Math.max(1, Math.round(km / 35 * 60))} min en voiture`
+  : lang !== 'ar'
   ? `${Math.max(1, Math.round(km / 35 * 60))} min drive`
   : `${Math.max(1, Math.round(km / 35 * 60))} د بالسيارة`;
 
 export function timeSince(ts, lang = 'ar') {
   if (!ts) return '';
   const m = Math.floor((Date.now() - ts) / 60000);
-  if (m < 1) return lang === 'ar' ? 'الآن' : 'just now';
-  if (m < 60) return lang === 'ar' ? (m === 1 ? 'قبل دقيقة' : m === 2 ? 'قبل دقيقتين' : `قبل ${m} د`) : `${m}m ago`;
+  if (m < 1) return lang === 'ar' ? 'الآن' : lang === 'fr' ? 'à l’instant' : 'just now';
+  if (m < 60) return lang === 'ar' ? (m === 1 ? 'قبل دقيقة' : m === 2 ? 'قبل دقيقتين' : `قبل ${m} د`) : lang === 'fr' ? `il y a ${m} min` : `${m}m ago`;
   const h = Math.floor(m / 60);
-  if (h < 24) return lang === 'ar' ? (h === 1 ? 'قبل ساعة' : h === 2 ? 'قبل ساعتين' : `قبل ${h} س`) : `${h}h ago`;
+  if (h < 24) return lang === 'ar' ? (h === 1 ? 'قبل ساعة' : h === 2 ? 'قبل ساعتين' : `قبل ${h} س`) : lang === 'fr' ? `il y a ${h} h` : `${h}h ago`;
   const d = Math.floor(h / 24);
-  if (d < 30) return lang === 'ar' ? (d === 1 ? 'قبل يوم واحد' : d === 2 ? 'قبل يومين' : `قبل ${d} يوم`) : `${d}d ago`;
-  return new Date(ts).toLocaleDateString(lang === 'ar' ? 'ar-DZ' : 'en-GB');
+  if (d < 30) return lang === 'ar' ? (d === 1 ? 'قبل يوم واحد' : d === 2 ? 'قبل يومين' : `قبل ${d} يوم`) : lang === 'fr' ? `il y a ${d} j` : `${d}d ago`;
+  return new Date(ts).toLocaleDateString(lang === 'ar' ? 'ar-DZ' : lang === 'fr' ? 'fr-FR' : 'en-GB');
 }
 export const exactDate = ts => ts ? new Date(ts).toLocaleString('ar-DZ', { dateStyle: 'medium', timeStyle: 'short' }) : '';
 
@@ -55,6 +59,7 @@ export const exactDate = ts => ts ? new Date(ts).toLocaleString('ar-DZ', { dateS
 // Round 17: counts are viewport-scoped — stores load per map region, so the
 // copy says «في هذه المنطقة» / "in this area", never a global total.
 export function storesAvailText(n, lang = 'ar') {
+  if (lang === 'fr') return n === 0 ? 'Aucun magasin dans cette zone' : `${n} magasin${n === 1 ? '' : 's'} dans cette zone`;
   if (lang !== 'ar') return n === 0 ? 'No stores in this area' : `${n} store${n === 1 ? '' : 's'} in this area`;
   if (n === 0) return 'لا محلات في هذه المنطقة';
   if (n === 1) return 'محل واحد في هذه المنطقة';
@@ -106,6 +111,7 @@ export async function makeThumb(dataUrl, maxDim = 128, maxBytes = 12288) {
 }
 
 export function postsText(n, lang = 'ar') {
+  if (lang === 'fr') return n === 0 ? 'Aucune publication' : `${n} publication${n === 1 ? '' : 's'}`;
   if (lang !== 'ar') return `${n} post${n === 1 ? '' : 's'}`;
   if (n === 0) return 'لا منشورات';
   if (n === 1) return 'منشور واحد';
