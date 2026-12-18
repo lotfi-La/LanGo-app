@@ -14,8 +14,8 @@ const SHELL = [
   './vendor/firebase/firebase-app.js', './vendor/firebase/firebase-auth.js', './vendor/firebase/firebase-database.js',
   './vendor/fonts/cairo-400.ttf', './vendor/fonts/cairo-600.ttf', './vendor/fonts/cairo-700.ttf',
   './vendor/fonts/cairo-800.ttf', './vendor/fonts/cairo-900.ttf',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
-  './icons/apple-touch-icon.png', './icons/favicon-32.png', './icons/favicon-16.png', './icons/favicon-48.png', './icons/favicon.ico'
+  './icons/icon-192-v234.png', './icons/icon-512-v234.png', './icons/icon-maskable-512-v234.png',
+  './icons/apple-touch-icon-v234.png', './icons/favicon-32-v234.png', './icons/favicon-16-v234.png', './icons/favicon-48-v234.png', './icons/favicon-v234.ico'
 ];
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org', 'unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
