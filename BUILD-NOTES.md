@@ -832,3 +832,59 @@ group-member migration for all
     banner reachable over Settings), visually verified. deploy/
     synced; index-v1.html rollback untouched. NOT pushed — Lotfi
     approves publishing.
+- DEFECT (Lotfi, 18 Dec 2026 14:01, live v2.3.2): after opening sign-in, cannot return to the map — sign-in sheet/page traps navigation (no working close/back path observed). Fix next round: visible close (X) + scrim tap + back handling on auth sheet; after sign-in return to previous view. Also pending: header logo/name sizing + points icon half-hidden behind «دخول التجار» at 412px.
+57. Round 23 (18 Dec 2026, v2.3.3) — three live-defect fixes from
+    Lotfi's testing. (1) In-page delete confirmation: every native
+    confirm() call (seller deleteStore — which the Admin per-store
+    delete also routes through — seller deleteProduct, community
+    post delete) replaced by ui.confirmDialog, a promise-based
+    in-page modal in the site's design language (ar/en/fr via new
+    confirmDelete key, role=alertdialog, focus starts on Cancel,
+    Tab cycles the two buttons, Escape/overlay-tap cancel, focus
+    restored to opener, no animation-end dependency). Same guard
+    semantics: resolves true only on the explicit confirm tap.
+    Native prompt() calls (price suggestion, set-target, notify
+    followers) intentionally untouched this round. (2) Merchant
+    return path: showScreen now keeps the pill nav visible on the
+    seller screen (account tab highlighted); goTab already routes
+    map/stores/community/account, and the merchant area is
+    re-entered from the customer header «دخول التجار». Auth screen
+    already had «العودة للرئيسية». (3) Narrow header: at ≤480px
+    the customer header becomes two rows (brand + seller entry,
+    then the five action buttons spread) — the blue brand mark is
+    no longer clipped behind «دخول التجار» and the brand name
+    renders full-size; logo shape/proportions unchanged.
+    Seller page-header buttons pinned flex-shrink:0 with the email
+    sub-line ellipsised.
+58. Round 23 tests: test-r23 21/21 — grep guard (no native confirm
+    call in shipped JS), header bounding-box checks at 360/412/430
+    (pairwise non-overlap, all controls inside the card, brand
+    name unclipped, mark 28px), merchant→map→merchant→stores
+    round-trip, store delete dialog (opens with store name, focus
+    on Cancel, Escape aborts, cancel aborts, confirm deletes
+    exactly one), product delete dialog, EN LTR re-render, native
+    dialog tripwire stayed 0 throughout. Screenshots
+    r23-delete-dialog, r23-merchant-nav, r23-header-412, visually
+    verified. deploy/ synced; index-v1.html rollback untouched.
+    NOT pushed — Lotfi approves publishing (content pre-approved
+    18 Dec 2026 14:09; after publish, Admin deletions of the 28
+    example stores can proceed through the in-page dialog).
+59. Round 23 logo (Lotfi final decision, 18 Dec 2026): official logo
+    is his orange pin #FE5D2B with white thumbs-up (faithful trace of
+    his reference; simplified thumb only at favicon 16/32 for
+    separation). Icons regenerated from
+    marketing/logo-concepts/lotfi-pin-thumb/pin-thumb-faithful.svg:
+    icon-192/512 + apple-touch-icon on white canvas (mark full-height,
+    point exits bottom); icon-maskable-512 white full-bleed, mark in
+    safe zone; favicon-48 faithful transparent; favicon-16/32
+    simplified transparent; favicon.ico carries all three. Header/
+    auth/seller marks use icons/logo-mark.png (transparent orange
+    pin); splash uses icons/logo-mark-white.png (white pin — orange
+    pin is invisible on the orange splash; background unchanged).
+    Manifest theme_color #FE5D2B, background_color #FFFFFF. No blue
+    circle remains in the UI. NOTE for publish: icon binaries
+    (PNG/ICO) cannot go through push-files — upload via GitHub web
+    UI. Files in deploy/icons/: icon-192.png, icon-512.png,
+    icon-maskable-512.png, apple-touch-icon.png, favicon.ico,
+    favicon-16.png, favicon-32.png, favicon-48.png, logo-mark.png,
+    logo-mark-white.png.

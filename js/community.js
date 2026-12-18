@@ -9,7 +9,7 @@ import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, 
 import { t, curLang, catLabel, saveErrText } from './i18n.js';
 import { heartPop } from './motion.js';
 import { Data } from './data.js';
-import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
+import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards, confirmDialog } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
 import { pickAndProcessImage } from './image-editor.js';
 import { openDrawer, ensureStore } from './stores.js';
@@ -521,7 +521,7 @@ export function initCommunityEvents() {
     if (dc) { await Data.deleteComment(S.currentGroupId, currentCommentsPost, dc.dataset.delComment); renderComments(); return; }
     const dp = e.target.closest('[data-del-post]');
     if (dp) {
-      if (!confirm(t.delPostConfirm)) return;
+      if (!(await confirmDialog(t.delPostConfirm, { title: t.delPost }))) return;
       await Data.deletePost(S.currentGroupId, dp.dataset.delPost);
       toast(t.postDeleted);
       openGroup(S.currentGroupId); renderGroups();
