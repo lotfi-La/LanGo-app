@@ -153,7 +153,10 @@ export function initSheets() {
 export function showScreen(id) {
   $$('.screen').forEach(s => s.classList.toggle('active', s.id === id));
   const nav = $('pill-nav');
-  nav.hidden = !['customer', 'community', 'group-posts'].includes(id);
+  // Rollback v2.3.4 (Lotfi): keep the pill nav visible on the seller
+  // screen too, so the merchant always has a way back to the map.
+  nav.hidden = !['customer', 'community', 'group-posts', 'seller'].includes(id);
+  if (id === 'seller') setTab('account');
   emit('screen', id);
 }
 const TAB_ORDER = ['map', 'stores', 'community', 'account'];
