@@ -13,7 +13,7 @@ export const FIREBASE_CONFIG = {
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 // App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
-export const APP_VERSION = '2.3.5';
+export const APP_VERSION = '2.3.6';
 
 /* Per-store currency (round 19). Prices are stored and shown in the
    store's own currency; cross-currency comparison converts to the
@@ -31,7 +31,7 @@ export const CURRENCIES = {
 };
 /* Default currency by ISO country for backfill of stores that never
    picked one (Algeria stays DZD). */
-export const CURRENCY_BY_COUNTRY = { ES: 'EUR', FR: 'EUR', DE: 'EUR', IT: 'EUR', PT: 'EUR', BE: 'EUR', NL: 'EUR', US: 'USD', GB: 'GBP', MA: 'MAD', TN: 'TND' };
+export const CURRENCY_BY_COUNTRY = { DZ: 'DZD', ES: 'EUR', FR: 'EUR', DE: 'EUR', IT: 'EUR', PT: 'EUR', BE: 'EUR', NL: 'EUR', US: 'USD', GB: 'GBP', MA: 'MAD', TN: 'TND' };
 
 /* VIP tiers (round 19, Lotfi-approved): Founder = first 100 stores
    (2 years), VIP = ranks 101–3000 (1 year). Both auto-renew free

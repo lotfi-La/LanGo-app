@@ -134,13 +134,22 @@ html[data-theme="dark"] .leaflet-tile{filter:brightness(.82) saturate(.85)}
 .active-chip{display:inline-flex;align-items:center;gap:5px;background:var(--primary-soft);color:var(--primary-d);border:1px solid rgba(235,91,56,.3);border-radius:99px;padding:3px 6px 3px 10px;font-size:11px;font-weight:700}
 html[data-theme="dark"] .active-chip{color:#FF9B7E}
 .active-chip button{background:none;border:none;color:inherit;font-size:12px;padding:2px 4px;line-height:1}
-.offers-strip{margin:6px 14px 10px;background:linear-gradient(135deg,var(--red-bg),var(--surface));border:1px solid var(--border);border-radius:var(--r-md);padding:12px}
-.offers-head{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:800;color:var(--red);margin-bottom:8px}
+/* Round 26 compact deals strip: one slim row, never dominates the
+   list (Lotfi: «شعار اكبر تخفيضات اليوم كبير مرة و ما اقدر اغلقه»). */
+.offers-strip{margin:4px 14px 8px;background:linear-gradient(135deg,var(--red-bg),var(--surface));border:1px solid var(--border);border-radius:var(--r-md);padding:8px 10px;max-height:118px;overflow:hidden}
+.offers-head{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11.5px;font-weight:800;color:var(--red);margin-bottom:6px}
 .offers-count{background:var(--red);color:#fff;border-radius:99px;font-size:10px;padding:1px 8px}
+.offers-close{background:none;border:none;color:var(--muted);padding:4px;line-height:1;cursor:pointer;border-radius:8px}
 .offers-scroll{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none}
 .offers-scroll::-webkit-scrollbar{display:none}
-.offer-card{flex-shrink:0;width:184px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:10px;display:flex;gap:9px;align-items:center;text-align:start;min-height:64px}
-.offer-thumb{width:46px;height:46px;border-radius:9px;background:var(--red-bg);display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;overflow:hidden}
+.offer-card{flex-shrink:0;width:158px;background:var(--surface);border:1px solid var(--border-2);border-radius:12px;padding:7px 8px;display:flex;gap:8px;align-items:center;text-align:start;min-height:52px}
+.offer-thumb{width:38px;height:38px;border-radius:9px;background:var(--red-bg);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;overflow:hidden}
+.sort-chips{display:flex;gap:6px;padding:2px 14px 6px;flex-wrap:wrap}
+.sort-chip{padding:5px 12px;border-radius:99px;font-size:11.5px;font-weight:700;border:1.5px solid var(--border);background:var(--surface);color:var(--muted);cursor:pointer}
+.sort-chip.active{background:var(--primary-d);border-color:var(--primary-d);color:var(--on-primary)}
+.match-price{font-size:13px;font-weight:900;color:var(--primary-d);white-space:nowrap}
+.prod-card.match-highlight{outline:2.5px solid var(--primary);outline-offset:1px;box-shadow:0 0 0 4px rgba(235,91,56,.18)}
+.points-card:empty{display:none}
 .offer-thumb img{width:100%;height:100%;object-fit:cover}
 .offer-name{display:block;font-size:12px;font-weight:700;line-height:1.35;max-height:2.7em;overflow:hidden}
 .offer-store{display:block;font-size:10.5px;color:var(--muted);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -150,7 +159,7 @@ html[data-theme="dark"] .active-chip{color:#FF9B7E}
 .offer-price{font-size:14px;font-weight:900;color:var(--primary-d)}
 .offer-old{font-size:11px;color:var(--muted);text-decoration:line-through;text-decoration-thickness:1.5px}
 .offer-pct{background:var(--red);color:#fff;font-size:9.5px;font-weight:800;border-radius:6px;padding:1px 5px}
-.store-list{flex:1;overflow-y:auto;padding:6px 14px 16px;display:flex;flex-direction:column;gap:10px}
+.store-list{flex:1;overflow-y:auto;padding:6px 14px 16px;display:flex;flex-direction:column;gap:10px;scroll-padding-bottom:calc(var(--nav-h,64px) + 24px)}
 /* Bottom-nav clearance (round 17): a flex spacer guarantees the last
    card scrolls fully clear of the floating nav — padding on a flex
    scroll container alone can be clipped from the scrollable overflow
@@ -977,7 +986,7 @@ html[dir="rtl"] .screen.tab-anim-prev{animation-name:tabInNext}
 html.motion-off .screen.tab-anim-next,html.motion-off .screen.tab-anim-prev{animation:none}
 
 /* ── Map attribution pill (license stays, never blocks) ── */
-.attr-pill{position:absolute;bottom:calc(var(--nav-h,64px) + 112px);left:66px;z-index:450;background:rgba(255,255,255,.82);backdrop-filter:blur(4px);border:1px solid rgba(0,0,0,.08);color:#444;border-radius:99px;padding:3px 9px;font-size:10.5px;line-height:1.5;cursor:pointer;max-width:min(70vw,340px)}
+.attr-pill{position:absolute;bottom:calc(var(--nav-h,64px) + 112px);left:66px;z-index:450;background:rgba(255,255,255,.55);backdrop-filter:blur(3px);border:1px solid rgba(0,0,0,.05);color:#666;border-radius:99px;padding:1px 6px;font-size:9px;line-height:1.4;opacity:.8;cursor:pointer;max-width:min(70vw,340px)}
 .attr-pill .attr-full{display:none}
 .attr-pill.open .attr-full{display:inline}
 .attr-pill.open{border-radius:12px;padding:6px 10px}

@@ -40,8 +40,30 @@ export function matchedProductsFor(id, q = S.filters.q) {
   const push = name => { const k = norm(name); if (name && !seen.has(k)) { seen.add(k); out.push(name); } };
   for (const p of Object.values(S.productsCache[id] || {}))
     if (matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, nq)) push(p.name);
-  for (const pn of s.product_names || []) if (matchesQuery(pn, nq)) push(pn);
+  // Round 26: once this store's real products are loaded they are
+  // the ONLY truth. product_names is a denormalized hint that goes
+  // stale (deleted/renamed products) — trusting it listed stores
+  // whose drawer then showed «لا توجد نتائج» (Lotfi live 18 Dec).
+  if (!S.productsLoadedFor.has(id))
+    for (const pn of s.product_names || []) if (matchesQuery(pn, nq)) push(pn);
   return out;
+}
+/* Real matched product records (loaded products only) — the basis
+   for search price display, price sorting and drawer highlight. */
+export function matchedProductRecords(id, q = S.filters.q) {
+  const nq = norm(q); if (!nq) return [];
+  return Object.entries(S.productsCache[id] || {})
+    .filter(([, p]) => matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, nq))
+    .map(([pid, p]) => ({ pid, p }));
+}
+/* Cheapest matched price in base currency; Infinity when the store
+   has no priced match (unpriced matches sort last in price sorts). */
+export function matchedPriceBase(id, q = S.filters.q) {
+  const s = S.stores[id]; if (!s) return Infinity;
+  const priced = matchedProductRecords(id, q).filter(({ p }) => isPriced(p));
+  if (!priced.length) return Infinity;
+  const inStock = priced.filter(({ p }) => p.in_stock);
+  return Math.min(...(inStock.length ? inStock : priced).map(({ p }) => priceInBase(p, s)));
 }
 const storeNameMatches = (id, nq) => {
   const s = S.stores[id]; if (!s) return false;
@@ -127,14 +149,30 @@ export function visibleStoreIds() {
   let cmp;
   if (f.sort === 'rated') cmp = (a, b) => (S.ratingsCache[b]?.avg || 0) - (S.ratingsCache[a]?.avg || 0) || tierBoost(a, b) || byDist(a, b);
   else if (f.sort === 'offers') cmp = (a, b) => offerCount(b) - offerCount(a) || tierBoost(a, b) || byDist(a, b);
+  // Round 26 price sorts (product search): compare the matched
+  // product's price in base currency; stores without a priced match
+  // (unpriced-only or name-only hits) always sort last, both ways.
+  else if (f.sort === 'cheapest') cmp = (a, b) => (matchedPriceBase(a) - matchedPriceBase(b)) || byDist(a, b);
+  else if (f.sort === 'priciest') cmp = (a, b) => {
+    const pa = matchedPriceBase(a), pb = matchedPriceBase(b);
+    if (pa === Infinity && pb === Infinity) return byDist(a, b);
+    if (pa === Infinity) return 1;
+    if (pb === Infinity) return -1;
+    return (pb - pa) || byDist(a, b);
+  };
   else if (openFirstActive()) cmp = (a, b) => (band(a) - band(b)) || tierBoost(a, b) || openBoost(a, b) || byDist(a, b);
   else cmp = (a, b) => (band(a) - band(b)) || tierBoost(a, b) || byDist(a, b);
   const q = norm(f.q);
   if (q) {
     // While searching, stores carrying a matching product surface first,
-    // then store-name matches; the chosen sort breaks ties.
+    // then store-name matches; the chosen sort breaks ties. Until the
+    // user picks a sort explicitly, product search defaults to
+    // cheapest-first (Lotfi, 18 Dec: «ترتيب من الارخص للاغلى»).
     const score = id => (matchedProductsFor(id, q).length ? 2 : 0) + (storeNameMatches(id, q) ? 1 : 0);
-    ids.sort((a, b) => score(b) - score(a) || cmp(a, b));
+    const priceCmp = !sortExplicit
+      ? (a, b) => (matchedPriceBase(a) - matchedPriceBase(b)) || byDist(a, b)
+      : cmp;
+    ids.sort((a, b) => score(b) - score(a) || priceCmp(a, b));
   } else ids.sort(cmp);
   return ids;
 }
@@ -199,7 +237,7 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
     S.viewportLoadError = false;
     for (const c of missing) S.loadedCells.set(c, Date.now());
     let added = 0;
-    for (const [id, s] of Object.entries(stores)) { if (!S.stores[id]) added++; S.stores[id] = s; }
+    for (const [id, s] of Object.entries(stores)) { if (!S.stores[id]) added++; S.stores[id] = s; S.confirmedStores.add(id); }
     // Fetched cells are authoritative: a cached store inside a fetched
     // cell that the server no longer returns (deleted, or stale cache
     // paint) drops out — revalidation must be able to shrink the set,
@@ -209,7 +247,7 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
       const gh = s.geohash || geohashEncode(s.location.lat, s.location.lng, 9);
       return missing.some(c => gh.startsWith(c));
     };
-    for (const [id, s] of Object.entries(S.stores)) if (inFetchedCells(s) && !stores[id]) delete S.stores[id];
+    for (const [id, s] of Object.entries(S.stores)) if (inFetchedCells(s) && !stores[id]) { delete S.stores[id]; delete S.productsCache[id]; S.productsLoadedFor.delete(id); S.confirmedStores.delete(id); S.searchExtraIds.delete(id); S.searchMatchPid.delete(id); }
     evictFarStores();
     saveToCache(S.stores);
     S.viewportLoading = false;
@@ -358,6 +396,7 @@ function onHintTap() {
 export function mergeStore(id, store) {
   if (!id || !store) return;
   S.stores[id] = store;
+  S.confirmedStores.add(id);
   saveToCache(S.stores);
   renderStoreList();
   emit('stores:changed');
@@ -366,6 +405,9 @@ export function removeStore(id) {
   delete S.stores[id];
   delete S.productsCache[id];
   S.productsLoadedFor.delete(id);
+  S.confirmedStores.delete(id);
+  S.searchExtraIds.delete(id);
+  S.searchMatchPid.delete(id);
   saveToCache(S.stores);
   renderStoreList();
   emit('stores:changed');
@@ -432,6 +474,13 @@ function renderChips() {
   const html = chips.map(c => `<span class="active-chip">${esc(c.label)}<button data-chip="${esc(c.k)}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">${icon('x')}</button></span>`).join('');
   $('active-chips').innerHTML = html;
   $('header-chips').innerHTML = html;
+  // Round 26: sort chips ride with the search state.
+  const sc = $('sort-chips');
+  if (sc) {
+    sc.hidden = !f.q;
+    const eff = sortExplicit ? f.sort : 'cheapest';
+    $$('#sort-chips .sort-chip').forEach(b => b.classList.toggle('active', b.dataset.searchSort === eff));
+  }
 }
 function removeChip(k) {
   const f = S.filters;
@@ -537,13 +586,20 @@ export function storeCardHTML(id) {
   // While searching, name the matched product («Bifa — في محل Mud») so a
   // product hit is never mistaken for a store-name hit.
   const matches = norm(S.filters.q) ? matchedProductsFor(id) : [];
+  // Round 26: in search mode the matched product's price rides on
+  // the card itself — comparing stores must not require opening
+  // each drawer (Lotfi: sort cheapest→priciest while searching).
+  const matchRecs = norm(S.filters.q) ? matchedProductRecords(id) : [];
+  const matchPrice = matchRecs.length ? matchedPriceBase(id) : Infinity;
+  const matchPriceHTML = matchPrice !== Infinity
+    ? `<span class="match-price"><bdi>${fmtCur(matchPrice, 'DZD')}</bdi></span>` : '';
   const cheapestBadge = id === cheapestMatchId
     ? `<span class="badge b-open cheapest-badge">${icon('trophy')} ${esc(t.cheapestBadge ?? (curLang === 'ar' ? 'الأرخص' : 'Cheapest'))}</span>` : '';
   // Own row, bidi-segmented («<bdi>product</bdi> — في محل <bdi>store</bdi>»):
   // the text wraps/clamps inside the card and the badge wraps below it
   // instead of overflowing over the distance column (round-11 defect).
   const matchLine = matches.length
-    ? `<span class="search-match-row"><span class="search-match-text">${icon('search')} ${bdi(matches[0])} — ${esc(matchInLabel())} ${bdi(s.name)}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}</span>${cheapestBadge}</span>` : '';
+    ? `<span class="search-match-row"><span class="search-match-text">${icon('search')} ${bdi(matches[0])} — ${esc(matchInLabel())} ${bdi(s.name)}${matches.length > 1 ? ` <span class="num" dir="ltr">+${matches.length - 1}</span>` : ''}</span>${matchPriceHTML}${cheapestBadge}</span>` : '';
   // Distance + walking time on ONE clean line with icons (round 17 —
   // the old 80px side column clipped/wrapped «47 د مشيًا» badly).
   const routeLine = d != null
@@ -675,12 +731,17 @@ export function renderCatRow() {
 /* ── Offers strip (أكبر تخفيضات اليوم) ── */
 export function renderOffers() {
   const strip = $('offers-strip');
+  // Round 26: dismissed for the day stays dismissed.
+  if (localStorage.getItem('lango_deals_dismissed') === new Date().toISOString().slice(0, 10)) { strip.hidden = true; lastStripH = 0; return; }
   const deals = [];
   // Viewport-scoped (round 17): deals come from this region's stores.
   // Round 19: only frequency-gated featured offers enter the strip
   // (founders weekly, VIP monthly); other discounts still show on
   // their cards and in the drawer.
+  // Round 26: confirmed stores only — the localStorage cache paint
+  // must never resurrect a deleted store's deal (Dirasa card).
   for (const sid of viewportStoreIds()) {
+    if (!S.confirmedStores.has(sid)) continue;
     const prods = S.productsCache[sid] || {};
     const s = S.stores[sid]; if (!s || s.suspended) continue;
     for (const [pid, p] of Object.entries(prods)) {
@@ -689,7 +750,7 @@ export function renderOffers() {
     }
   }
   deals.sort((a, b) => b.pct - a.pct);
-  if (!deals.length) { strip.hidden = true; return; }
+  if (!deals.length) { strip.hidden = true; lastStripH = 0; return; }
   strip.hidden = false;
   $('offers-count').textContent = deals.length;
   $('offers-scroll').innerHTML = deals.slice(0, 12).map(d => {
@@ -703,7 +764,16 @@ export function renderOffers() {
       </span>
     </button>`;
   }).join('');
+  // Round 26: the strip now appears only after server confirmation,
+  // which can land after the user scrolled — compensate the list
+  // scroll by the strip's height delta so cards never jump under
+  // the user's finger/nav.
+  const list = $('store-list');
+  const newH = strip.offsetHeight;
+  if (list && list.scrollTop > 0 && newH !== lastStripH) list.scrollTop += newH - lastStripH;
+  lastStripH = newH;
 }
+let lastStripH = 0;
 
 /* ── Products loading ──
    Round 25: one in-flight fetch per store (prefetch, viewport
@@ -781,9 +851,25 @@ export async function ensureSearchProducts(q) {
   for (const id of hitStoreIds.slice(0, 24)) {
     if (S.stores[id]) { S.searchExtraIds.add(id); continue; }
     const s = await Data.getStore(id).catch(() => null);
-    if (s && !s.suspended) { S.stores[id] = s; S.searchExtraIds.add(id); }
+    if (s && !s.suspended) { S.stores[id] = s; S.confirmedStores.add(id); S.searchExtraIds.add(id); }
   }
   await ensureProductsFor(hitStoreIds, 50);
+  if (seq !== searchSeq) return;
+  // Round 26 verification: an index hit is a claim, not proof. The
+  // index held ~400 entries for deleted stores (18 Dec) and entries
+  // for edited/deleted products — each hit store must now show a
+  // real matching product, and the verified pid is remembered so
+  // the drawer can highlight exactly what global search matched.
+  S.searchMatchPid.clear();
+  for (const h of hits) {
+    if (!h.storeId || !h.pid || S.searchMatchPid.has(h.storeId)) continue;
+    const rec = matchedProductRecords(h.storeId, q).find(r => r.pid === h.pid);
+    if (rec) S.searchMatchPid.set(h.storeId, rec.pid);
+  }
+  for (const id of hitStoreIds) {
+    if (!S.productsLoadedFor.has(id)) continue;
+    if (!matchedProductRecords(id, q).length) S.searchExtraIds.delete(id); // claim did not survive verification
+  }
 }
 export async function loadRatingsSummaries(ids = viewportStoreIds()) {
   const todo = (ids || []).filter(id => !S.ratingsCache[id]);
@@ -1027,6 +1113,15 @@ export function renderDrawerProducts() {
     if (S.drawerOffersOnly && !hasOffer(p)) return false;
     return true;
   });
+  // Round 26: the product global search verified for this store is
+  // never filtered out of its own drawer — matcher drift between
+  // the index claim and the drawer filter must not strand the user
+  // on «لا توجد نتائج» inside a store search just recommended.
+  const matchPid = S.searchMatchPid.get(S.drawerStoreId);
+  if (q && matchPid && !filtered.some(p => p.id === matchPid)) {
+    const rec = prods.find(p => p.id === matchPid);
+    if (rec) filtered.unshift(rec);
+  }
   $('d-total').textContent = prods.length;
   $('d-avail').textContent = prods.filter(p => p.in_stock).length;
   $('d-offers-n').textContent = prods.filter(hasOffer).length;
@@ -1089,6 +1184,16 @@ export function renderDrawerProducts() {
       buf += prodCardHTML(flat[ix].p);
     }
     flush();
+    // Round 26: ring the globally-matched product as soon as its
+    // chunk lands and bring it into view (timers only — safe at
+    // animation scale ×0; scrollIntoView without smooth behavior).
+    if (matchPid) {
+      const card = [...host.querySelectorAll('[data-prod]')].find(el => el.dataset.prod === matchPid);
+      if (card && !card.classList.contains('match-highlight')) {
+        card.classList.add('match-highlight');
+        card.scrollIntoView({ block: 'nearest' });
+      }
+    }
     if (ix < flat.length) {
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(appendChunk, 0));
       else setTimeout(appendChunk, 0);
@@ -1419,6 +1524,17 @@ export function initStoreEvents() {
   $('f-sort-seg').addEventListener('click', e => {
     const b = e.target.closest('[data-sort]'); if (!b) return;
     S.filters.sort = b.dataset.sort; sortExplicit = true; syncFilterUI();
+  });
+  // Round 26: search sort chips («الأرخص / الأغلى / الأقرب») shown
+  // while a product query is active; cheapest is the search default.
+  $('sort-chips')?.addEventListener('click', e => {
+    const b = e.target.closest('[data-search-sort]'); if (!b) return;
+    S.filters.sort = b.dataset.searchSort; sortExplicit = true; syncFilterUI(); applyFilters();
+  });
+  // Round 26: deals strip dismissal persists for the day.
+  $('offers-close')?.addEventListener('click', () => {
+    localStorage.setItem('lango_deals_dismissed', new Date().toISOString().slice(0, 10));
+    $('offers-strip').hidden = true;
   });
   $('btn-f-apply').addEventListener('click', () => {
     S.filters.minPrice = parseFloat($('f-min-price').value) || 0;

@@ -107,8 +107,9 @@ export function clearCache() { localStorage.removeItem(CACHE_KEY); }
    (private-group members/posts answer 401 to anonymous REST).
    Every path is time-bounded: nothing here may hang a skeleton. */
 export const REST_TIMEOUT_MS = 3000;
-export async function restGet(path, { timeoutMs = REST_TIMEOUT_MS, retries = 1, shallow = false } = {}) {
-  const url = `${FIREBASE_CONFIG.databaseURL}/${path}.json${shallow ? '?shallow=true' : ''}`;
+export async function restGet(path, { timeoutMs = REST_TIMEOUT_MS, retries = 1, shallow = false, query = '', authToken = null } = {}) {
+  const qs = [shallow ? 'shallow=true' : '', query, authToken ? `auth=${encodeURIComponent(authToken)}` : ''].filter(Boolean).join('&');
+  const url = `${FIREBASE_CONFIG.databaseURL}/${path}.json${qs ? `?${qs}` : ''}`;
   let lastErr = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -192,8 +193,19 @@ class FirebaseData {
      and the merged result is capped (nearest to viewport centre win). */
   async getStoresInCells(cells, bounds, cap = VIEWPORT_STORE_CAP) {
     const { ref, get, query, orderByChild, startAt, endAt, endBefore, limitToFirst } = this.D;
+    // Round 26: REST-first cell queries. The SDK-only cell fetch was
+    // the last read still riding the hanging WebSocket transport —
+    // when it stalled, loadViewportStores landed on its error state
+    // and S.stores kept the stale localStorage paint, deleted stores
+    // included (Lotfi live 18 Dec: deleted سوبرماركت الياسمين and the
+    // Dirasa deal still on screen). REST answers in ~0.3s; the SDK
+    // stays as a per-cell bounded fallback.
     const queryCell = async (cell, limit) => {
-      const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), startAt(cell), endAt(cell + '\uf8ff'), limitToFirst(limit)));
+      try {
+        const q = `orderBy=${encodeURIComponent('"geohash"')}&startAt=${encodeURIComponent(JSON.stringify(cell))}&endAt=${encodeURIComponent(JSON.stringify(cell + '\uf8ff'))}&limitToFirst=${limit}`;
+        return (await restGet('stores', { query: q })) || {};
+      } catch { /* SDK fallback below */ }
+      const s = await withTimeout(get(query(ref(this.db, 'stores'), orderByChild('geohash'), startAt(cell), endAt(cell + '\uf8ff'), limitToFirst(limit))), 2000);
       return s.val() || {};
     };
     // Nearest-first cell walk with subdivision of truncated cells
@@ -205,8 +217,10 @@ class FirebaseData {
     // to exactly those children (verified live: returns only the
     // pre-geohash stores). Cost → ~0 once the admin backfill runs.
     try {
-      const s = await get(query(ref(this.db, 'stores'), orderByChild('geohash'), endBefore(false), limitToFirst(500)));
-      const v = s.val() || {};
+      let v = null;
+      try { v = await restGet('stores', { query: `orderBy=${encodeURIComponent('"geohash"')}&endBefore=false&limitToFirst=500` }); }
+      catch { const s = await withTimeout(get(query(ref(this.db, 'stores'), orderByChild('geohash'), endBefore(false), limitToFirst(500))), 2000); v = s.val(); }
+      v = v || {};
       f += Object.keys(v).length;
       for (const [id, st] of Object.entries(v)) {
         if (!merged[id] && st && !st.geohash && st.location && boundsContain(bounds, st.location.lat, st.location.lng)) merged[id] = st;
@@ -385,37 +399,64 @@ class FirebaseData {
     }
     return sid;
   }
+  /* Round 26 deletion rewrite. The old core Promise.all mixed the
+     store record with ratings/sellers subtree removes that the
+     round-19 rules never granted (no .write at ratings/$sid;
+     sellers had no admin clause): the batch rejected, the toast
+     said «تعذّر الحفظ» AFTER the store was already gone, the
+     satellite block never ran, and store:deleted never emitted —
+     leaving orphan ratings/photos/index entries and a ghost store
+     in every cache (18 Dec Admin trim). Now: phased cleanup.
+     Phase A runs while the store record exists (owner grants on
+     products/photos/product_index resolve through it). Phase B
+     removes the store record itself — the only fatal step. Phase C
+     removes the store-gone satellites (round-26 rules grant
+     subtree deletes once the store is gone, so a merchant can
+     never wipe a live store's ratings/history). Every satellite
+     failure is collected and returned, never thrown: the caller
+     still emits store:deleted and reports partial cleanup; the
+     backfill purge is the net for anything left behind. */
   async deleteStore(sid, ownerUid) {
-    const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
-    // Clean this store's product_index entries incl. suffix keys.
-    try {
-      const prods = await this.getProducts(sid);
-      await Promise.all(Object.keys(prods).map(async pid => {
+    const { ref, remove, get, query, orderByChild, orderByKey, equalTo, startAt, endAt, limitToFirst } = this.D;
+    const failures = [];
+    const attempt = async (label, fn) => {
+      try { await withTimeout(fn(), 10000); }
+      catch (e) { failures.push({ label, error: e?.code || e?.message || 'error' }); }
+    };
+    const store = await this.getStore(sid).catch(() => null);
+    const owner = ownerUid || store?.owner || null;
+    const prods = await this.getProducts(sid).catch(() => ({}));
+    const pids = Object.keys(prods);
+    // Phase A — grants resolve through the live store record.
+    await attempt('products', () => remove(ref(this.db, `products/${sid}`)));
+    await attempt('photos', () => remove(ref(this.db, `photos/${sid}`)));
+    await Promise.all(pids.map(pid => attempt(`photo:${pid}`, () => remove(ref(this.db, `photos/products/${pid}`)))));
+    await attempt('product_index', async () => {
+      const keys = new Set();
+      const byStore = await get(query(ref(this.db, 'product_index'), orderByChild('storeId'), equalTo(sid))).catch(() => null);
+      byStore?.forEach(c => keys.add(c.key));
+      // Legacy entries without a storeId field: per-pid prefix sweep.
+      await Promise.all(pids.map(async pid => {
         const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8))).catch(() => null);
-        const keys = [];
-        snap?.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.push(c.key); });
-        await Promise.all(keys.map(k => remove(ref(this.db, `product_index/${k}`)).catch(() => {})));
+        snap?.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.add(c.key); });
       }));
-    } catch { /* index cleanup is best-effort */ }
-    await Promise.all([
-      remove(ref(this.db, `stores/${sid}`)),
-      remove(ref(this.db, `products/${sid}`)),
-      remove(ref(this.db, `ratings/${sid}`)),
-      ownerUid ? remove(ref(this.db, `sellers/${ownerUid}/stores/${sid}`)) : Promise.resolve()
-    ]);
-    // Round 20: clear the store's satellite nodes too (best-effort —
-    // some are admin-only under rules, e.g. referral_credits).
-    await Promise.all([
-      remove(ref(this.db, `photos/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `price_history/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `price_confirmations/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `views/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `stats/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `store_followers/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `product_watchers/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `referrals/${sid}`)).catch(() => {}),
-      remove(ref(this.db, `referral_credits/${sid}`)).catch(() => {})
-    ]);
+      await Promise.all([...keys].map(k => remove(ref(this.db, `product_index/${k}`))));
+    });
+    if (owner) await attempt('sellers', () => remove(ref(this.db, `sellers/${owner}/stores/${sid}`)));
+    // Phase B — the store record. Failure here is real: throw.
+    await remove(ref(this.db, `stores/${sid}`));
+    // Phase C — store-gone satellites (round-26 rules).
+    await attempt('ratings', () => remove(ref(this.db, `ratings/${sid}`)));
+    for (const node of ['price_history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
+      await attempt(node, () => remove(ref(this.db, `${node}/${sid}`)));
+    if (store?.referredBy) await attempt('referral-invitee', () => remove(ref(this.db, `referrals/${store.referredBy}/${sid}`)));
+    await attempt('price_suggestions', async () => {
+      const snap = await get(query(ref(this.db, 'price_suggestions'), orderByChild('sid'), equalTo(sid))).catch(() => null);
+      const ids = []; snap?.forEach(c => ids.push(c.key));
+      await Promise.all(ids.map(id => remove(ref(this.db, `price_suggestions/${id}`))));
+    });
+    if (store?.tierRank) await attempt('rankClaim', () => remove(ref(this.db, `meta/rankClaims/${store.tierRank}`)));
+    return { failures };
   }
   async _syncProductNames(storeId) {
     const { ref, update } = this.D;
@@ -527,6 +568,73 @@ class FirebaseData {
     if (out) this._photoCache.set(refPath, out);
     return out;
   }
+  /* Round 26 orphan purge: deleting a store removes its products,
+     but its product_index entries survived when the SDK cleanup
+     query stalled (18 Dec deletions left ~400 orphan entries for
+     23 deleted stores — search kept surfacing dead stores and the
+     Dirasa deal). This pass deletes every index entry, products
+     node and rank claim whose store no longer exists. Admin-only
+     (rules enforce it); counts returned for the Admin status line. */
+  async purgeOrphanIndex() {
+    const live = new Set(Object.keys((await restGet('stores', { shallow: true })) || {}));
+    const counts = { index: 0, products: 0, claims: 0, ratings: 0, photos: 0, productPhotos: 0, satellites: 0, suggestions: 0, total: 0 };
+    const kill = async paths => {
+      for (let i = 0; i < paths.length; i += 50) {
+        const chunk = {};
+        for (const p of paths.slice(i, i + 50)) chunk[p] = null;
+        await this.D.update(this.D.ref(this.db), chunk);
+      }
+    };
+    const deadIndex = [];
+    let after = null;
+    for (let page = 0; page < 60; page++) {
+      const q = `orderBy=${encodeURIComponent('"$key"')}&limitToFirst=500${after ? `&startAfter=${encodeURIComponent(JSON.stringify(after))}` : ''}`;
+      const v = (await restGet('product_index', { query: q })) || {};
+      const keys = Object.keys(v);
+      if (!keys.length) break;
+      for (const k of keys) if (!live.has(v[k]?.storeId)) deadIndex.push(`product_index/${k}`);
+      if (keys.length < 500) break;
+      after = keys[keys.length - 1];
+    }
+    await kill(deadIndex); counts.index = deadIndex.length;
+    const prodStores = Object.keys((await restGet('products', { shallow: true })) || {});
+    const deadProds = prodStores.filter(sid => !live.has(sid)).map(sid => `products/${sid}`);
+    await kill(deadProds); counts.products = deadProds.length;
+    const token = await this.auth?.currentUser?.getIdToken().catch(() => null);
+    const claims = (await restGet('meta/rankClaims', { authToken: token }).catch(() => null)) || {};
+    const deadClaims = Object.entries(claims).filter(([, c]) => c && !live.has(c.sid)).map(([r]) => `meta/rankClaims/${r}`);
+    await kill(deadClaims); counts.claims = deadClaims.length;
+    // Round 26: every other store-owned node gets the same sweep —
+    // the 18 Dec trim left orphan ratings (7) and store photos (~23)
+    // behind because deletion cleanup was rules-denied. Restricted
+    // nodes are read with the admin token; a denied read skips that
+    // node (counted 0) instead of failing the purge.
+    const sweep = async (node, opts = {}) => {
+      const keys = Object.keys((await restGet(node, { shallow: true, authToken: token }).catch(() => null)) || {});
+      const dead = keys.filter(k => !live.has(k) && !(opts.keep || []).includes(k)).map(k => `${node}/${k}`);
+      await kill(dead);
+      return dead.length;
+    };
+    counts.ratings = await sweep('ratings');
+    counts.photos = await sweep('photos', { keep: ['products'] });
+    for (const node of ['price_history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
+      counts.satellites += await sweep(node);
+    // Product photos whose product no longer exists in a live store.
+    const livePids = new Set();
+    for (const sid of live) {
+      const pids = Object.keys((await restGet(`products/${sid}`, { shallow: true }).catch(() => null)) || {});
+      pids.forEach(pid => livePids.add(pid));
+    }
+    const photoPids = Object.keys((await restGet('photos/products', { shallow: true }).catch(() => null)) || {});
+    const deadPhotos = photoPids.filter(pid => !livePids.has(pid)).map(pid => `photos/products/${pid}`);
+    await kill(deadPhotos); counts.productPhotos = deadPhotos.length;
+    // Price suggestions addressed to deleted stores.
+    const sugs = (await restGet('price_suggestions', { authToken: token }).catch(() => null)) || {};
+    const deadSugs = Object.entries(sugs).filter(([, s]) => s && !live.has(s.sid)).map(([id]) => `price_suggestions/${id}`);
+    await kill(deadSugs); counts.suggestions = deadSugs.length;
+    counts.total = counts.index + counts.products + counts.claims + counts.ratings + counts.photos + counts.productPhotos + counts.satellites + counts.suggestions;
+    return counts;
+  }
   async backfillStore(sid, store) {
     const { ref, update, set } = this.D;
     const patch = {};
@@ -561,7 +669,10 @@ class FirebaseData {
     return { geo, photos, cur, test };
   }
   async backfillAllStores(onProgress) {
-    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0 };
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], purged: 0 };
+    // Round 26: purge orphans first so the index refresh below only
+    // ever writes entries for living stores.
+    try { const p = await this.purgeOrphanIndex(); totals.purged = p.total ?? (p.index + p.products + p.claims); } catch { /* purge is best-effort */ }
     const all = [];
     let after = null;
     for (;;) {
@@ -570,16 +681,25 @@ class FirebaseData {
       after = lastKey;
       if (done) break;
     }
+    // Round 26 resilience: the 18 Dec run reported «تعذّر إكمال 2
+    // محل» with no names — both were transport stalls in the old
+    // SDK-only reads, not rules rejections (every keeper validates
+    // cleanly against the published rules). Each store now gets one
+    // retry, and failures are named so the Admin sees exactly what
+    // to re-run instead of a bare count.
+    const fail = s => { totals.failed++; if (s?.name) totals.failedNames.push(s.name); };
     for (const [sid, s] of all) {
       totals.stores++;
       onProgress?.(totals.stores, all.length);
-      try {
-        const r = await this.backfillStore(sid, s);
-        if (r.geo) totals.geo++;
-        totals.photos += r.photos;
-        if (r.cur) totals.currencies++;
-        if (r.test) s.testStore = true;
-      } catch { totals.failed++; }
+      let r = null;
+      for (let attempt = 0; attempt < 2 && !r; attempt++) {
+        try { r = await this.backfillStore(sid, s); } catch { /* retry once */ }
+      }
+      if (!r) { fail(s); continue; }
+      if (r.geo) totals.geo++;
+      totals.photos += r.photos;
+      if (r.cur) totals.currencies++;
+      if (r.test) s.testStore = true;
     }
     // Round 20 repair (part 1, BEFORE rank assignment): a test
     // store must hold no rank — strip it and release its claim so
@@ -594,7 +714,7 @@ class FirebaseData {
           });
           s.tierRank = null; s.tier = null; s.tierUntil = null;
           totals.repaired++;
-        } catch { totals.failed++; }
+        } catch { fail(s); }
       }
     }
     // Ranks by registration order for unranked real stores (test
@@ -617,7 +737,7 @@ class FirebaseData {
         });
         Object.assign(s, patch);
         totals.ranks++;
-      } catch { totals.failed++; }
+      } catch { fail(s); }
     }
     // Claims for already-ranked stores (keeps the claim ledger complete).
     for (const [sid, s] of real) {
@@ -636,12 +756,14 @@ class FirebaseData {
           await this.D.update(this.D.ref(this.db, `stores/${sid}`), patch);
           Object.assign(s, patch);
           totals.repaired++;
-        } catch { totals.failed++; }
+        } catch { fail(s); }
       }
     }
     try { await this.D.set(this.D.ref(this.db, 'meta/storeCounter'), counter); } catch { /* pre-rules */ }
     // Round 20: refresh product_index entries so every product
     // carries category + barcode (scan lookups, category heatmap).
+    // Round 26: a rejected chunk falls back to per-entry writes so
+    // one bad entry can never fail a whole store silently.
     for (const [sid, s] of all) {
       try {
         const prods = await this.getProducts(sid);
@@ -650,12 +772,18 @@ class FirebaseData {
           Object.assign(entries, productIndexEntries(sid, pid, p, storeCurrency(s)));
         const keys = Object.keys(entries);
         for (let i = 0; i < keys.length; i += 50) {
+          const slice = keys.slice(i, i + 50);
           const chunk = {};
-          for (const k of keys.slice(i, i + 50)) chunk[`product_index/${k}`] = entries[k];
-          await this.D.update(this.D.ref(this.db), chunk);
-          totals.indexed += Math.min(50, keys.length - i);
+          for (const k of slice) chunk[`product_index/${k}`] = entries[k];
+          try { await this.D.update(this.D.ref(this.db), chunk); totals.indexed += slice.length; }
+          catch {
+            for (const k of slice) {
+              try { await this.D.set(this.D.ref(this.db, `product_index/${k}`), entries[k]); totals.indexed++; }
+              catch { fail(s); }
+            }
+          }
         }
-      } catch { totals.failed++; }
+      } catch { fail(s); }
     }
     // Legacy offers: grandfather one existing offer per eligible
     // store into the strip (see legacyFeaturedOffer).
@@ -673,7 +801,7 @@ class FirebaseData {
         await this.D.update(this.D.ref(this.db), upd);
         s.lastOfferAt = upd[`stores/${sid}/lastOfferAt`];
         totals.offers++;
-      } catch { totals.failed++; }
+      } catch { fail(s); }
     }
     return totals;
   }
@@ -738,8 +866,8 @@ class FirebaseData {
   }
   async dismissSuggestion(id) { await this.D.remove(this.D.ref(this.db, `price_suggestions/${id}`)); }
   async getAiUsage(uid, month) {
-    const s = await this.D.get(this.D.ref(this.db, `ai_usage/${uid}/${month}`));
-    return Number(s.val()) || 0;
+    const s = await withTimeout(this.D.get(this.D.ref(this.db, `ai_usage/${uid}/${month}`)), 3000).catch(() => null);
+    return Number(s?.val()) || 0;
   }
   async bumpAiUsage(uid, month) {
     const res = await this.D.runTransaction(this.D.ref(this.db, `ai_usage/${uid}/${month}`), v => (Number(v) || 0) + 1);
@@ -880,23 +1008,30 @@ class FirebaseData {
     return true;
   }
   async getPoints(uid) {
-    const s = await this.D.get(this.D.ref(this.db, `points/${uid}`)).catch(() => null);
+    try { return (await this._restAuthed(`points/${uid}`)) || {}; }
+    catch { /* SDK fallback below */ }
+    const s = await withTimeout(this.D.get(this.D.ref(this.db, `points/${uid}`)), 2000).catch(() => null);
     return s?.val() || {};
   }
   async getMyPoints() {
-    const uid = await this.ensureAuth();
+    const uid = await withTimeout(this.ensureAuth(), 5000).catch(() => null);
+    if (!uid) return {};
     return this.getPoints(uid);
   }
   async getMySuggestions() {
-    const uid = await this.ensureAuth();
+    const uid = await withTimeout(this.ensureAuth(), 5000).catch(() => null);
+    if (!uid) return [];
     const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
-    const s = await get(query(ref(this.db, 'price_suggestions'), orderByChild('uid'), equalTo(uid), limitToLast(100))).catch(() => null);
+    // Round 26: bounded — a hung SDK get() must never pin the
+    // points sweep (and with it the account card) forever.
+    const s = await withTimeout(get(query(ref(this.db, 'price_suggestions'), orderByChild('uid'), equalTo(uid), limitToLast(100))), 3000).catch(() => null);
     return Object.entries(s?.val() || {}).map(([id, v]) => ({ id, ...v }));
   }
   async getMyReports() {
-    const uid = await this.ensureAuth();
+    const uid = await withTimeout(this.ensureAuth(), 5000).catch(() => null);
+    if (!uid) return [];
     const { ref, get, query, orderByChild, equalTo, limitToLast } = this.D;
-    const s = await get(query(ref(this.db, 'reports'), orderByChild('uid'), equalTo(uid), limitToLast(100))).catch(() => null);
+    const s = await withTimeout(get(query(ref(this.db, 'reports'), orderByChild('uid'), equalTo(uid), limitToLast(100))), 3000).catch(() => null);
     return Object.entries(s?.val() || {}).map(([id, v]) => ({ id, ...v }));
   }
   /* Referral credit: fires when the invited store publishes a priced
@@ -935,7 +1070,7 @@ class FirebaseData {
     await this.D.update(this.D.ref(this.db, `referrals/${inviterSid}/${inviteeSid}`), { status: 'revoked' });
   }
   async getAiBonus(uid, month) {
-    const s = await this.D.get(this.D.ref(this.db, `ai_bonus/${uid}/${month}`)).catch(() => null);
+    const s = await withTimeout(this.D.get(this.D.ref(this.db, `ai_bonus/${uid}/${month}`)), 3000).catch(() => null);
     return Object.values(s?.val() || {}).reduce((a, v) => a + (Number(v) || 0), 0);
   }
   /* Launch reset (admin, round 20): deletes test stores and resets
@@ -1019,10 +1154,23 @@ class FirebaseData {
       return fn();
     }
   }
+  /* REST read carrying the signed-in user's ID token (round 26):
+     auth-scoped nodes (admins/<uid>, points/<uid>) answer 401 to
+     anonymous REST, and the SDK get() hangs on Lotfi's network —
+     the Admin entry stayed invisible because isAdmin never
+     resolved. Token REST settles in ~0.3s; SDK stays as fallback. */
+  async _restAuthed(path) {
+    const u = this.auth?.currentUser;
+    if (!u) throw new Error('no-auth');
+    const tok = await u.getIdToken();
+    return restGet(path, { authToken: tok });
+  }
   async isAdmin(uid) {
     if (!uid || !this.D) return false;
+    try { return (await this._restAuthed(`admins/${uid}`)) === true; }
+    catch { /* SDK fallback below */ }
     try {
-      const s = await this.D.get(this.D.ref(this.db, `admins/${uid}`));
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, `admins/${uid}`)), 2000);
       return s.exists() && s.val() === true;
     } catch { return false; }
   }
@@ -1573,19 +1721,37 @@ class DemoData {
     this._save(); this._emitStores();
     return sid;
   }
-  async deleteStore(sid) {
-    if (this.db.product_index) {
-      const pids = new Set(Object.keys(this.db.products[sid] || {}));
-      for (const k of Object.keys(this.db.product_index)) if (pids.has(k.split('__')[0])) delete this.db.product_index[k];
-    }
-    delete this.db.stores[sid]; delete this.db.products[sid]; delete this.db.ratings[sid];
-    // Round 20 satellite cleanup (demo mirror).
-    delete this.db.photos?.[sid]; delete this.db.history?.[sid];
-    delete this.db.price_confirmations?.[sid]; delete this.db.views?.[sid];
-    delete this.db.stats?.[sid]; delete this.db.store_followers?.[sid];
-    delete this.db.product_watchers?.[sid]; delete this.db.referrals?.[sid];
-    delete this.db.referral_credits?.[sid];
+  async deleteStore(sid, ownerUid) {
+    // Round 26 (demo mirror of the phased Firebase cleanup): every
+    // node the store owns goes, including product photos, price
+    // suggestions and the rank claim; failures are returned, and
+    // the store record itself is the only fatal step.
+    const failures = [];
+    const attempt = (label, fn) => { try { fn(); } catch (e) { failures.push({ label, error: e?.message || 'error' }); } };
+    const store = this.db.stores[sid];
+    const pids = Object.keys(this.db.products[sid] || {});
+    attempt('products', () => delete this.db.products[sid]);
+    attempt('photos', () => { delete this.db.photos?.[sid]; });
+    for (const pid of pids) attempt(`photo:${pid}`, () => { delete this.db.photos?.products?.[pid]; });
+    attempt('product_index', () => {
+      if (!this.db.product_index) return;
+      const pidSet = new Set(pids);
+      for (const [k, e] of Object.entries(this.db.product_index))
+        if (e?.storeId === sid || pidSet.has(k.split('__')[0])) delete this.db.product_index[k];
+    });
+    const owner = ownerUid || store?.owner;
+    if (owner) attempt('sellers', () => { delete this.db.sellers?.[owner]?.stores?.[sid]; });
+    delete this.db.stores[sid];
+    attempt('ratings', () => delete this.db.ratings[sid]);
+    for (const node of ['history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
+      attempt(node, () => { delete this.db[node]?.[sid]; });
+    if (store?.referredBy) attempt('referral-invitee', () => { delete this.db.referrals?.[store.referredBy]?.[sid]; });
+    attempt('price_suggestions', () => {
+      for (const [id, s] of Object.entries(this.db.price_suggestions || {})) if (s?.sid === sid) delete this.db.price_suggestions[id];
+    });
+    if (store?.tierRank) attempt('rankClaim', () => { delete this.db.meta?.rankClaims?.[store.tierRank]; });
     this._save(); this._emitStores();
+    return { failures };
   }
   async saveProduct(storeId, data, existingId, prevPrice) {
     this.db.products[storeId] = this.db.products[storeId] || {};
@@ -1668,16 +1834,49 @@ class DemoData {
     this._save();
     return { geo, photos, cur, test };
   }
+  async purgeOrphanIndex() {
+    const live = new Set(Object.keys(this.db.stores || {}));
+    const counts = { index: 0, products: 0, claims: 0, ratings: 0, photos: 0, productPhotos: 0, satellites: 0, suggestions: 0, total: 0 };
+    for (const [k, e] of Object.entries(this.db.product_index || {}))
+      if (!live.has(e?.storeId)) { delete this.db.product_index[k]; counts.index++; }
+    for (const sid of Object.keys(this.db.products || {}))
+      if (!live.has(sid)) { delete this.db.products[sid]; counts.products++; }
+    for (const [r, c] of Object.entries(this.db.meta?.rankClaims || {}))
+      if (c && !live.has(c.sid)) { delete this.db.meta.rankClaims[r]; counts.claims++; }
+    const sweep = node => {
+      let n = 0;
+      for (const sid of Object.keys(this.db[node] || {}))
+        if (!live.has(sid)) { delete this.db[node][sid]; n++; }
+      return n;
+    };
+    counts.ratings = sweep('ratings');
+    for (const sid of Object.keys(this.db.photos || {}))
+      if (sid !== 'products' && !live.has(sid)) { delete this.db.photos[sid]; counts.photos++; }
+    for (const node of ['history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
+      counts.satellites += sweep(node);
+    const livePids = new Set();
+    for (const sid of live) Object.keys(this.db.products?.[sid] || {}).forEach(pid => livePids.add(pid));
+    for (const pid of Object.keys(this.db.photos?.products || {}))
+      if (!livePids.has(pid)) { delete this.db.photos.products[pid]; counts.productPhotos++; }
+    for (const [id, s] of Object.entries(this.db.price_suggestions || {}))
+      if (s && !live.has(s.sid)) { delete this.db.price_suggestions[id]; counts.suggestions++; }
+    counts.total = counts.index + counts.products + counts.claims + counts.ratings + counts.photos + counts.productPhotos + counts.satellites + counts.suggestions;
+    this._save();
+    return counts;
+  }
   async backfillAllStores(onProgress) {
-    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0 };
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], purged: 0 };
+    try { const p = await this.purgeOrphanIndex(); totals.purged = p.total ?? (p.index + p.products + p.claims); } catch { /* best-effort */ }
     const all = Object.entries(this.db.stores);
     for (const [sid, s] of all) {
       totals.stores++;
       onProgress?.(totals.stores, all.length);
-      const r = await this.backfillStore(sid, s);
-      if (r.geo) totals.geo++;
-      totals.photos += r.photos;
-      if (r.cur) totals.currencies++;
+      try {
+        const r = await this.backfillStore(sid, s);
+        if (r.geo) totals.geo++;
+        totals.photos += r.photos;
+        if (r.cur) totals.currencies++;
+      } catch { totals.failed++; totals.failedNames.push(s.name || sid); }
     }
     // Round 20 repair part 1 (demo mirror): test stores hold no rank.
     for (const [sid, s] of all) {

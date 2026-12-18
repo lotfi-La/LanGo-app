@@ -10,7 +10,7 @@ import { createScanner, decodeImageFile, lookupBarcode as lookupBarcodeMulti, lo
 import { parsePosFile, detectMapping, buildPreview, planImport, toProductData } from './pos-import.js';
 import { extractFromImage, buildCorrectionRecord, fileToInlineData, validateImageUrl } from './ai-extract.js';
 import { mountCityPicker, cityLabel } from './cities.js';
-import { Data } from './data.js';
+import { Data, withTimeout } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, bindSwitch, setBusy, emptyState, skeletonCards } from './ui.js';
 import { initModalMap } from './map.js';
 import { ensureProducts, vipBadgesHTML } from './stores.js';
@@ -112,6 +112,17 @@ function statusBadge(s) {
 }
 let sellerStoresSeq = 0;
 async function renderSellerStores(ids) {
+  // Round 26: the server id list is truth. A store deleted elsewhere
+  // (Admin trim) must vanish here too — the stale cache kept Mud
+  // selected and its «تاجر مؤسس #6» banner alive (Lotfi live).
+  const idSet = new Set(ids);
+  for (const [id, s] of Object.entries(S.stores))
+    if (S.user && s.owner === S.user.uid && !idSet.has(id)) { delete S.stores[id]; delete S.productsCache[id]; S.confirmedStores.delete(id); }
+  if (S.selectedSellerStoreId && !idSet.has(S.selectedSellerStoreId)) {
+    S.selectedSellerStoreId = null;
+    $('inv-section').hidden = true; $('attention-box').hidden = true; $('seller-ratings').hidden = true;
+    const tierBox = $('seller-tier'); if (tierBox) tierBox.hidden = true;
+  }
   // Own stores may sit outside the loaded map regions (round 17):
   // fetch any missing ones by id before rendering.
   const missing = ids.filter(id => !S.stores[id]);
@@ -119,7 +130,7 @@ async function renderSellerStores(ids) {
     const seq = ++sellerStoresSeq;
     await Promise.all(missing.map(async id => {
       const s = await Data.getStore(id).catch(() => null);
-      if (s) S.stores[id] = s;
+      if (s) { S.stores[id] = s; S.confirmedStores.add(id); }
     }));
     if (seq !== sellerStoresSeq) return;
   }
@@ -512,9 +523,13 @@ async function deleteStore(id) {
   if (s?.owner !== S.user?.uid && !isAdmin()) { toast(t.noPermEdit); return; }
   if (!confirm(t.delStoreConfirm(s?.name || ''))) return;
   try {
-    await Data.deleteStore(id, s?.owner);
+    // Round 26: satellite cleanup failures no longer masquerade as
+    // a failed deletion — the store is gone, store:deleted always
+    // fires (caches evict), and partial cleanup is reported as such.
+    const res = await Data.deleteStore(id, s?.owner);
     emit('store:deleted', id);
-    toast(t.storeDeleted);
+    if (res?.failures?.length) toast(t.storeDeletedPartial(res.failures.length), 5000);
+    else toast(t.storeDeleted);
     if (S.selectedSellerStoreId === id) { S.selectedSellerStoreId = null; $('inv-section').hidden = true; $('attention-box').hidden = true; $('seller-ratings').hidden = true; }
   } catch (e) { toast(saveErrText(e)); }
 }
@@ -1051,7 +1066,11 @@ async function onRapidCode(code) {
 let aiRows = [], aiOriginals = [];
 async function aiQuotaState() {
   if (DEMO || !S.user) return { quota: Infinity, used: 0, left: Infinity, bonus: 0 };
-  const quota = aiQuotaFor(S.stores);
+  // Round 26: tier derives from MY existing stores only — counting
+  // every loaded store let a deleted store's founder tier (or a
+  // stranger's) inflate the quota and banner.
+  const mine = Object.fromEntries(Object.entries(S.stores).filter(([, s]) => s.owner === S.user.uid));
+  const quota = aiQuotaFor(mine);
   const month = quotaMonth();
   const [used, bonus] = await Promise.all([
     Data.getAiUsage(S.user.uid, month).catch(() => 0),
@@ -1398,23 +1417,18 @@ async function renderTierCard() {
   const until = tierUntil(s);
   const untilLbl = until ? new Date(until).toLocaleDateString(curLang === 'ar' ? 'ar-DZ' : 'en-GB') : '';
   const renewalSoon = tier && until && until - Date.now() < 30 * 86400000;
-  let quotaHTML = '';
-  if (!DEMO && S.user) {
-    const quota = aiQuotaFor({ [S.selectedSellerStoreId]: s });
-    const month = quotaMonth();
-    const [used, bonus] = await Promise.all([
-      Data.getAiUsage(S.user.uid, month).catch(() => 0),
-      Data.getAiBonus(S.user.uid, month).catch(() => 0)
-    ]);
-    quotaHTML = `<div class="sheet-sub">${icon('sparkles')} ${esc(t.aiQuotaLeft(Math.max(0, quota + bonus - used)))}${bonus ? ` · ${esc(t.referralBonusLbl(bonus))}` : ''}</div>`;
-  }
+  // Round 26: paint synchronously from the store record; the AI
+  // quota line fills afterwards behind a bound. The old order
+  // awaited two SDK reads before painting anything — on a stalled
+  // transport the tier card sat empty (same hang class as the
+  // account points pill).
   box.innerHTML = `<div class="sec-title">${icon('crown')} ${esc(t.adminTiers)} ${vipBadgesHTML(s)}</div>
     ${s.tierRank ? `<div class="sheet-sub"><b>${esc(t.storeNumber(s.tierRank))}</b>${s.tierRank <= 100 ? ` — ${esc(t.storeNumberEarly)}` : ''}</div>` : ''}
     ${tier ? `<div class="sheet-sub">${esc(tier === 'founder' ? t.tierFounderUntil(untilLbl) : t.tierVipUntil(untilLbl))}</div>
     ${state === 'frozen' ? `<div class="sheet-sub tier-frozen-note">${esc(t.tierFrozenNote)}</div>` : ''}
     ${renewalSoon ? `<div class="sheet-sub"><b>${esc(t.renewalDue(untilLbl))}</b> · ${esc(t.tierRenewalPrice(tier === 'founder' ? PRICING.founderRenewalYear : PRICING.vipYear))} · ${esc(t.paySoon)}</div>` : ''}`
     : `<div class="sheet-sub">${esc(t.tierNoneNote)}</div>`}
-    ${quotaHTML}
+    <div id="tier-quota-line"></div>
     <div class="pricing-box">
       <div class="f-section">${esc(t.pricingTitle)}</div>
       <div class="sheet-sub">${esc(t.pricingFounder)}</div>
@@ -1427,6 +1441,19 @@ async function renderTierCard() {
     </div>`;
   $('btn-notify-followers')?.addEventListener('click', notifyFollowersFlow);
   $('btn-qr-poster')?.addEventListener('click', printQrPoster);
+  if (!DEMO && S.user) {
+    const quota = aiQuotaFor({ [S.selectedSellerStoreId]: s });
+    const month = quotaMonth();
+    const selId = S.selectedSellerStoreId;
+    Promise.all([
+      withTimeout(Data.getAiUsage(S.user.uid, month), 3000).catch(() => 0),
+      withTimeout(Data.getAiBonus(S.user.uid, month), 3000).catch(() => 0)
+    ]).then(([used, bonus]) => {
+      if (S.selectedSellerStoreId !== selId) return; // selection moved on
+      const slot = $('tier-quota-line');
+      if (slot) slot.innerHTML = `<div class="sheet-sub">${icon('sparkles')} ${esc(t.aiQuotaLeft(Math.max(0, quota + bonus - used)))}${bonus ? ` · ${esc(t.referralBonusLbl(bonus))}` : ''}</div>`;
+    }).catch(() => {});
+  }
 }
 async function notifyFollowersFlow() {
   const s = S.stores[S.selectedSellerStoreId];
@@ -1677,6 +1704,9 @@ export function initSellerEvents() {
   $('btn-bulk-stock').addEventListener('click', () => applyBulk(false));
   $('btn-export').addEventListener('click', exportCSV);
   $('btn-admin').addEventListener('click', openAdmin);
+  // Round 26: the account sheet carries its own Admin entry (the
+  // merchant-area button alone was undiscoverable — Lotfi live).
+  on('admin:open', () => { if (isAdmin()) openAdmin(); });
   $('btn-catalog').addEventListener('click', printCatalog);
   $('qr-print')?.addEventListener('click', printStoreQR);
   $('btn-admin-backfill')?.addEventListener('click', async () => {
@@ -1688,7 +1718,9 @@ export function initSellerEvents() {
       await Data.migrateGroupMembers().catch(() => {});
       const changed = totals.geo + totals.photos + totals.currencies + totals.ranks + (totals.offers || 0);
       toast(changed ? t.backfillDone(totals.geo, totals.photos, totals.currencies, totals.ranks, totals.offers || 0) : t.backfillNone, 5000);
-      if (totals.failed) toast(t.backfillFailed(totals.failed), 5000);
+      if (totals.purged) toast(t.backfillPurged(totals.purged), 5000);
+      // Round 26: failures are named, never a bare count.
+      if (totals.failed) toast(`${t.backfillFailed(totals.failed)}${totals.failedNames?.length ? `: ${totals.failedNames.join('، ')}` : ''}`, 7000);
       openAdmin();
     } catch (e) { toast(saveErrText(e)); }
     finally { setBusy(btn, false); if (status) status.textContent = ''; }
@@ -1872,4 +1904,5 @@ export function initSellerEvents() {
     if (aiRows.length) renderAiTable();
     const ri = $('rapid-input'); if (ri) ri.placeholder = t.rapidPlaceholder;
   });
+  if (DEMO) window.__lango.seller = { renderTierCard, renderSellerStores, selectSellerStore, deleteStore };
 }

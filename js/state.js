@@ -9,6 +9,8 @@ export const S = {
   viewportBounds: null,  // padded map bounds {south,north,west,east} — list/counts/pins scope
   loadedCells: new Map(), // geohash cell → fetched-at ms (45s revalidation, round 17)
   searchExtraIds: new Set(), // stores pulled in by server product-index widening during search
+  confirmedStores: new Set(), // storeIds the server returned THIS session (round 26: cache paint alone never proves a store still exists)
+  searchMatchPid: new Map(), // storeId -> pid verified as the global-search match (round 26 drawer highlight)
   viewportLoading: false,
   ratingsCache: {},      // storeId -> {avg, count}
   user: null,

@@ -8,7 +8,7 @@ import { Data, saveToCache, loadFromCache, clearCache, restGet, withTimeout } fr
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI, flyToStore } from './map.js';
-import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores } from './stores.js';
+import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores, matchedProductsFor, matchedProductRecords, matchedPriceBase, visibleStoreIds, storeCardHTML } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist, syncWatchlistFromServer } from './compare.js';
 import { initFeatures20, claimReviewPoint, claimPendingPoints, renderPointsCard } from './features20.js';
 import { initAutocomplete } from './autocomplete.js';
@@ -17,7 +17,7 @@ import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
-if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, restGet, withTimeout, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores, renderGroups, renderAccount, state: null, swipe: null, features: null }; // test hook (demo only)
+if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, restGet, withTimeout, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores, renderGroups, renderAccount, matchedProductsFor, matchedProductRecords, matchedPriceBase, visibleStoreIds, renderOffers, storeCardHTML, state: null, swipe: null, features: null }; // test hook (demo only)
 if (DEMO) import('./state.js').then(m => { window.__lango.state = m; });
 if (DEMO) import('./match.js').then(m => { window.__lango.match = m; });
 
@@ -181,7 +181,13 @@ async function renderAccount() {
     : `<span class="post-avatar">${esc(getAlias().charAt(0).toUpperCase())}</span>
        <span style="flex:1"><b>${esc(getAlias())}</b><br><span class="sheet-sub">${t.anonNote}</span><span id="account-badges"></span></span>`;
   $('menu-fav-n').textContent = S.favorites.length || '';
+  // Round 26: Admin entry in the account sheet, admin uid only
+  // (S.isAdmin resolves via REST-authed admins/<uid> — data.js).
+  const adminRow = $('menu-admin');
+  if (adminRow) adminRow.hidden = !S.isAdmin;
   // Round 20: contributor points card + sweep newly-accepted claims.
+  // Round 26: paint the card immediately; the sweep refreshes it.
+  renderPointsCard();
   claimPendingPoints().then(() => renderPointsCard()).catch(() => {});
   try {
     const posts = await withTimeout(Data.getAllPosts(), 8000);
@@ -610,6 +616,7 @@ async function boot() {
   document.addEventListener('pointercancel', endMouseSwipe, true);
   if (DEMO) window.__lango.swipe = { beginSwipe, trackSwipeMove, endSwipe, atEdge, swipeVetoed, currentTab, goTab, SWIPE_EDGE };
   $('menu-favs').addEventListener('click', () => { closeSheet('account-sheet'); renderFavorites(); openSheet('fav-sheet'); });
+  $('menu-admin')?.addEventListener('click', () => { closeSheet('account-sheet'); emit('admin:open'); });
   $('menu-settings').addEventListener('click', () => { closeSheet('account-sheet'); renderSettings(); openSheet('settings-sheet'); });
   $('btn-settings').addEventListener('click', () => { renderSettings(); openSheet('settings-sheet'); });
   $('menu-request').addEventListener('click', () => {

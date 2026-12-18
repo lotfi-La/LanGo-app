@@ -1,5 +1,5 @@
 {
- "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules (drop this _comment key). Admin = admins/<uid> === true. Round 19 security rebuild (audit 17 Dec 2026): owner-immutable stores/groups; protected fields (suspended/isVip/founder/paid/testStore/verified_revoked/tier/tierRank/tierUntil) enforced with .validate unchanged-unless-admin (cascade-proof); founder ranks bound to meta/rankClaims in one atomic update (counter burn rejected); requests create-own; barcode_index create-only non-anonymous; ratings owner-reply-only + stars 1-5; confirmations key-format bound; group membership moved to group_members (private lists no longer world-readable); size/type/timestamp validates throughout; views/stats/likeCount +1-step validates. PUBLISH IMMEDIATELY after push — live rules still allow store takeover (F-01).",
+ "_comment": "LanGo v2 RTDB rules — paste into Firebase Console > Realtime Database > Rules (drop this _comment key). Admin = admins/<uid> === true. Round 19 security rebuild (audit 17 Dec 2026): owner-immutable stores/groups; protected fields (suspended/isVip/founder/paid/testStore/verified_revoked/tier/tierRank/tierUntil) enforced with .validate unchanged-unless-admin (cascade-proof); founder ranks bound to meta/rankClaims in one atomic update (counter burn rejected); requests create-own; barcode_index create-only non-anonymous; ratings owner-reply-only + stars 1-5; confirmations key-format bound; group membership moved to group_members (private lists no longer world-readable); size/type/timestamp validates throughout; views/stats/likeCount +1-step validates. PUBLISH IMMEDIATELY after push — live rules still allow store takeover (F-01). Round 26 (18 Dec 2026): deletion-cleanup grants — store-owned satellite subtrees (ratings/price_history/price_confirmations/views/stats/store_followers/product_watchers/referrals) deletable by admin or once the store record is gone (delete-only, live-store data untouched); sellers admin clause; rankClaims owner release after store deletion; referral_credits/price_suggestions store-gone cleanup. No create/modify grant widened.",
  "rules": {
   ".read": false,
   ".write": false,
@@ -120,6 +120,7 @@
   "price_history": {
    ".read": true,
    "$sid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$pid": {
      "$hid": {
       ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (root.child('stores').child($sid).child('owner').val() === auth.uid && !data.exists()))",
@@ -140,6 +141,7 @@
   "ratings": {
    ".read": true,
    "$sid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$uid": {
      ".write": "auth != null && ((auth.uid === $uid && root.child('stores').child($sid).child('owner').val() !== auth.uid) || root.child('admins').child(auth.uid).exists() === true)",
      ".validate": "newData.hasChildren(['stars']) && newData.child('stars').isNumber() && newData.child('stars').val() >= 1 && newData.child('stars').val() <= 5 && (!newData.hasChild('text') || (newData.child('text').isString() && newData.child('text').val().length <= 500)) && (!newData.hasChild('alias') || (newData.child('alias').isString() && newData.child('alias').val().length <= 60)) && (newData.child('seller_reply').val() === data.child('seller_reply').val() || root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
@@ -170,6 +172,7 @@
   "price_confirmations": {
    ".read": true,
    "$sid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$pid": {
      "$uidDay": {
       ".write": "auth != null && !data.exists() && $uidDay.beginsWith(auth.uid + '_') && $uidDay.matches(/_[0-9]{8}$/)",
@@ -189,7 +192,7 @@
   "sellers": {
    "$uid": {
     ".read": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".write": "auth != null && auth.uid === $uid",
+    ".write": "auth != null && (auth.uid === $uid || root.child('admins').child(auth.uid).exists() === true)",
     "name": {
      ".validate": "newData.isString() && newData.val().length <= 80"
     },
@@ -278,6 +281,7 @@
   "views": {
    ".read": true,
    "$sid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$pid": {
      ".write": "auth != null",
      ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
@@ -304,7 +308,7 @@
    ],
    "$id": {
     ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || data.child('uid').val() === auth.uid)",
-    ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+    ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child(data.child('sid').val()).exists()))",
     ".validate": "newData.hasChildren(['sid', 'pid', 'price', 'uid', 'ts']) && newData.child('price').isNumber() && newData.child('price').val() > 0 && newData.child('price').val() <= 10000000 && newData.child('sid').isString() && newData.child('sid').val().length <= 80 && newData.child('pid').isString() && newData.child('pid').val().length <= 80 && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000 && (!newData.hasChild('status') || newData.child('status').val() === 'accepted' || newData.child('status').val() === 'dismissed') && (!newData.hasChild('acceptedAt') || (newData.child('acceptedAt').isNumber() && newData.child('acceptedAt').val() <= now + 60000)) && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && !newData.hasChild('status')) || (data.exists() && (root.child('stores').child(data.child('sid').val()).child('owner').val() === auth.uid || newData.child('status').val() === data.child('status').val())))"
    }
   },
@@ -325,7 +329,7 @@
    "rankClaims": {
     "$rank": {
      ".read": "auth != null && (root.child('admins').child(auth.uid).exists() === true || data.child('uid').val() === auth.uid)",
-     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists() && newData.child('uid').val() === auth.uid))",
+     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (auth.token.firebase.sign_in_provider !== 'anonymous' && !data.exists() && newData.child('uid').val() === auth.uid) || (!newData.exists() && data.child('uid').val() === auth.uid && !root.child('stores').child(data.child('sid').val()).exists()))",
      ".validate": "root.child('admins').child(auth.uid).exists() === true || (newData.child('rank').isNumber() && '' + newData.child('rank').val() === $rank && newData.child('rank').val() === root.child('meta').child('storeCounter').val() && newData.child('sid').isString() && root.child('stores').child(newData.child('sid').val()).child('owner').val() === auth.uid && root.child('stores').child(newData.child('sid').val()).child('tierRank').val() === newData.child('rank').val())"
     }
    }
@@ -342,6 +346,7 @@
   "store_followers": {
    "$sid": {
     ".read": true,
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$uid": {
      ".write": "auth != null && auth.uid === $uid",
      ".validate": "newData.isBoolean()"
@@ -360,6 +365,7 @@
   "stats": {
    "$sid": {
     ".read": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$field": {
      ".write": "auth != null",
      ".validate": "newData.isNumber() && (data.exists() ? newData.val() === data.val() + 1 : newData.val() === 1)"
@@ -377,6 +383,7 @@
   },
   "product_watchers": {
    "$sid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($sid).exists()))",
     "$pid": {
      ".read": "auth != null && (root.child('stores').child($sid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
      "$uid": {
@@ -418,9 +425,10 @@
   },
   "referrals": {
    "$inviterSid": {
+    ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($inviterSid).exists()))",
     "$inviteeSid": {
      ".read": "auth != null && (root.child('stores').child($inviterSid).child('owner').val() === auth.uid || root.child('stores').child($inviteeSid).child('owner').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && newData.child('inviteeUid').val() === auth.uid) || (data.exists() && newData.exists() && root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && data.child('status').val() === 'pending' && newData.child('status').val() === 'credited'))",
+     ".write": "auth != null && (root.child('admins').child(auth.uid).exists() === true || (!data.exists() && root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && newData.child('inviteeUid').val() === auth.uid) || (data.exists() && newData.exists() && root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && data.child('status').val() === 'pending' && newData.child('status').val() === 'credited') || (!newData.exists() && !root.child('stores').child($inviteeSid).exists()))",
      ".validate": "newData.hasChildren(['inviterUid', 'inviteeUid', 'status', 'ts']) && $inviterSid !== $inviteeSid && newData.child('inviterUid').val() === root.child('stores').child($inviterSid).child('owner').val() && newData.child('inviteeUid').val() === root.child('stores').child($inviteeSid).child('owner').val() && newData.child('inviterUid').val() !== newData.child('inviteeUid').val() && root.child('stores').child($inviterSid).child('testStore').val() !== true && root.child('stores').child($inviteeSid).child('testStore').val() !== true && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'credited' || newData.child('status').val() === 'revoked') && (root.child('admins').child(auth.uid).exists() === true || !data.exists() || (newData.child('inviterUid').val() === data.child('inviterUid').val() && newData.child('inviteeUid').val() === data.child('inviteeUid').val() && newData.child('ts').val() === data.child('ts').val())) && (newData.child('ts').val() === data.child('ts').val() || (newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000)) && (root.child('stores').child($inviterSid).child('phone').val() === null || root.child('stores').child($inviteeSid).child('phone').val() === null || root.child('stores').child($inviterSid).child('phone').val() !== root.child('stores').child($inviteeSid).child('phone').val() || root.child('stores').child($inviteeSid).child('branchOf').val() === $inviterSid) && (root.child('stores').child($inviteeSid).child('branchOf').val() === $inviterSid || root.child('stores').child($inviterSid).child('location').child('lat').val() === null || root.child('stores').child($inviteeSid).child('location').child('lat').val() === null || ((root.child('stores').child($inviterSid).child('location').child('lat').val() - root.child('stores').child($inviteeSid).child('location').child('lat').val() >= 0 ? root.child('stores').child($inviterSid).child('location').child('lat').val() - root.child('stores').child($inviteeSid).child('location').child('lat').val() : root.child('stores').child($inviteeSid).child('location').child('lat').val() - root.child('stores').child($inviterSid).child('location').child('lat').val()) > 0.00027) || ((root.child('stores').child($inviterSid).child('location').child('lng').val() - root.child('stores').child($inviteeSid).child('location').child('lng').val() >= 0 ? root.child('stores').child($inviterSid).child('location').child('lng').val() - root.child('stores').child($inviteeSid).child('location').child('lng').val() : root.child('stores').child($inviteeSid).child('location').child('lng').val() - root.child('stores').child($inviterSid).child('location').child('lng').val()) > 0.00027))"
     }
    }
@@ -428,7 +436,7 @@
   "referral_credits": {
    "$inviteeSid": {
     ".read": "auth != null && (root.child('stores').child($inviteeSid).child('owner').val() === auth.uid || data.child('inviterUid').val() === auth.uid || root.child('admins').child(auth.uid).exists() === true)",
-    ".write": "auth != null && ((root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && !data.exists()) || root.child('admins').child(auth.uid).exists() === true)",
+    ".write": "auth != null && ((root.child('stores').child($inviteeSid).child('owner').val() === auth.uid && !data.exists()) || root.child('admins').child(auth.uid).exists() === true || (!newData.exists() && !root.child('stores').child($inviteeSid).exists()))",
     ".validate": "newData.hasChildren(['inviterSid', 'inviterUid', 'ts']) && root.child('stores').child($inviteeSid).child('referredBy').val() === newData.child('inviterSid').val() && root.child('stores').child(newData.child('inviterSid').val()).child('owner').val() === newData.child('inviterUid').val() && newData.child('inviterUid').val() !== auth.uid && root.child('stores').child($inviteeSid).child('testStore').val() !== true && root.child('stores').child(newData.child('inviterSid').val()).child('testStore').val() !== true && root.child('referrals').child(newData.child('inviterSid').val()).child($inviteeSid).exists() === true && newData.child('ts').isNumber() && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() >= now - 86400000"
    }
   },

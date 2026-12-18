@@ -152,9 +152,8 @@ export function initMap() {
   // resize refits must not yank the map back.
   map.on('dragstart', () => { userMoved = true; cancelSettle(); });
   L.control.zoom({ position: 'bottomright' }).addTo(map);
-  const scaleCtl = L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
-  // Scale label must read «3 km» even in RTL (screenshot showed «km 3»).
-  scaleCtl.getContainer()?.setAttribute('dir', 'ltr');
+  // Round 26 (Lotfi): no scale control — «300 m» chrome removed.
+  // The attribution pill stays (ODbL) but shrinks to a whisper.
   // Container resizes Leaflet cannot see by itself: mobile keyboard
   // (visualViewport), rotation, browser chrome show/hide. Re-measure and
   // re-frame; without this the tile pane keeps the old size (grey void).
