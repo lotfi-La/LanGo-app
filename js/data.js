@@ -95,6 +95,51 @@ export function loadFromCache() {
 }
 export function clearCache() { localStorage.removeItem(CACHE_KEY); }
 
+/* ── REST-first reads (round 25) ──
+   Root cause (Lotfi live, 18 Dec 2026): on his 4G network the
+   Firebase SDK's WebSocket transport hangs — get() promises never
+   settle, so community cards, the account header and store
+   products sat on skeletons forever (products hit the 8s race →
+   «Data loading error»). Plain HTTPS REST reads to the same RTDB
+   return in ~0.3s. Public reads therefore go REST-first (no auth
+   token — the rules allow unauthenticated reads on these nodes);
+   the SDK stays as a bounded fallback for auth-scoped nodes
+   (private-group members/posts answer 401 to anonymous REST).
+   Every path is time-bounded: nothing here may hang a skeleton. */
+export const REST_TIMEOUT_MS = 3000;
+export async function restGet(path, { timeoutMs = REST_TIMEOUT_MS, retries = 1, shallow = false } = {}) {
+  const url = `${FIREBASE_CONFIG.databaseURL}/${path}.json${shallow ? '?shallow=true' : ''}`;
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const r = await fetch(url, ctrl ? { signal: ctrl.signal } : undefined);
+      if (!r.ok) {
+        const err = new Error(`REST ${r.status} ${path}`);
+        err.status = r.status;
+        throw err;
+      }
+      return await r.json(); // may legitimately be null (empty node)
+    } catch (e) {
+      lastErr = e;
+      // HTTP answers (401/403/404…) are definitive — only transport
+      // failures and timeouts earn the single retry.
+      if (e && e.status) break;
+    } finally { if (timer) clearTimeout(timer); }
+  }
+  throw lastErr || new Error(`REST failed ${path}`);
+}
+/* Race a promise against a hard deadline so a hung transport can
+   never pin a skeleton: rejects with Error('timeout') after ms. */
+export function withTimeout(promise, ms, label = 'timeout') {
+  let timer = null;
+  return Promise.race([
+    Promise.resolve(promise).finally(() => { if (timer) clearTimeout(timer); }),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(label)), ms); })
+  ]);
+}
+
 /* ── group deletion (shared, unit-testable) ──
  * Order matters: the community rules reference groups/$gid (owner /
  * members / privacy). Deleting the group first makes the community
@@ -177,9 +222,21 @@ class FirebaseData {
     }
     return { stores, queries: q, fetched: f };
   }
+  /* REST-first public read with a bounded SDK fallback (round 25).
+     REST budget: 3s + one 3s retry; SDK fallback raced at 2s — the
+     whole read settles within ~8s even when both transports stall,
+     so callers can always leave their skeleton state. */
+  async _restFirst(path, sdkFn, { shallow = false } = {}) {
+    try { return await restGet(path, { shallow }); }
+    catch { /* fall through to the SDK */ }
+    return withTimeout(sdkFn(), 2000);
+  }
   async getStore(id) {
-    const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
-    return s.exists() ? s.val() : null;
+    const v = await this._restFirst(`stores/${id}`, async () => {
+      const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
+      return s.exists() ? s.val() : null;
+    });
+    return v || null;
   }
   /* Admin pagination: bounded pages by key — never one full-tree read. */
   async getStoresPage(afterKey = null, limit = 100) {
@@ -230,9 +287,12 @@ class FirebaseData {
     return { count: seen.size, capped };
   }
   async getProducts(storeId) {
-    const { ref, get } = this.D;
-    const s = await get(ref(this.db, `products/${storeId}`));
-    return s.val() || {};
+    const v = await this._restFirst(`products/${storeId}`, async () => {
+      const { ref, get } = this.D;
+      const s = await get(ref(this.db, `products/${storeId}`));
+      return s.val() || {};
+    });
+    return v || {};
   }
   /* Photo split (round 19): the store record keeps only a ≤12KB
      thumb; the full photo goes to photos/<sid> and loads on demand.
@@ -1000,9 +1060,12 @@ class FirebaseData {
     });
   }
   async getRatings(storeId) {
-    const { ref, get } = this.D;
-    const s = await get(ref(this.db, `ratings/${storeId}`));
-    return s.exists() ? s.val() : {};
+    const v = await this._restFirst(`ratings/${storeId}`, async () => {
+      const { ref, get } = this.D;
+      const s = await get(ref(this.db, `ratings/${storeId}`));
+      return s.exists() ? s.val() : {};
+    });
+    return v || {};
   }
   async setRating(storeId, uid, data) {
     const me = await this.ensureAuth(); // rules: ratings/$sid/$uid requires auth.uid === $uid
@@ -1017,12 +1080,20 @@ class FirebaseData {
       { seller_reply: reply, seller_reply_ts: Date.now() });
   }
   async getGroupCount(gid) {
-    const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
-    return s.exists() ? Object.keys(s.val()).length : 0;
+    // Shallow REST returns child keys only — the count without the
+    // payload; private groups 401 anonymously and fall back to SDK.
+    const v = await this._restFirst(`community/${gid}`, async () => {
+      const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
+      return s.exists() ? s.val() : {};
+    }, { shallow: true });
+    return Object.keys(v || {}).length;
   }
   async loadPosts(gid) {
-    const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
-    const posts = s.val() || {};
+    const v = await this._restFirst(`community/${gid}`, async () => {
+      const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
+      return s.val() || {};
+    });
+    const posts = v || {};
     return Object.entries(posts).map(([id, p]) => ({ id, ...p })).sort((a, b) => b.ts - a.ts);
   }
   async addPost(gid, data) {
@@ -1108,18 +1179,26 @@ class FirebaseData {
      metadata + a denormalized memberCount. */
   async getGroups() {
     const { ref, get } = this.D;
-    const s = await get(ref(this.db, 'groups'));
-    const groups = s.exists() ? s.val() : {};
+    // Round 25: the groups node is public metadata — REST-first.
+    // Membership subreads stay SDK (auth-scoped) but each is raced
+    // at 2s so a stalled transport degrades to memberCount-only
+    // cards instead of pinning the whole grid on skeletons.
+    const base = await this._restFirst('groups', async () => {
+      const s = await get(ref(this.db, 'groups'));
+      return s.exists() ? s.val() : {};
+    });
+    const groups = base || {};
     const me = this.auth?.currentUser?.uid;
+    const boundedGet = path => withTimeout(get(ref(this.db, path)), 2000).catch(() => null);
     await Promise.all(Object.entries(groups).map(async ([gid, g]) => {
-      const ms = await get(ref(this.db, `group_members/${gid}`)).catch(() => null);
+      const ms = await boundedGet(`group_members/${gid}`);
       if (ms?.exists()) g.members = ms.val();
       else if (me) {
-        const mine = await get(ref(this.db, `group_members/${gid}/${me}`)).catch(() => null);
+        const mine = await boundedGet(`group_members/${gid}/${me}`);
         if (mine?.exists()) g.members = { [me]: true };
       }
       if (g.owner === me || this._isAdminCache) {
-        const jr = await get(ref(this.db, `group_join_requests/${gid}`)).catch(() => null);
+        const jr = await boundedGet(`group_join_requests/${gid}`);
         if (jr?.exists()) g.joinRequests = jr.val();
       }
     }));
@@ -1205,14 +1284,15 @@ class FirebaseData {
   }
   async getAllPosts(gids) {
     // Per-group reads: private groups' posts are members-only in the rules,
-    // so a root read of /community is no longer permitted.
-    const ids = gids || Object.keys(await this.getGroups().catch(() => ({})));
+    // so a root read of /community is no longer permitted. Round 25:
+    // each group loads through loadPosts (REST-first, bounded), so one
+    // stalled group can no longer hang the whole feed / account badges.
+    const ids = gids || Object.keys(await withTimeout(this.getGroups(), 8000).catch(() => ({})));
     const out = [];
     await Promise.all(ids.map(async gid => {
       try {
-        const s = await this.D.get(this.D.ref(this.db, `community/${gid}`));
-        const posts = s.val() || {};
-        for (const [id, p] of Object.entries(posts)) out.push({ gid, id, ...p });
+        const posts = await this.loadPosts(gid);
+        for (const p of posts) out.push({ gid, ...p });
       } catch { /* private group the user cannot read */ }
     }));
     return out.sort((a, b) => b.ts - a.ts);

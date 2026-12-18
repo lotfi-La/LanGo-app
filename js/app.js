@@ -4,11 +4,11 @@ import { S, emit, on, storeThumb } from './state.js';
 import { $, $$, esc, safeId, toast, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
 import { t, setLang, curLang, saveErrText, fmtCur } from './i18n.js';
 import { CITIES, DEMO, APP_VERSION } from './config.js';
-import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
+import { Data, saveToCache, loadFromCache, clearCache, restGet, withTimeout } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
 import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, renderPins, getMap, updateLocUI, flyToStore } from './map.js';
-import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer } from './stores.js';
+import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist, syncWatchlistFromServer } from './compare.js';
 import { initFeatures20, claimReviewPoint, claimPendingPoints, renderPointsCard } from './features20.js';
 import { initAutocomplete } from './autocomplete.js';
@@ -17,7 +17,7 @@ import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
 import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
-if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, state: null, swipe: null, features: null }; // test hook (demo only)
+if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, restGet, withTimeout, renderDrawerProducts, ensureProducts, cachedProducts, loadViewportStores, renderGroups, renderAccount, state: null, swipe: null, features: null }; // test hook (demo only)
 if (DEMO) import('./state.js').then(m => { window.__lango.state = m; });
 if (DEMO) import('./match.js').then(m => { window.__lango.match = m; });
 
@@ -167,23 +167,28 @@ function renderSettings() {
   const ver = $('app-version'); if (ver) ver.textContent = APP_VERSION;
 }
 
-/* ── account sheet ── */
+/* ── account sheet ──
+   Round 25: the header paints synchronously from local state; the
+   activity badges (which need every group's posts) load behind it
+   with an 8s bound. Before, renderAccount awaited getAllPosts()
+   before painting anything — on a stalled transport the account
+   header sat on its skeleton forever (Lotfi live, 18 Dec 2026). */
 async function renderAccount() {
   const el = $('account-user');
-  let badges = '';
-  try {
-    const posts = await Data.getAllPosts();
-    const b = badgesFor(getUserId(), posts);
-    badges = b.length ? `<div style="margin-top:5px">${b.map(x => `<span class="user-badge">${esc(x)}</span>`).join(' ')}</div>` : '';
-  } catch { /* ignore */ }
   el.innerHTML = S.user
     ? `<span class="post-avatar">${esc(S.user.email.charAt(0).toUpperCase())}</span>
-       <span style="flex:1"><b>${esc(S.user.email)}</b><br><span class="sheet-sub">${t.sellerArea}</span>${badges}</span>`
+       <span style="flex:1"><b>${esc(S.user.email)}</b><br><span class="sheet-sub">${t.sellerArea}</span><span id="account-badges"></span></span>`
     : `<span class="post-avatar">${esc(getAlias().charAt(0).toUpperCase())}</span>
-       <span style="flex:1"><b>${esc(getAlias())}</b><br><span class="sheet-sub">${t.anonNote}</span>${badges}</span>`;
+       <span style="flex:1"><b>${esc(getAlias())}</b><br><span class="sheet-sub">${t.anonNote}</span><span id="account-badges"></span></span>`;
   $('menu-fav-n').textContent = S.favorites.length || '';
   // Round 20: contributor points card + sweep newly-accepted claims.
   claimPendingPoints().then(() => renderPointsCard()).catch(() => {});
+  try {
+    const posts = await withTimeout(Data.getAllPosts(), 8000);
+    const b = badgesFor(getUserId(), posts);
+    const slot = $('account-badges');
+    if (slot && b.length) slot.innerHTML = `<div style="margin-top:5px">${b.map(x => `<span class="user-badge">${esc(x)}</span>`).join(' ')}</div>`;
+  } catch { /* badges are decoration — the header already stands */ }
 }
 
 /* ── product request (spec P3) ── */

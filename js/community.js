@@ -8,7 +8,7 @@ import { S, emit, on } from './state.js';
 import { $, $$, esc, bdi, num, safeImg, toast, timeSince, exactDate, postsText, getUserId, getAlias, processImageFile, shareText, starsHTML } from './utils.js';
 import { t, curLang, catLabel, saveErrText } from './i18n.js';
 import { heartPop } from './motion.js';
-import { Data } from './data.js';
+import { Data, withTimeout } from './data.js';
 import { openSheet, closeSheet, showScreen, setTab, buildStars, emptyState, setBusy, skeletonCards } from './ui.js';
 import { flyToStore, startNavigation } from './map.js';
 import { pickAndProcessImage } from './image-editor.js';
@@ -28,15 +28,32 @@ const groupIcon = g => icon(groupIconName(g?.icon));
 const uid = () => Data.authUid() || S.user?.uid || getUserId();
 const isAdmin = () => !!S.isAdmin; // cached from RTDB admins/<uid> at sign-in (Data.isAdmin)
 
-/* ── groups merging: official seeds + user-created ── */
-export async function loadGroups() {
-  const custom = await Data.getGroups().catch(() => ({}));
+/* ── groups merging: official seeds + user-created ──
+   Round 25: official seeds are local config — they paint instantly
+   and never wait on the network. User-created groups merge in when
+   their (bounded) fetch lands; a failure surfaces an error card
+   with Retry instead of the old behaviour (await the SDK get()
+   before painting anything → skeleton forever on a stalled
+   transport, Lotfi live 18 Dec 2026). */
+let groupsLoadError = false;
+function seedGroups() {
   S.groups = {};
   for (const g of GROUPS) S.groups[g.id] = { id: g.id, icon: g.icon, name: t.groups[g.id][0], desc: t.groups[g.id][1], official: true, owner: null, members: {} };
-  for (const [gid, g] of Object.entries(custom)) S.groups[gid] = { id: gid, ...g, official: false };
-  S.myGroups = new Set(Object.values(S.groups)
+  refreshMyGroups();
+}
+function refreshMyGroups() {
+  S.myGroups = new Set(Object.values(S.groups || {})
     .filter(g => g.owner === uid() || (g.members && g.members[uid()]) || g.official && localStorage.getItem(`lango_joined_${g.id}`))
     .map(g => g.id));
+}
+export async function loadGroups() {
+  if (!Object.keys(S.groups || {}).length) seedGroups();
+  try {
+    const custom = await withTimeout(Data.getGroups(), 8000);
+    for (const [gid, g] of Object.entries(custom || {})) S.groups[gid] = { id: gid, ...g, official: false };
+    groupsLoadError = false;
+  } catch { groupsLoadError = true; }
+  refreshMyGroups();
   return S.groups;
 }
 const memberCount = g => g.memberCount ?? Object.keys(g.members || {}).length;
@@ -47,17 +64,27 @@ const myRequest = g => !!(g.joinRequests && g.joinRequests[uid()]);
 
 export async function renderGroups() {
   const grid = $('groups-grid'); if (!grid) return;
-  if (!Object.keys(S.groups || {}).length) grid.innerHTML = skeletonCards(3);
+  // Seeds first: the grid is never a skeleton waiting on the network.
+  if (!Object.keys(S.groups || {}).length) { seedGroups(); paintGroups(grid); }
   await loadGroups();
   renderMostMentioned();
+  paintGroups(grid);
+}
+function paintGroups(grid) {
   const list = Object.values(S.groups).filter(g => S.commTab === 'explore'
     ? !(isPrivate(g) && !isMember(g))   // private groups stay out of Explore (Facebook-style)
     : isMember(g));
+  // Round 25 error surface: custom-group load failed → say so, with
+  // a retry, above whatever is already painted (official seeds).
+  const errCard = groupsLoadError
+    ? `<div class="load-error-card" id="groups-load-error">${icon('x-circle')} <span>${esc(t.loadErr)}</span> <button class="btn-soft small" id="btn-groups-retry">${esc(t.retryLoad)}</button></div>`
+    : '';
   if (!list.length) {
-    grid.innerHTML = emptyState('users', t.noMyGroups, t.noMyGroupsSub);
+    grid.innerHTML = errCard + emptyState('users', t.noMyGroups, t.noMyGroupsSub);
+    $('btn-groups-retry')?.addEventListener('click', () => renderGroups());
     return;
   }
-  grid.innerHTML = list.map(g => `
+  grid.innerHTML = errCard + list.map(g => `
     <div class="group-card" data-group="${esc(g.id)}" role="button" tabindex="0">
       ${g.cover ? `<img class="group-cover" src="${esc(safeImg(g.cover))}" alt="">` : ''}
       <span class="group-ico">${groupIcon(g)}</span>
@@ -74,18 +101,22 @@ export async function renderGroups() {
         ${g.official ? '' : `<button class="btn-join ${esc(isMember(g) ? 'joined' : '')}" data-join="${esc(g.id)}">${joinLabel(g)}</button>`}
       </span>
     </div>`).join('');
-  await Promise.all(list.map(async g => {
+  $('btn-groups-retry')?.addEventListener('click', () => renderGroups());
+  // Post counts fill in behind the cards; each read is bounded and
+  // a failure clears the «…» placeholder instead of leaving it.
+  list.forEach(async g => {
+    const el = $(`gc-${g.id}`);
     try {
-      const n = await Data.getGroupCount(g.id);
-      const el = $(`gc-${g.id}`); if (el) el.textContent = postsText(n, curLang);
-    } catch { /* ignore */ }
-  }));
+      const n = await withTimeout(Data.getGroupCount(g.id), 4000);
+      if (el && document.contains(el)) el.textContent = postsText(n, curLang);
+    } catch { if (el && document.contains(el)) el.textContent = ''; }
+  });
 }
 
 async function renderMostMentioned() {
   const box = $('most-mentioned');
   try {
-    allPostsCache = await Data.getAllPosts(Object.values(S.groups).filter(g => !isPrivate(g) || isMember(g)).map(g => g.id));
+    allPostsCache = await withTimeout(Data.getAllPosts(Object.values(S.groups).filter(g => !isPrivate(g) || isMember(g)).map(g => g.id)), 8000);
     const weekAgo = Date.now() - 7 * 86400000;
     const counts = {};
     for (const p of allPostsCache) if (p.storeId && p.ts >= weekAgo) counts[p.storeId] = (counts[p.storeId] || 0) + 1;
@@ -151,9 +182,11 @@ export async function openGroup(gid) {
     $('posts-list').innerHTML = emptyState('lock', t.privateLocked, g.rules ? '' : '');
     return;
   }
-  $('posts-list').innerHTML = `<div class="spinner"></div>`;
+  $('posts-list').innerHTML = skeletonCards(3);
   try {
-    const posts = await Data.loadPosts(gid);
+    // Round 25: bounded — a stalled transport lands on the error
+    // state with Retry within 8s, never an endless spinner.
+    const posts = await withTimeout(Data.loadPosts(gid), 8000);
     S.postsShown = POSTS_PAGE;
     renderPosts(posts);
   } catch {

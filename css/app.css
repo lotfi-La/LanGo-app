@@ -670,6 +670,9 @@ body:has(#install-banner:not([hidden])) .update-banner{bottom:calc(var(--nav-h) 
 .skel-thumb{width:56px;height:56px;border-radius:12px;flex-shrink:0}
 .skel-line{height:13px;margin-bottom:7px}
 .skel-line.short{width:55%}
+/* Round 25: bounded-load error surface (replaces endless skeletons) */
+.load-error-card{display:flex;align-items:center;gap:9px;background:var(--surface);border:1.5px solid var(--border-2);border-radius:var(--r-md);padding:11px 13px;margin-bottom:11px;color:var(--text);font-weight:700;font-size:13.5px;grid-column:1/-1}
+.load-error-card span{flex:1}
 .empty{text-align:center;padding:30px 16px;color:var(--muted)}
 .empty .big{font-size:44px;margin-bottom:8px}
 .empty .ttl{font-size:14.5px;font-weight:800;color:var(--text)}

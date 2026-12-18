@@ -6,7 +6,7 @@ import { staggerIn, heartPop } from './motion.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
 import { icon } from './icons.js';
 import { matchName, sameProduct } from './match.js';
-import { Data, saveProdToCache, loadFromCache, saveToCache } from './data.js';
+import { Data, saveProdToCache, loadFromCache, saveToCache, withTimeout } from './data.js';
 import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap, fitStores, fitStoreIds, startNavigation, refreshMapAndRefit } from './map.js';
 import { addToBasket, isInBasket, basketQty, setBasketQty, toggleWatch, isWatching, checkWatchlist } from './compare.js';
@@ -192,8 +192,11 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
   S.viewportLoading = true;
   renderStoreList();
   try {
-    const { stores } = await Data.getStoresInCells(missing, bounds);
+    // Round 25: bounded — a stalled SDK transport must land on the
+    // list's error state within 8s, not pin its skeleton forever.
+    const { stores } = await withTimeout(Data.getStoresInCells(missing, bounds), 8000);
     if (seq !== viewportSeq) return 0; // a newer viewport superseded this load
+    S.viewportLoadError = false;
     for (const c of missing) S.loadedCells.set(c, Date.now());
     let added = 0;
     for (const [id, s] of Object.entries(stores)) { if (!S.stores[id]) added++; S.stores[id] = s; }
@@ -230,6 +233,8 @@ export async function loadViewportStores({ force = false, expand = 0 } = {}) {
     return added;
   } catch {
     S.viewportLoading = false;
+    S.viewportLoadError = true;
+    lastListSig = ''; // force the error state to paint
     renderStoreList();
     return 0;
   }
@@ -582,7 +587,16 @@ export function renderStoreList() {
   const sig = baseSig + '|' + listShown;
   if (sig === lastListSig && list.children.length) return;
   lastListSig = sig;
-  if (!Object.keys(S.stores).length || (S.viewportLoading && !ids.length)) { list.innerHTML = skeletonCards(4); return; }
+  if (!Object.keys(S.stores).length || (S.viewportLoading && !ids.length)) {
+    // Round 25: a failed/timed-out viewport load shows an error
+    // with Retry — the skeleton is only for loads still in flight.
+    if (S.viewportLoadError && !S.viewportLoading) {
+      list.innerHTML = emptyState('x-circle', t.loadErr, '',
+        `<br><button class="btn-soft" id="btn-stores-retry">${t.retryLoad}</button>`);
+      $('btn-stores-retry')?.addEventListener('click', () => { S.viewportLoadError = false; loadViewportStores({ force: true }).catch(() => {}); });
+    } else list.innerHTML = skeletonCards(4);
+    return;
+  }
   if (!ids.length) {
     const sub = norm(S.filters.q)
       ? (t.searchNoMatchSub ?? (curLang === 'ar' ? 'لا توجد محلات أو منتجات مطابقة — امسح البحث لعرض كل المحلات' : 'No matching stores or products — clear the search to see all stores'))
@@ -624,6 +638,26 @@ export function renderStoreList() {
   $('btn-list-more')?.addEventListener('click', () => { listShown += LIST_PAGE; lastListSig = ''; renderStoreList(); });
   staggerIn(list.querySelectorAll('.store-card'));
   refreshEmptyHint();
+  schedulePrefetch(ids.slice(0, 10));
+}
+/* Round 25 prefetch: the first rendered stores' products load at
+   idle time so opening one is instant. In-flight dedupe in
+   ensureProducts makes this free when the viewport loader or a
+   tap already asked; concurrency stays low (2) so prefetch never
+   competes with the user's own navigation. */
+let prefetchScheduled = false;
+function schedulePrefetch(ids) {
+  const todo = (ids || []).filter(id => S.stores[id] && !S.productsLoadedFor.has(id));
+  if (!todo.length || prefetchScheduled) return;
+  prefetchScheduled = true;
+  const run = () => {
+    prefetchScheduled = false;
+    let ix = 0;
+    const worker = async () => { while (ix < todo.length) { const id = todo[ix++]; await ensureProducts(id).catch(() => {}); } };
+    Promise.all([worker(), worker()]).then(() => { renderOffers(); }).catch(() => {});
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2500 });
+  else setTimeout(run, 350);
 }
 export function renderCatRow() {
   const grid = $('f-cat-grid'); if (!grid) return;
@@ -671,27 +705,38 @@ export function renderOffers() {
   }).join('');
 }
 
-/* ── Products loading ── */
+/* ── Products loading ──
+   Round 25: one in-flight fetch per store (prefetch, viewport
+   badges and the drawer share it), an 8s hard bound, and a
+   cache-first read for instant drawer opens. */
+const productsInFlight = new Map(); // storeId -> Promise<products>
+export function cachedProducts(storeId) {
+  if (S.productsCache[storeId]) return S.productsCache[storeId];
+  const cached = loadFromCache();
+  return cached?.products?.[storeId] || null;
+}
 export async function ensureProducts(storeId, { force = false } = {}) {
   if (!force && S.productsCache[storeId]) { S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
-  if (!navigator.onLine) {
-    const cached = loadFromCache();
-    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
-  }
-  try {
-    const prods = await Promise.race([
-      Data.getProducts(storeId),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))
-    ]);
-    S.productsCache[storeId] = prods;
-    S.productsLoadedFor.add(storeId);
-    saveProdToCache(storeId, prods);
-    return prods;
-  } catch {
-    const cached = loadFromCache();
-    if (cached?.products?.[storeId]) { S.productsCache[storeId] = cached.products[storeId]; S.productsLoadedFor.add(storeId); return S.productsCache[storeId]; }
-    throw new Error('load');
-  }
+  if (productsInFlight.has(storeId)) return productsInFlight.get(storeId);
+  const run = (async () => {
+    if (!navigator.onLine) {
+      const cached = cachedProducts(storeId);
+      if (cached) { S.productsCache[storeId] = cached; S.productsLoadedFor.add(storeId); return cached; }
+    }
+    try {
+      const prods = await withTimeout(Data.getProducts(storeId), 8000);
+      S.productsCache[storeId] = prods;
+      S.productsLoadedFor.add(storeId);
+      saveProdToCache(storeId, prods);
+      return prods;
+    } catch {
+      const cached = cachedProducts(storeId);
+      if (cached) { S.productsCache[storeId] = cached; S.productsLoadedFor.add(storeId); return cached; }
+      throw new Error('load');
+    } finally { productsInFlight.delete(storeId); }
+  })();
+  productsInFlight.set(storeId, run);
+  return run;
 }
 /* Bounded per-store product loading (round 17 — replaces the old
    whole-products-tree download). Concurrency-capped; already-loaded
@@ -761,21 +806,33 @@ export async function openDrawer(storeId) {
   $('d-offers-toggle').classList.remove('on');
   renderDrawerHeader(s);
   $('d-total').textContent = '–'; $('d-avail').textContent = '–'; $('d-offers-n').textContent = '–';
-  $('d-products').innerHTML = skeletonCards(3);
   $('d-cats').innerHTML = '';
   openSheet('store-drawer');
   emit('filters:changed');
   loadDrawerRating(storeId);
-  try {
-    S.drawerProducts = await ensureProducts(storeId, { force: true });
-    if (S.drawerStoreId !== storeId) return;
+  // Round 25 cache-first: known products paint instantly; the
+  // network refresh lands behind them and re-renders only when
+  // something actually changed. No cache → skeleton, bounded by
+  // ensureProducts' 8s deadline, then the error state below.
+  const cached = cachedProducts(storeId);
+  const paintFrom = prods => {
+    S.drawerProducts = prods;
     // Arrived from a global product search: pre-fill the drawer search so
     // the matched product is what the user sees first.
     const gq = S.filters.q.trim();
-    if (gq && Object.values(S.drawerProducts).some(p => matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, norm(gq))))
+    if (gq && Object.values(prods).some(p => matchesQuery(`${p.name || ''} ${p.specs?.brand || ''} ${p.barcode || ''}`, norm(gq))))
       $('d-search').value = gq;
     renderDrawerProducts();
+  };
+  if (cached) paintFrom(cached);
+  else $('d-products').innerHTML = skeletonCards(3);
+  try {
+    const fresh = await ensureProducts(storeId, { force: true });
+    if (S.drawerStoreId !== storeId) return;
+    if (!cached || JSON.stringify(fresh) !== JSON.stringify(cached)) paintFrom(fresh);
   } catch {
+    if (S.drawerStoreId !== storeId) return;
+    if (cached) return; // stale-but-real products stay on screen
     $('d-products').innerHTML = emptyState('x-circle', t.loadErr, '',
       `<br><button class="btn-soft" id="btn-drawer-retry">${t.retryLoad}</button>`);
     $('btn-drawer-retry')?.addEventListener('click', () => openDrawer(storeId));
@@ -956,9 +1013,9 @@ export function searchAllStores(q) {
   // slide has settled (timers inside refreshMapAndRefit, animation×0 safe).
   refreshMapAndRefit(false);
 }
+let drawerRenderToken = 0; // round 25: supersedes stale progressive-render chunks
 export function renderDrawerProducts() {
-  const prods = Object.entries(S.drawerProducts).map(([id, p]) => ({ id, ...p }));
-  const rawQ = $('d-search').value.trim();
+  const prods = Object.entries(S.drawerProducts).map(([id, p]) => ({ id, ...p }));  const rawQ = $('d-search').value.trim();
   const q = norm(rawQ);
   // The «found elsewhere» hint uses loaded-region products + product_names;
   // ensure this region's products in the background, then re-render once.
@@ -984,11 +1041,17 @@ export function renderDrawerProducts() {
   const avail = rest.filter(p => p.in_stock && !isUnpriced(p));
   const out = rest.filter(p => !p.in_stock && !isUnpriced(p));
   const unpriced = rest.filter(isUnpriced);
+  // Round 25 progressive render: section shells paint at once, the
+  // first 12 cards render immediately, the rest append in chunks
+  // of 12 on timers (animation-scale ×0 safe — no rAF dependence
+  // for correctness, rAF only paces the chunks). A render token
+  // stops stale chunks when the drawer re-renders mid-append.
+  const sections = [];
+  if (pinned.length) sections.push({ wrap: '', items: pinned });
+  if (avail.length) sections.push({ wrap: `<div class="sec-title">${t.availSec(avail.length)}</div>`, items: avail });
+  if (out.length) sections.push({ wrap: `<div class="sec-out"><div class="sec-title">${t.outSec(out.length)}</div>`, close: '</div>', items: out });
+  if (unpriced.length) sections.push({ wrap: `<div class="sec-unpriced"><div class="sec-title">${esc(t.unpricedSection)} <span class="num" dir="ltr">(${unpriced.length})</span></div>`, close: '</div>', items: unpriced });
   let html = '';
-  if (pinned.length) html += `<div class="prods-list">${pinned.map(prodCardHTML).join('')}</div>`;
-  if (avail.length) html += `<div class="sec-title">${t.availSec(avail.length)}</div><div class="prods-list">${avail.map(prodCardHTML).join('')}</div>`;
-  if (out.length) html += `<div class="sec-out"><div class="sec-title">${t.outSec(out.length)}</div><div class="prods-list">${out.map(prodCardHTML).join('')}</div></div>`;
-  if (unpriced.length) html += `<div class="sec-unpriced"><div class="sec-title">${esc(t.unpricedSection)} <span class="num" dir="ltr">(${unpriced.length})</span></div><div class="prods-list">${unpriced.map(prodCardHTML).join('')}</div></div>`;
   if (!filtered.length) {
     if (q) {
       // In-store dead end (round-10 defect: «Bifa» inside «New»): offer the
@@ -1003,9 +1066,37 @@ export function renderDrawerProducts() {
         `<br><button class="btn-primary small" id="btn-search-all-stores">${icon('search')} ${esc(btn)}</button>`);
     } else html = emptyState('search', t.noResults, t.noResultsSub);
   }
-  $('d-products').innerHTML = html;
-  $('btn-search-all-stores')?.addEventListener('click', () => searchAllStores(rawQ));
-  if (filtered.length) annotatePriceDrops(S.drawerStoreId, filtered.map(p => p.id)).catch(() => {});
+  const token = ++drawerRenderToken;
+  if (!filtered.length) {
+    $('d-products').innerHTML = html;
+    $('btn-search-all-stores')?.addEventListener('click', () => searchAllStores(rawQ));
+    return;
+  }
+  $('d-products').innerHTML = sections.map((s, i) =>
+    `${s.wrap}<div class="prods-list" data-sec="${esc(i)}"></div>${s.close || ''}`).join('');
+  const flat = sections.flatMap((s, i) => s.items.map(p => ({ sec: i, p })));
+  const CHUNK = 12;
+  let ix = 0;
+  const appendChunk = () => {
+    if (token !== drawerRenderToken) return; // superseded render
+    const host = $('d-products');
+    if (!host) return;
+    const end = Math.min(flat.length, ix + CHUNK);
+    let sec = -1, buf = '';
+    const flush = () => { if (buf) host.querySelector(`[data-sec="${esc(sec)}"]`)?.insertAdjacentHTML('beforeend', buf); buf = ''; };
+    for (; ix < end; ix++) {
+      if (flat[ix].sec !== sec) { flush(); sec = flat[ix].sec; }
+      buf += prodCardHTML(flat[ix].p);
+    }
+    flush();
+    if (ix < flat.length) {
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(appendChunk, 0));
+      else setTimeout(appendChunk, 0);
+    } else {
+      annotatePriceDrops(S.drawerStoreId, filtered.map(p => p.id)).catch(() => {});
+    }
+  };
+  appendChunk();
 }
 
 /* ── Product detail ── */
@@ -1335,6 +1426,13 @@ export function initStoreEvents() {
     closeSheet('filter-sheet'); applyFilters();
   });
   $('btn-f-reset').addEventListener('click', resetFilters);
+  // Round 25: touching a card starts its product fetch immediately
+  // (pointerdown precedes click by the tap duration — the drawer
+  // then opens on data, not on a skeleton).
+  document.addEventListener('pointerdown', e => {
+    const card = e.target.closest('[data-store]');
+    if (card) ensureProducts(card.dataset.store).catch(() => {});
+  }, { passive: true });
   document.addEventListener('click', e => {
     const chip = e.target.closest('[data-chip]'); if (chip) removeChip(chip.dataset.chip);
     const cat = e.target.closest('[data-cat]'); if (cat) { S.filters.cat = cat.dataset.cat; S.filters.subcat = ''; syncFilterUI(); applyFilters(); }
