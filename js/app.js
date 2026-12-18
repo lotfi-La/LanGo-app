@@ -1,7 +1,7 @@
 // LanGo v2 — app boot: splash, theme, tabs, onboarding+legal disclaimer,
 // ratings modal, settings, location help, product requests, PWA, offline handling.
 import { S, emit, on, storeThumb } from './state.js';
-import { $, $$, esc, safeId, toast, toastAction, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
+import { $, $$, esc, safeId, toast, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
 import { t, setLang, curLang, saveErrText, fmtCur } from './i18n.js';
 import { CITIES, DEMO, APP_VERSION } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache } from './data.js';
@@ -204,14 +204,58 @@ async function submitRequest() {
 /* ── PWA ── */
 let installPrompt = null;
 let swReg = null;
+/* Round 22: persistent update banner. Root cause of the live defect
+   (18 Dec 2026): the old offer used toastAction(..., 12000), but
+   armToast() in utils.js caps every toast at Math.min(dur, 4000) —
+   the «تحديث الآن» prompt vanished in ≤4s and load-time toasts
+   overwrote it. The banner is its own DOM element (#update-banner),
+   never auto-hides, and stays until the user updates or dismisses.
+   Dismissal hides it for the session; visibility/focus re-offer only
+   after 10 minutes; the Settings check always re-offers at once.
+   A different (newer) worker resets the dismissal. */
+let waitingWorker = null;
 let updateDismissed = false;
-function offerUpdate(worker) {
-  if (!worker || updateDismissed) return;
-  toastAction(t.updateAvailable, t.updateNow, () => {
-    sessionStorage.setItem('lango_updating', '1');
-    worker.postMessage({ type: 'SKIP_WAITING' });
-  }, 12000);
+let updateDismissedAt = 0;
+let dismissedWorker = null;
+const UPDATE_REOFFER_MS = 10 * 60 * 1000;
+function showUpdateBanner() { const b = $('update-banner'); if (b) b.hidden = false; }
+function hideUpdateBanner() { const b = $('update-banner'); if (b) b.hidden = true; }
+function offerUpdate(worker, force = false) {
+  if (!worker) return;
+  waitingWorker = worker;
+  if (worker !== dismissedWorker) { updateDismissed = false; dismissedWorker = null; }
+  if (updateDismissed && !force) {
+    if (Date.now() - updateDismissedAt < UPDATE_REOFFER_MS) return;
+    updateDismissed = false; dismissedWorker = null;
+  }
+  if (force) { updateDismissed = false; dismissedWorker = null; }
+  showUpdateBanner();
 }
+function dismissUpdate() {
+  updateDismissed = true;
+  updateDismissedAt = Date.now();
+  dismissedWorker = waitingWorker;
+  hideUpdateBanner();
+}
+/* Await an installing worker reaching 'installed' (then it becomes
+   the waiting worker). Resolves the worker, or null on 'redundant'
+   or timeout — the Settings check then re-reads reg.waiting before
+   declaring the app up to date. */
+function waitForInstalled(worker, timeoutMs = 20000) {
+  return new Promise(resolve => {
+    if (!worker) return resolve(null);
+    if (worker.state === 'installed') return resolve(worker);
+    if (worker.state === 'redundant') return resolve(null);
+    const cleanup = () => { clearTimeout(timer); worker.removeEventListener?.('statechange', onState); };
+    const onState = () => {
+      if (worker.state === 'installed') { cleanup(); resolve(worker); }
+      else if (worker.state === 'redundant') { cleanup(); resolve(null); }
+    };
+    const timer = setTimeout(() => { cleanup(); resolve(worker.state === 'installed' ? worker : null); }, timeoutMs);
+    worker.addEventListener('statechange', onState);
+  });
+}
+if (DEMO) window.__lango.pwa = { offerUpdate, dismissUpdate, waitForInstalled, backdateDismissal: ms => { updateDismissedAt -= ms; }, state: () => ({ updateDismissed, updateDismissedAt, hasWaiting: !!waitingWorker, bannerVisible: !$('update-banner')?.hidden }) };
 function initPWA() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     // Round-14 update flow: the new SW waits; we offer «تحديث الآن»;
@@ -229,7 +273,9 @@ function initPWA() {
       const check = () => reg.update().catch(() => {});
       check();
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) { updateDismissed = false; check(); if (reg.waiting) offerUpdate(reg.waiting); }
+        // Round 22: no blanket dismissal reset — offerUpdate re-offers
+        // only when the dismissal is older than 10 minutes.
+        if (!document.hidden) { check(); if (reg.waiting) offerUpdate(reg.waiting); }
       });
       addEventListener('focus', () => { check(); if (reg.waiting) offerUpdate(reg.waiting); });
       setInterval(check, 30 * 60 * 1000);
@@ -262,6 +308,16 @@ function initPWA() {
     $('install-banner').hidden = true;
     localStorage.setItem('lango_install_dismissed', '1');
   });
+  // Round 22 update banner actions. «تحديث الآن» keeps the round-14
+  // flow exactly: sessionStorage guard, SKIP_WAITING to the waiting
+  // worker, the controllerchange handler above reloads once.
+  $('btn-update-now')?.addEventListener('click', () => {
+    if (!waitingWorker) return;
+    sessionStorage.setItem('lango_updating', '1');
+    const btn = $('btn-update-now'); if (btn) btn.disabled = true;
+    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  });
+  $('btn-update-dismiss')?.addEventListener('click', dismissUpdate);
 }
 
 /* ── offline ── */
@@ -589,8 +645,20 @@ async function boot() {
     toast(t.updateChecking);
     try {
       await swReg.update();
-      if (swReg.waiting) { updateDismissed = false; offerUpdate(swReg.waiting); }
-      else if (!swReg.installing) toast(t.upToDate);
+      // Round 22: a manual check always re-offers at once (force
+      // resets any dismissal). While a worker is installing, await
+      // its transition to 'installed' (20s cap) and then offer the
+      // banner — the old handler showed nothing in that state, so
+      // the user saw the old version with no prompt and no feedback.
+      // «أنت على أحدث إصدار» only when nothing is waiting/installing
+      // after the check completes.
+      if (swReg.waiting) { offerUpdate(swReg.waiting, true); return; }
+      if (swReg.installing) {
+        const w = await waitForInstalled(swReg.installing);
+        if (w) { offerUpdate(w, true); return; }
+        if (swReg.waiting) { offerUpdate(swReg.waiting, true); return; }
+      }
+      toast(t.upToDate);
     } catch { toast(t.upToDate); }
   });
   bindSwitch($('set-offer-alerts'), localStorage.getItem('lango_offer_alerts') !== '0', v => {

@@ -1073,6 +1073,14 @@
   <button class="btn-primary small" id="btn-install"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg><span data-i18n="installApp">تثبيت التطبيق</span></button>
   <button class="sheet-x" id="btn-install-dismiss" data-i18n-aria="close" data-i18n-title="close"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
 </div>
+<!-- Round 22: persistent PWA update banner (own element, no auto-hide;
+     the old toast offer died at the shared 4s toast cap). -->
+<div class="update-banner" id="update-banner" hidden data-no-swipe role="status" aria-live="polite">
+  <span class="update-banner-ic"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-refresh-cw"/></svg></span>
+  <span class="update-banner-text" data-i18n="updateAvailable">يتوفر تحديث جديد</span>
+  <button class="btn-primary small" id="btn-update-now"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-download"/></svg><span data-i18n="updateNow">تحديث الآن</span></button>
+  <button class="sheet-x" id="btn-update-dismiss" data-i18n-aria="close" data-i18n-title="close"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-x"/></svg></button>
+</div>
 
 <script src="vendor/leaflet.js"></script>
 <script type="module" src="js/app.js"></script>

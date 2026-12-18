@@ -774,3 +774,61 @@ group-member migration for all
     keyboard select runs search. Screenshots r21-long-search,
     r21-cross-lang, r21-autocomplete. NOT pushed — Lotfi approves
     publishing.
+55. Round 22 (18 Dec 2026, v2.3.2) — PWA update prompt fix. Live
+    defect found verifying v2.3.1: the «تحديث الآن» prompt never
+    appeared across two reloads and a Settings «التحقق من
+    التحديثات» tap; the new SW activated only after closing and
+    reopening the tab. Root cause, confirmed in code: offerUpdate()
+    called toastAction(..., 12000), but armToast() in js/utils.js
+    caps every toast at Math.min(dur, 4000) — the prompt lived ≤4s
+    and load-time toasts (e.g. location permission) overwrote it.
+    The Settings check also showed nothing while a worker was
+    installing (it relied on the statechange listener), leaving the
+    user on the old version with no prompt and no feedback. Fix:
+    the update offer is now a persistent banner (#update-banner,
+    its own DOM element, never the shared toast) fixed above the
+    bottom nav with safe-area respected, z 1900 (toast layer, above
+    sheets so it stays reachable from the Settings check), icon-led
+    (ic-refresh-cw + ic-download + ic-x from the existing sprite),
+    data-no-swipe, no auto-hide timer and no animation-end logic
+    (×0 safe; [hidden] alone shows/hides). «تحديث الآن» keeps the
+    round-14 flow exactly (sessionStorage lango_updating=1,
+    SKIP_WAITING to the waiting worker, controllerchange reloads
+    once) and disables itself after the tap. Dismiss (✕, aria from
+    the existing close key — no new i18n keys; ar/en/fr parity
+    unchanged) hides the banner for the session; visibilitychange/
+    focus re-offer only when the dismissal is older than 10
+    minutes; the Settings check always re-offers immediately
+    (force resets dismissal); a different (newer) worker also
+    resets dismissal. Settings check: «جارٍ التحقق…» while
+    checking; an installing worker is awaited to 'installed'
+    (20s cap, waitForInstalled) and then offered; «أنت على أحدث
+    إصدار» only when nothing is waiting/installing after the check
+    completes. The global 4s toast cap is unchanged for ordinary
+    toasts (toastAction still used by basket undo). Banner stacks
+    above the install banner when both show (body:has rule).
+    APP_VERSION 2.3.2 / sw VERSION lango-v2.3.2 in sync; SW
+    precache list, SKIP_WAITING handling and reload-once guard
+    untouched. No Firebase rules change.
+56. Round 22 tests: test-r22 38/38 (stubbed SW registration
+    states: waiting at load → banner visible and still visible
+    after 5s proving no 4s cap; «تحديث الآن» posts SKIP_WAITING +
+    sets lango_updating; dismiss hides, focus re-offer suppressed
+    <10min and re-offers after 10min via backdated dismissal,
+    Settings check re-offers immediately and stays reachable above
+    the open Settings sheet; installing→installed during a check
+    shows «جارٍ التحقق…» then offers the banner with no false
+    up-to-date toast; truly-up-to-date path still toasts «أنت على
+    أحدث إصدار»; ordinary toasts still auto-hide ~4s with the
+    banner unaffected; ar/en/fr key parity + version sync; banner
+    above bottom-nav tap targets; EN LTR re-render). Full
+    regression green: test-v2 244/244 (its r14b real-SW deploy
+    simulation now asserts the banner — renamed r22 PWA), r15
+    18/18, r16 10/10, r17 34/34, r18 62/62, r19 26/26 (version pin
+    updated 2.3.1→2.3.2), r20 35/35, r21 29/29, r19-security
+    30/30, r20-security 33/33, r19-recall PASS (1.000), AI unit
+    105/105. Screenshots r22-update-banner (390px, over map,
+    stacked above install banner) and r22-update-settings (360px,
+    banner reachable over Settings), visually verified. deploy/
+    synced; index-v1.html rollback untouched. NOT pushed — Lotfi
+    approves publishing.
