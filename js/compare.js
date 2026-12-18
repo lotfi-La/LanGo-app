@@ -8,14 +8,12 @@ import { openSheet, closeSheet, emptyState, bindSwitch } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
 import { ensureSearchProducts, ensureProductsFor, viewportStoreIds, openDrawer } from './stores.js';
 import { icon } from './icons.js';
+import { matchName, sameProduct, normName, parseName } from './match.js';
 
-// Strong Arabic-aware normalization so the same product typed/stored with
-// ة/ه, ى/ي, diacritics or Arabic-Indic digits never duplicates in the basket.
-const norm = s => (s || '').toLowerCase().trim()
-  .replace(/[ً-ٰٟ]/g, '')
-  .replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ؤئ]/g, 'ء')
-  .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
-  .replace(/\s+/g, ' ');
+// Round 21: one shared fuzzy matcher (js/match.js) for every
+// product-name search — long AI-extracted names, cross-language
+// synonyms and typos all resolve against short store names.
+const norm = normName;
 const travelCost = distKm => distKm == null ? null : Math.round(2 * distKm * S.travelCost);
 
 /* Bounded product loading for compare/basket/watchlist (round 17):
@@ -37,11 +35,15 @@ export async function searchPrices(query) {
   if (q.length < 2) { $('comp-results').innerHTML = `<div class="comp-summary">${t.typeMore}</div>`; $('comp-summary').textContent = ''; return; }
   $('comp-results').innerHTML = `<div class="spinner"></div>`;
   await ensureCompareProducts(query);
+  const qHasSize = parseName(query).sizes.size > 0;
   const results = [];
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     const store = S.stores[sid]; if (!store) continue;
     for (const [pid, p] of Object.entries(prods)) {
-      if (!norm(p.name).includes(q)) continue;
+      // Round 21: token/synonym fuzzy match (exact + barcode paths
+      // keep their top tiers inside matchName).
+      const m = matchName(query, `${p.name || ''} ${p.specs?.brand || ''}`);
+      if (!m.ok) continue;
       const dist = distTo(store);
       const price = effPrice(p);
       const cur = storeCurrency(store);
@@ -53,6 +55,8 @@ export async function searchPrices(query) {
         cur, basePrice, priced, unpriced: isUnpriced(p),
         inStock: !!p.in_stock, hidePrice: !!p.hide_price,
         isOpen: storeIsOpen(store), dist,
+        score: m.score, tier: m.tier,
+        sizeText: qHasSize ? m.sizeText : '', sizeEq: m.sizeEq,
         total: (priced && dist != null) ? basePrice + travelCost(dist) : null
       });
     }
@@ -73,15 +77,22 @@ function renderCompResults() {
     return;
   }
   const sorted = [...results].sort((a, b) => {
+    // Round 21: exact matches always first; then match quality
+    // (score bands) so a long-name fuzzy hit never outranks the
+    // true product, then the chosen sort mode (price by default).
+    if ((a.tier ?? 2) !== (b.tier ?? 2)) return (a.tier ?? 2) - (b.tier ?? 2);
     if (S.compSort === 'open' && a.isOpen !== b.isOpen) return b.isOpen - a.isOpen;
     if (S.compSort === 'dist') return (a.dist ?? 1e9) - (b.dist ?? 1e9);
     if (a.priced !== b.priced) return a.priced ? -1 : 1;
     if (!a.inStock && b.inStock) return 1;
     if (a.inStock && !b.inStock) return -1;
+    const band = r => Math.round((r.score ?? 0) * 5);
+    if (band(a) !== band(b)) return band(b) - band(a);
     if (S.compSort === 'total') return (a.total ?? 1e12) - (b.total ?? 1e12);
     return (a.basePrice ?? 1e12) - (b.basePrice ?? 1e12);
   });
-  const cheapest = sorted.find(r => r.priced && r.inStock);
+  const cheapest = sorted.filter(r => r.priced && r.inStock)
+    .sort((a, b) => (a.basePrice ?? 1e12) - (b.basePrice ?? 1e12))[0] || null;
   $('comp-summary').textContent = t.foundIn(sorted.length, cheapest ? fmtCur(cheapest.price, cheapest.cur) : '—');
   const cardHTML = (r, rank) => {
     const isCheapest = cheapest && r.sid === cheapest.sid && r.pid === cheapest.pid;
@@ -94,6 +105,7 @@ function renderCompResults() {
           <span class="badge ${esc(r.isOpen ? 'b-open' : 'b-closed')}">${r.isOpen ? t.open : t.closed}</span>
           ${r.dist != null ? `<span class="badge b-dist">${icon('map-pin')} ${bdi(`${locIsReal() ? '' : '≈ '}${fmtDist(r.dist, curLang)}`)}</span>` : ''}
           ${!r.inStock ? `<span class="badge b-closed">${t.outStock}</span>` : ''}
+          ${r.sizeText ? `<span class="badge b-dist">${esc(r.sizeText)}</span>` : ''}
           ${r.unpriced ? `<span class="chip-noprice">${esc(t.noPrice)}</span>` : ''}
         </span>
       </span>
@@ -151,11 +163,29 @@ export function removeBasketItem(ix) {
   });
 }
 function basketSuggestions(q) {
-  const names = new Set();
+  const names = new Map();
   for (const prods of Object.values(S.productsCache))
-    for (const p of Object.values(prods))
-      if (norm(p.name).includes(q) && !isInBasket(p.name)) names.add(p.name);
-  return [...names].slice(0, 6);
+    for (const p of Object.values(prods)) {
+      if (isInBasket(p.name)) continue;
+      const m = matchName(q, p.name);
+      if (m.ok && (!names.has(p.name) || names.get(p.name) < m.score)) names.set(p.name, m.score);
+    }
+  return [...names.entries()].sort((a, b) => b[1] - a[1]).map(([n]) => n).slice(0, 6);
+}
+/* Best same-product match for a basket line inside one store
+   (round 21: fuzzy sameProduct, highest score wins, cheaper
+   breaks ties) — a basket line typed long or in another language
+   still finds the store's short-named product. */
+function findBasketMatch(prods, itemName, { pricedOnly = true } = {}) {
+  let best = null, bestScore = -1;
+  for (const p of Object.values(prods)) {
+    if (!p.in_stock) continue;
+    if (pricedOnly && !isPriced(p)) continue;
+    if (!sameProduct(itemName, p.name)) continue;
+    const s = matchName(itemName, p.name).score;
+    if (s > bestScore || (s === bestScore && best && effPrice(p) < effPrice(best))) { best = p; bestScore = s; }
+  }
+  return best;
 }
 function computeBasket() {
   if (!S.basket.length) return [];
@@ -166,7 +196,7 @@ function computeBasket() {
     let sum = 0, missing = 0; const lines = [];
     for (const item of S.basket) {
       // Only priced products participate in totals (round 19).
-      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && isPriced(p));
+      const match = findBasketMatch(prods, item.name);
       if (match) {
         const unit = effPrice(match);
         const unitBase = priceInBase(match, store);
@@ -188,7 +218,7 @@ function basketUnpricedInfo() {
     for (const [sid, prods] of Object.entries(S.productsCache)) {
       const store = S.stores[sid]; if (!store) continue;
       for (const p of Object.values(prods)) {
-        if (norm(p.name) !== norm(item.name) || !p.in_stock) continue;
+        if (!sameProduct(item.name, p.name) || !p.in_stock) continue;
         if (isPriced(p)) pricedSomewhere = true;
         else if (isUnpriced(p) && !unpricedAt) unpricedAt = store.name;
       }
@@ -208,7 +238,7 @@ export function computeSplitBasket() {
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     const store = S.stores[sid]; if (!store || store.suspended) continue;
     for (const item of S.basket) {
-      const match = Object.values(prods).find(p => norm(p.name) === norm(item.name) && p.in_stock && isPriced(p));
+      const match = findBasketMatch(prods, item.name);
       if (match) { (priceAt[item.name] = priceAt[item.name] || {})[sid] = priceInBase(match, store); }
     }
   }

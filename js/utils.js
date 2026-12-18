@@ -75,7 +75,7 @@ export function storesAvailText(n, lang = 'ar') {
 export const normSearch = s => String(s ?? '')
   .toLowerCase()
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+  .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
   .replace(/[إأآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
   .replace(/\s+/g, ' ').trim();
 

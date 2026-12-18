@@ -711,3 +711,66 @@ group-member migration for all
     backfill repair, demo reset, fr LTR, empty states). Night
     delegation: proposals in PROPOSALS-r20.md. Publishing waits for
     Lotfi's morning approval; rules publish after code approval.
+51. Round 21 (18 Dec 2026, v2.3.1) — search matching rebuilt around
+    one pure module js/match.js + data file js/synonyms.js, used by
+    EVERY product-name search (compare, basket, store search,
+    also-at/carousel, seller peer pricing, product_index server
+    search, image search + scan fallback via searchPrices).
+    Design: normName (lowercase; NFD accent + Arabic diacritic/
+    tatweel strip incl. combining hamza U+0654; إأآ→ا, ة→ه, ى→ي,
+    ؤ→و, ئ→ي; Arabic-Indic digits; punctuation→space); parseName
+    splits core tokens (stopwords dropped ar/fr/en, first token
+    weight 2) from attributes (canonical sizes g100/ml1000/x12,
+    packaging); tokenSim (exact 1; synonym group 0.92; related
+    group 0.92×weight; prefix containment ≥3 chars 0.75; edit-1
+    ≥4 chars 0.65; dictionary-known different products capped
+    0.3); matchName tiers (0 exact normalized equality, 1
+    whole-token containment — «زيت» can no longer tier-match
+    «زيتون», 2 weighted overlap 0.62·qCov+0.38·cCov, size equal
+    +0.06/different −0.04, category guard rejects brand-only
+    overlap when both lead tokens are dictionary-known different
+    products). Exact/barcode paths keep top rank. Compare sort:
+    tier, then score band, then price; cheapest badge = min price
+    among priced+in-stock; size chip shown when the query carried
+    a size. Basket lines resolve via sameProduct best-score
+    (cheaper breaks ties), so long/other-language lines find the
+    store's short-named product.
+52. Round 21 synonyms (js/synonyms.js): 838 term groups ar/fr/en +
+    transliterations + Algerian dialect (حوت، جاج، أتاي، فرينة،
+    روز، طوماطيش، تشينا، دلاع، كرموس، زرودية، قرعة، معدنوس،
+    جلبانة، كاوكاو، غازوز، صباط، حوايج، طابلة، كوزينة، طونوبيل،
+    فريجيدار، كوش...) across dairy/drinks/sweets/oils/grains/
+    cleaning/cosmetics/electronics/clothing + brand
+    transliteration pairs (أمباسادور/ambassador, كانديا/candia,
+    صومام/soummam, فاكتو/facto, عافية/afia, حمود بوعلام...).
+    86 RELATED pairs at lower weight (حليب↔لبن 0.55 — لبن =
+    fermented milk in Algeria, related but distinct; لبن↔زبادي
+    0.6; زيت↔زيت زيتون 0.6...). Query-side expansion only:
+    searchPrefixes emits per-token + synonym prefixes (cap 14) so
+    the server index reaches other-language entries; results are
+    fuzzy-ranked client-side. product_index suffix tokens 4→6.
+    normSearch diacritic range widened to U+064B–U+065F (hamza
+    words were splitting) — admin backfill refreshes old index
+    keys after publish.
+53. Round 21 autocomplete (js/autocomplete.js + suggestTerms in
+    match.js): live suggestions under #header-search-input and
+    #comp-search from loaded product names, synonym terms (3
+    languages) and store names; 120ms debounce, max 8, keyboard
+    arrows/Enter/Escape + pointer, <mark> highlight, RTL/LTR,
+    same normalization + synonym expansion («حلي»→حليب,
+    "lai"→lait+حليب). Dropdown is body-level fixed (header card
+    and sheets clip absolute children), data-no-swipe (edge-swipe
+    fix untouched), no animation-end logic (×0 safe), closes on
+    sheet close/scrim/blur/Enter. Selecting runs the search.
+54. Round 21 tests: test-r21 29/29 — 33 match cases (long AI
+    names incl. Lotfi's «شوكولاتة بالحليب والبندق 100غ علبة
+    فاخرة»→«شوكولاتة بندق», cross-language both directions,
+    لبن related-but-lower, brand transliteration, typos, size
+    preference, unrelated negatives), recall vs old substring
+    baseline 0/25 → 25/25 on positives with 0 false positives,
+    UI: long coffee name → 2 results cheapest highlighted, long
+    milk name → كانديا first + صومام below, «lait» → Arabic milk
+    products, autocomplete prefix/synonym/diacritic/store cases,
+    keyboard select runs search. Screenshots r21-long-search,
+    r21-cross-lang, r21-autocomplete. NOT pushed — Lotfi approves
+    publishing.

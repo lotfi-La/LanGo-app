@@ -11,6 +11,7 @@ import { initMap, initMapEvents, requestLocation, setManualCity, fitStores, rend
 import { initStoreEvents, renderStoreList, renderCatRow, renderOffers, loadInitialViewport, loadRatingsSummaries, ensureStore, renderFavorites, openDrawer } from './stores.js';
 import { initCompareEvents, renderBasket, renderWatchlist, syncWatchlistFromServer } from './compare.js';
 import { initFeatures20, claimReviewPoint, claimPendingPoints, renderPointsCard } from './features20.js';
+import { initAutocomplete } from './autocomplete.js';
 import { initCommunityEvents, renderGroups, badgesFor, openGroup } from './community.js';
 import { initSellerEvents } from './seller.js';
 import { initImageEditor, editImage } from './image-editor.js';
@@ -18,6 +19,7 @@ import { icon } from './icons.js';
 import { motionEnabled, setMotionEnabled, applyMotionPref, initPressFeedback, staggerIn } from './motion.js';
 if (DEMO) window.__lango = { Data, editImage, toast, version: APP_VERSION, get t() { return t; }, S, getMap, openDrawer, renderStoreList, flyToStore, state: null, swipe: null, features: null }; // test hook (demo only)
 if (DEMO) import('./state.js').then(m => { window.__lango.state = m; });
+if (DEMO) import('./match.js').then(m => { window.__lango.match = m; });
 
 /* Founders wall (round 19): public list of founder stores with
    seniority numbers; home strip mirrors it when founders exist. */
@@ -333,6 +335,7 @@ async function boot() {
   initImageEditor();
   initSellerEvents();
   initFeatures20();
+  initAutocomplete(); // round 21: live search suggestions
   syncWatchlistFromServer(); // round 20: server price-watch alerts
   initVoiceSearch();
   initPWA();

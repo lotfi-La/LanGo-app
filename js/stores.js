@@ -5,6 +5,7 @@ import { t, fmt, fmtCur, fmtApprox, catLabel, subcatLabel, specLabel, storeCatLa
 import { staggerIn, heartPop } from './motion.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS } from './config.js';
 import { icon } from './icons.js';
+import { matchName, sameProduct } from './match.js';
 import { Data, saveProdToCache, loadFromCache, saveToCache } from './data.js';
 import { openSheet, closeSheet, skeletonCards, emptyState, bindSwitch, animateCount } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap, fitStores, fitStoreIds, startNavigation, refreshMapAndRefit } from './map.js';
@@ -16,13 +17,16 @@ const catIcon = c => icon(CAT_ICON[c] || 'tag');
 /* Arabic-aware normalization lives in utils (normSearch) so the
    product_index writer (data.js) and every query side agree exactly. */
 const norm = normSearch;
-/* Substring match, or every query token present (word-order independent). */
+/* Round 21: every product-name search goes through the shared
+   fuzzy matcher (long AI names, cross-language synonyms, typos).
+   Barcode-shaped queries keep the exact substring path. */
 function matchesQuery(hay, nq) {
   if (!nq) return true;
   const h = norm(hay);
   if (!h) return false;
+  if (/^\d{4,}$/.test(nq.replace(/\s/g, ''))) return h.replace(/\s/g, '').includes(nq.replace(/\s/g, ''));
   if (h.includes(nq)) return true;
-  return nq.split(' ').every(tok => h.includes(tok));
+  return matchName(nq, hay).ok;
 }
 /* Product names in a store matching the query. Sources, in order: the loaded
    product records (name + brand + barcode — authoritative once loaded) and
@@ -1151,7 +1155,7 @@ async function upgradeCarousel(storeId, p) {
     if (sid === storeId) continue;
     for (const op of Object.values(prods)) {
       const im = prodThumb(op);
-      if (im && norm(op.name) === q && !imgs.includes(im)) imgs.push(im);
+      if (im && sameProduct(p.name, op.name) && !imgs.includes(im)) imgs.push(im);
     }
   }
   const host = $('pd-media');
@@ -1172,12 +1176,13 @@ async function renderAlsoAt(storeId, p) {
   for (const [sid, prods] of Object.entries(S.productsCache)) {
     if (sid === storeId) continue;
     for (const [pid, op] of Object.entries(prods)) {
-      if (norm(op.name) === q || norm(op.name).includes(q) || q.includes(norm(op.name)))
-        others.push({ sid, pid, op, store: S.stores[sid] });
+      const mm = matchName(p.name, op.name);
+      if (mm.ok && (mm.tier <= 1 || mm.score >= 0.75))
+        others.push({ sid, pid, op, store: S.stores[sid], score: mm.score });
     }
   }
   const el = $('pd-also'); if (!el || !others.length) return;
-  others.sort((a, b) => (isPriced(a.op) ? priceInBase(a.op, a.store) : Infinity) - (isPriced(b.op) ? priceInBase(b.op, b.store) : Infinity));
+  others.sort((a, b) => (b.score - a.score) || ((isPriced(a.op) ? priceInBase(a.op, a.store) : Infinity) - (isPriced(b.op) ? priceInBase(b.op, b.store) : Infinity)));
   el.innerHTML = `<div class="f-section">${t.alsoAt}</div>` + others.slice(0, 5).map(o => `
     <button class="also-card" data-also-store="${esc(o.sid)}" data-also-prod="${esc(o.pid)}">
       <span>${icon('store')}</span>

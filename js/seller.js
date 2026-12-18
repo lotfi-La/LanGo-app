@@ -1,6 +1,7 @@
 // LanGo v2 — seller area: auth, dashboard, store/product management, barcode, admin
 import { S, emit, on, storeIsOpen, effPrice, hasOffer, isPriced, isUnpriced, storeCurrency, priceInBase, storeThumb, prodThumb, tierOf, tierState, tierActive, tierUntil, hasFeature, merchantTier, aiQuotaFor, quotaMonth, quotaResetLabel } from './state.js';
 import { $, $$, esc, safeImg, toast, timeSince, processImageFile, starsHTML, normSearch } from './utils.js';
+import { sameProduct } from './match.js';
 import { pickAndProcessImage } from './image-editor.js';
 import { t, fmt, fmtCur, catLabel, subcatLabel, specLabel, curLang, saveErrText } from './i18n.js';
 import { CAT_ICON, CATEGORY_IDS, SUBCATS, CAT_FIELDS, DEMO, VIP_LIMIT, FOUNDER_LIMIT, AI_APPCHECK_SITE_KEY, CURRENCIES, BASE_CURRENCY, ACCENT_PALETTE, PRICING, OFFER_INTERVAL_MS } from './config.js';
@@ -1497,7 +1498,7 @@ async function renderMarketReport() {
   const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
   const mineEntries = Object.entries(sellerProducts).filter(([, p]) => isPriced(p));
   const shared = mineEntries.map(([, p]) => {
-    const others = peerProds.filter(x => normSearch(x.p.name) === normSearch(p.name)).map(x => priceInBase(x.p, S.stores[x.sid]));
+    const others = peerProds.filter(x => sameProduct(p.name, x.p.name)).map(x => priceInBase(x.p, S.stores[x.sid]));
     if (!others.length) return null;
     const os = [...others].sort((a, b) => a - b);
     return { name: p.name, mine: priceInBase(p, s), cheapest: os[0], median: os[Math.floor(os.length / 2)] };

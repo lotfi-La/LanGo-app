@@ -4,12 +4,12 @@
 // WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
 // then activates, claims clients and the page reloads once —
 // installed apps update without reinstalling.
-const VERSION = 'lango-v2.3.0';
+const VERSION = 'lango-v2.3.1';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js', './js/geo-fetch.js',
   './js/state.js', './js/ui.js', './js/map.js', './js/stores.js', './js/compare.js',
-  './js/community.js', './js/seller.js', './js/barcode.js', './js/pos-import.js', './js/ai-extract.js', './js/cities.js', './js/image-editor.js', './js/icons.js', './js/motion.js',
+  './js/community.js', './js/seller.js', './js/match.js', './js/synonyms.js', './js/autocomplete.js', './js/features20.js', './js/barcode.js', './js/pos-import.js', './js/ai-extract.js', './js/cities.js', './js/image-editor.js', './js/icons.js', './js/motion.js',
   './vendor/leaflet.css', './vendor/leaflet.js', './vendor/cairo.css', './vendor/zxing.min.js', './vendor/read-excel-file.min.js',
   './vendor/firebase/firebase-app.js', './vendor/firebase/firebase-auth.js', './vendor/firebase/firebase-database.js',
   './vendor/fonts/cairo-400.ttf', './vendor/fonts/cairo-600.ttf', './vendor/fonts/cairo-700.ttf',

@@ -3,6 +3,7 @@
 // Demo mode (?demo=1) uses a local seeded dataset and never touches production.)
 import { FIREBASE_CONFIG, DEMO, CACHE_KEY, CACHE_TTL, CURRENCY_BY_COUNTRY, TEST_OWNER_UID, FOUNDER_LIMIT, VIP_LIMIT, FOUNDER_MS, VIP_MS, OFFER_INTERVAL_MS } from './config.js';
 import { geohashEncode, boundsContain, normSearch, calcDist, makeThumb, isDataUrl } from './utils.js';
+import { searchPrefixes, rankMatches } from './match.js';
 import { fetchNearestStores } from './geo-fetch.js';
 import { tierOf, tierActive, storeCurrency, quotaMonth } from './state.js';
 
@@ -29,10 +30,10 @@ const productIndexEntry = (storeId, pid, data, currency) => ({
 /* Suffix-token index entries: RTDB only supports prefix ranges, so a
    product also gets one entry per name-token suffix («حليب كانديا 1ل»
    → 'حليب كانديا 1ل', 'كانديا 1ل', '1ل'). Searching any word of the
-   name then prefix-matches. Bounded: ≤4 entries per product. */
+   name then prefix-matches. Bounded: ≤6 entries per product. */
 function productIndexEntries(storeId, pid, data, currency) {
   const base = productIndexEntry(storeId, pid, data, currency);
-  const tokens = base.name_lc.split(' ').filter(Boolean).slice(0, 4);
+  const tokens = base.name_lc.split(' ').filter(Boolean).slice(0, 6);
   const out = {};
   tokens.forEach((_, i) => {
     out[i === 0 ? pid : `${pid}__${i}`] = { ...base, name_lc: tokens.slice(i).join(' ') };
@@ -198,17 +199,21 @@ class FirebaseData {
     const q = normSearch(qNorm);
     if (!q) return [];
     const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
-    const prefixes = [q];
-    const firstTok = q.split(' ')[0];
-    if (firstTok && firstTok !== q && firstTok.length >= 2) prefixes.push(firstTok);
+    // Round 21: per-token + synonym-expanded prefixes (a long
+    // AI-extracted name or another language still reaches the
+    // index), then fuzzy-ranked so only true matches widen.
+    const prefixes = searchPrefixes(qNorm);
     const out = new Map();
     for (const p of prefixes) {
       try {
-        const s = await get(query(ref(this.db, 'product_index'), orderByChild('name_lc'), startAt(p), endAt(p + '\uf8ff'), limitToFirst(limit)));
-        for (const [pid, e] of Object.entries(s.val() || {})) if (!out.has(pid)) out.set(pid, { pid, ...e });
+        const s = await get(query(ref(this.db, 'product_index'), orderByChild('name_lc'), startAt(p), endAt(p + '\uf8ff'), limitToFirst(40)));
+        for (const [, e] of Object.entries(s.val() || {})) {
+          const pid = e.pid || '';
+          if (pid && !out.has(pid)) out.set(pid, { pid, ...e });
+        }
       } catch { /* index not readable yet (rules) → local search only */ }
     }
-    return [...out.values()].slice(0, limit);
+    return rankMatches(qNorm, [...out.values()]).map(x => x.e).slice(0, limit);
   }
   async countProductIndex(maxPages = 40) {
     const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
@@ -1431,15 +1436,12 @@ class DemoData {
   async searchProductIndex(qNorm, limit = 50) {
     const q = normSearch(qNorm);
     if (!q) return [];
-    const prefixes = [q];
-    const firstTok = q.split(' ')[0];
-    if (firstTok && firstTok !== q && firstTok.length >= 2) prefixes.push(firstTok);
+    const prefixes = searchPrefixes(qNorm);
     const out = [], seen = new Set();
     for (const e of Object.values(this.db.product_index || {})) {
       if (prefixes.some(p => (e.name_lc || '').startsWith(p)) && !seen.has(e.pid)) { seen.add(e.pid); out.push(structuredClone(e)); }
-      if (out.length >= limit) break;
     }
-    return out;
+    return rankMatches(qNorm, out).map(x => x.e).slice(0, limit);
   }
   async countProductIndex() {
     const seen = new Set(Object.keys(this.db.product_index || {}).map(k => k.split('__')[0]));
