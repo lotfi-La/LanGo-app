@@ -1312,10 +1312,39 @@ class FirebaseData {
   }
   async signOut() { return this.A.signOut(this.auth); }
   async resetPassword(email) { return this.A.sendPasswordResetEmail(this.auth, email); }
+  /* Round 29: «المحلات اختفت من حسابك وتبقى بالخريطة» (Lotfi live
+     27 Dec). The account list was the last read still riding the SDK
+     WebSocket onValue — the transport that hangs on his network —
+     while the map reads stores over REST, so after sign-out/sign-in
+     the list never repopulated. Now: authed REST first (bounded),
+     merged with a public owner query so a missing sellers index
+     self-heals, SDK listener only as a live-update extra, and stale
+     listeners from a previous sign-in are dropped. */
   onSellerStores(uid, cb) {
+    const seq = (this._sellerStoresSeq = (this._sellerStoresSeq || 0) + 1);
+    const live = () => seq === this._sellerStoresSeq && this.auth?.currentUser?.uid === uid;
+    const emitIds = ids => { if (live()) cb([...new Set(ids)]); };
+    (async () => {
+      const ids = new Set();
+      try {
+        const v = await this._restAuthed(`sellers/${uid}/stores`);
+        Object.keys(v || {}).forEach(id => ids.add(id));
+      } catch { /* owner query below still covers it */ }
+      try {
+        const q = `orderBy=${encodeURIComponent('"owner"')}&equalTo=${encodeURIComponent(JSON.stringify(uid))}`;
+        const owned = await restGet('stores', { query: q });
+        Object.keys(owned || {}).forEach(id => ids.add(id));
+      } catch { /* index ids above still stand */ }
+      emitIds([...ids]);
+    })();
     this._whenReady(() => {
+      if (!live()) return;
       const { ref, onValue } = this.D;
-      onValue(ref(this.db, `sellers/${uid}/stores`), s => cb(Object.keys(s.val() || {})));
+      onValue(ref(this.db, `sellers/${uid}/stores`), s => {
+        if (!live()) return;
+        const ids = Object.keys(s.val() || {});
+        if (ids.length) emitIds(ids); // empty SDK echo never wipes the REST list
+      }, () => {});
     });
   }
   async getRatings(storeId) {
