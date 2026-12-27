@@ -483,9 +483,14 @@ async function boot() {
      now (scrollWidth beyond clientWidth with overflow-x auto/scroll).
      The map container is excluded — Leaflet pans are protected by the
      edge rule, not by this veto. */
-  function swipeVetoed(target) {
+  function swipeVetoed(target, edgeStart = false) {
     if (!target?.closest) return true;
     if (target.closest('[data-no-swipe], input, textarea, select')) return true;
+    // Round 26: an edge start switches tabs even over a horizontal
+    // scroller (the compact deals strip now sits in the edge band) —
+    // same rule as the map: edge gestures belong to tab switching,
+    // mid-screen drags belong to the scroller.
+    if (edgeStart) return false;
     let el = target;
     while (el && el !== document.body) {
       if (el.id === 'map') break;
@@ -508,7 +513,7 @@ async function boot() {
     if (!['customer', 'community'].includes(scr)) { swipeStart = null; return; }
     const fromChrome = !!target?.closest?.('.float-header, #pill-nav');
     if (!fromChrome && !atEdge(x)) { swipeStart = null; return; } // mid-screen drags belong to content
-    if (swipeVetoed(target)) { swipeStart = null; return; }
+    if (swipeVetoed(target, atEdge(x))) { swipeStart = null; return; }
     swipeStart = {
       x, y, time: Date.now(),
       tab: accountOpen ? 'account' : currentTab(),
@@ -706,13 +711,27 @@ async function boot() {
   $('btn-loc-enable').addEventListener('click', () => { closeSheet('loc-sheet'); requestLocation(); });
   $('offline-retry')?.addEventListener('click', () => location.reload());
 
-  // splash
+  // splash (r32 opening droplet, js/splash.js): ~1.8s, tap/skip anytime,
+  // timer reveal — never animationend. The site goes live underneath
+  // first, then the droplet expands/fades over it (rAF, works at animation
+  // scale ×0); a timer removes the splash regardless, and
+  // .splash-leaving drops pointer events at once so use is never
+  // blocked during the fade.
   const endSplash = () => {
     if (splashDone) return;
     splashDone = true;
-    $('splash').classList.remove('active');
+    const splashEl = $('splash');
+    const splashWasActive = splashEl.classList.contains('active');
     document.body.dataset.tab = 'map';
     showScreen('customer'); setTab('map');
+    if (splashWasActive) {
+      splashEl.classList.add('active');
+      window.LanGoSplash?.leave();
+      setTimeout(() => {
+        splashEl.classList.remove('active', 'splash-leaving');
+        splashEl.style.opacity = '';
+      }, 340);
+    }
     initMap();
     setTimeout(() => { getMap()?.invalidateSize(true); renderPins(); }, 200);
     initOnboarding();
@@ -734,9 +753,10 @@ async function boot() {
     }
   };
   let splashDone = false;
-  $('splash-skip').addEventListener('click', endSplash);
+  window.__langoSplashReady = true; // splash.js failsafe stands down
+  // no skip button/bar (Lotfi: they break the glow) — tap anywhere skips
   $('splash').addEventListener('click', endSplash);
-  setTimeout(endSplash, 1400);
+  setTimeout(endSplash, 1800);
 
   // data — cache-first paint (instant UI from last session), then
   // viewport loading (round 17): stores load per map region, never as

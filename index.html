@@ -28,6 +28,12 @@
 
 <!-- ═══════════ SPLASH ═══════════ -->
 <div id="splash" class="screen active" role="status" aria-label="LanGo">
+  <!-- r32 opening pure glow, full screen (Lotfi, 27 Dec 2026):
+       «انسى الفقاعة» / «فقط glow» / «على كامل الشاشة» — foggy luminous
+       mist flowing across the whole screen, no bubble/droplet/shape.
+       Canvas noise fog driven by js/splash.js via requestAnimationFrame
+       so it animates even at animation scale x0. -->
+  <canvas class="splash-glow" aria-hidden="true"></canvas>
   <div class="splash-mark">
     <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/>
@@ -35,9 +41,9 @@
   </div>
   <div class="splash-title">LanGo</div>
   <div class="splash-sub" data-i18n="splashSub">كل المحلات في جيبك</div>
-  <div class="splash-bar"><span></span></div>
-  <button class="splash-skip" id="splash-skip" data-i18n="skip">تخطي</button>
+  <div class="splash-veil" aria-hidden="true"></div>
 </div>
+<script src="js/splash.js"></script>
 
 <!-- ═══════════ CUSTOMER (MAP + LIST) ═══════════ -->
 <div id="customer" class="screen">
