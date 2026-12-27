@@ -8,6 +8,7 @@ import { openSheet, closeSheet, emptyState, bindSwitch } from './ui.js';
 import { distTo, locIsReal, flyToStore } from './map.js';
 import { ensureSearchProducts, ensureProductsFor, viewportStoreIds, openDrawer } from './stores.js';
 import { icon } from './icons.js';
+import { Data } from './data.js'; // r33: was missing — toggleWatch threw ReferenceError, Watch button dead
 import { matchName, sameProduct, normName, parseName } from './match.js';
 
 // Round 21: one shared fuzzy matcher (js/match.js) for every
@@ -332,15 +333,17 @@ export function toggleWatch(storeId, productId, p) {
     return;
   }
   const cur = effPrice(p);
-  const targetStr = prompt(t.setTarget, String(cur));
-  if (targetStr == null) return;
-  const target = parseFloat(targetStr);
-  if (isNaN(target) || target <= 0) return;
+  // r33: native prompt() is silently suppressed in some embedded
+  // browsers/PWAs — tapping Watch did literally nothing (live Leoi
+  // test). One tap now watches for any drop below today's price
+  // (target-less watcher = notified on any drop, server + local).
+  const target = null;
   S.watchlist.push({ storeId, productId, name: p.name, target, lastPrice: cur });
   saveWatchlist(); renderWatchlist();
   // Round 20: server watchlist + watcher registry so a merchant
   // price drop creates a real notification (rules-gated).
-  Data.watchProduct(storeId, productId, { name: p.name, target, watchedPrice: cur }).catch(() => {});
+  Data.watchProduct(storeId, productId, { name: p.name, target, watchedPrice: cur })
+    .catch(() => toast(t.watchTitle2 + ': ' + (t.netOffline || '—'), 3000));
   toast(t.watching, 3000);
   const btn = $('pd-watch'); if (btn) { btn.classList.add('on'); btn.innerHTML = `${icon('bell')} ${t.watching}`; }
 }
@@ -371,9 +374,10 @@ export function checkWatchlist() {
     const p = S.productsCache[w.storeId]?.[w.productId];
     if (!p || !isPriced(p)) continue;
     const cur = effPrice(p);
-    if (cur <= w.target) {
+    const reached = w.target != null ? cur <= w.target : (w.lastPrice != null && cur < w.lastPrice);
+    if (reached) {
       hits++;
-      if (w.lastPrice > w.target) toast(t.priceDropped(w.name, fmtCur(cur, storeCurrency(S.stores[w.storeId]))), 4500);
+      if (w.target == null || w.lastPrice > w.target) toast(t.priceDropped(w.name, fmtCur(cur, storeCurrency(S.stores[w.storeId]))), 4500);
     }
     w.lastPrice = cur;
   }

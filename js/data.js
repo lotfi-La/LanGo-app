@@ -306,6 +306,23 @@ class FirebaseData {
     return this._restWrite('DELETE', path, undefined,
       () => this.D.remove(this.D.ref(this.db, path)));
   }
+  /* Authenticated REST read (r33): auth-scoped nodes (follows,
+     watchlist, notifications, merchant reports) were still read via
+     the SDK WebSocket that hangs on some networks — the promise
+     never settled, so buttons looked dead and merchant panels
+     stayed empty. Bounded HTTPS with the ID token instead. */
+  async _restGetAuth(path, query = '') {
+    const u = this.auth?.currentUser;
+    let tok = u ? await u.getIdToken().catch(() => null) : null;
+    try { return await restGet(path, { query, authToken: tok }); }
+    catch (e) {
+      if (e?.status === 401 && u) {
+        tok = await u.getIdToken(true).catch(() => null);
+        return restGet(path, { query, authToken: tok });
+      }
+      throw e;
+    }
+  }
   async getStore(id) {
     const v = await this._restFirst(`stores/${id}`, async () => {
       const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
@@ -975,27 +992,29 @@ class FirebaseData {
     const res = await this.D.runTransaction(this.D.ref(this.db, `ai_usage/${uid}/${month}`), v => (Number(v) || 0) + 1);
     return Number(res.snapshot.val()) || 0;
   }
+  /* r33: rules validate follows/store_followers values as BOOLEAN
+     (newData.isBoolean()) — writing a timestamp was PERMISSION_DENIED
+     every time, and the unbounded SDK set() on a hanging WebSocket
+     meant the denial never even surfaced (dead Follow button, live
+     Leoi test 27 Dec 2026). Boolean + bounded REST writes. */
   async followStore(sid) {
     const uid = await this.ensureAuth();
-    const { ref, set } = this.D;
-    const ts = Date.now();
-    await set(ref(this.db, `follows/${uid}/${sid}`), ts);
-    await set(ref(this.db, `store_followers/${sid}/${uid}`), ts);
+    await this._write(`follows/${uid}/${sid}`, true);
+    await this._write(`store_followers/${sid}/${uid}`, true);
   }
   async unfollowStore(sid) {
     const uid = await this.ensureAuth();
-    const { ref, remove } = this.D;
-    await remove(ref(this.db, `follows/${uid}/${sid}`));
-    await remove(ref(this.db, `store_followers/${sid}/${uid}`));
+    await this._removeRest(`follows/${uid}/${sid}`);
+    await this._removeRest(`store_followers/${sid}/${uid}`);
   }
   async getMyFollows() {
     const uid = await this.ensureAuth();
-    const s = await this.D.get(this.D.ref(this.db, `follows/${uid}`));
-    return Object.keys(s.val() || {});
+    const v = await this._restGetAuth(`follows/${uid}`);
+    return Object.keys(v || {});
   }
   async getFollowerCount(sid) {
-    const s = await this.D.get(this.D.ref(this.db, `store_followers/${sid}`));
-    return Object.keys(s.val() || {}).length;
+    const v = await restGet(`store_followers/${sid}`, { shallow: true }).catch(() => null);
+    return Object.keys(v || {}).length;
   }
   async notifyFollowers(sid, text) {
     const { ref, get, push, set, update } = this.D;
@@ -1008,16 +1027,15 @@ class FirebaseData {
   }
   async getMyNotifications() {
     const uid = await this.ensureAuth();
-    const s = await this.D.get(this.D.ref(this.db, `notifications/${uid}`));
-    return Object.entries(s.val() || {}).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.ts - a.ts);
+    const v = await this._restGetAuth(`notifications/${uid}`);
+    return Object.entries(v || {}).map(([id, x]) => ({ id, ...x })).sort((a, b) => b.ts - a.ts);
   }
   async markNotificationsRead() {
     const uid = await this.ensureAuth();
-    const { ref, get, update } = this.D;
-    const s = await get(ref(this.db, `notifications/${uid}`));
+    const v = await this._restGetAuth(`notifications/${uid}`);
     const patch = {};
-    for (const id of Object.keys(s.val() || {})) patch[`${id}/read`] = true;
-    if (Object.keys(patch).length) await update(ref(this.db, `notifications/${uid}`), patch);
+    for (const id of Object.keys(v || {})) patch[`${id}/read`] = true;
+    if (Object.keys(patch).length) await this._patch(`notifications/${uid}`, patch);
   }
   async bumpStoreStat(sid, field) {
     try {
@@ -1033,24 +1051,22 @@ class FirebaseData {
      referrals, launch reset ── */
   async watchProduct(sid, pid, { name = '', target = null, watchedPrice = null } = {}) {
     const uid = await this.ensureAuth();
-    const { ref, set } = this.D;
     const entry = { sid, pid, name: String(name || '').slice(0, 120), ts: Date.now() };
     if (target != null && target > 0) entry.target = target;
     if (watchedPrice != null && watchedPrice >= 0) entry.watchedPrice = watchedPrice;
-    await set(ref(this.db, `watchlist/${uid}/${sid}__${pid}`), entry);
-    await set(ref(this.db, `product_watchers/${sid}/${pid}/${uid}`),
+    await this._write(`watchlist/${uid}/${sid}__${pid}`, entry);
+    await this._write(`product_watchers/${sid}/${pid}/${uid}`,
       { ts: Date.now(), ...(entry.target != null ? { target: entry.target } : {}) });
   }
   async unwatchProduct(sid, pid) {
     const uid = await this.ensureAuth();
-    const { ref, remove } = this.D;
-    await remove(ref(this.db, `watchlist/${uid}/${sid}__${pid}`)).catch(() => {});
-    await remove(ref(this.db, `product_watchers/${sid}/${pid}/${uid}`)).catch(() => {});
+    await this._removeRest(`watchlist/${uid}/${sid}__${pid}`).catch(() => {});
+    await this._removeRest(`product_watchers/${sid}/${pid}/${uid}`).catch(() => {});
   }
   async getMyWatchlist() {
     const uid = await this.ensureAuth();
-    const s = await this.D.get(this.D.ref(this.db, `watchlist/${uid}`)).catch(() => null);
-    return Object.values(s?.val() || {});
+    const v = await this._restGetAuth(`watchlist/${uid}`).catch(() => null);
+    return Object.values(v || {});
   }
   async getProductWatchers(sid, pid) {
     const s = await this.D.get(this.D.ref(this.db, `product_watchers/${sid}/${pid}`)).catch(() => null);
@@ -1115,7 +1131,7 @@ class FirebaseData {
      client-side from the ledger — there is no writable total. */
   async claimPoint(kind, eid, fields = {}) {
     const uid = await this.ensureAuth();
-    await this.D.set(this.D.ref(this.db, `points/${uid}/${kind}/${eid}`), { ...fields, ts: Date.now() });
+    await this._write(`points/${uid}/${kind}/${eid}`, { ...fields, ts: Date.now() });
     return true;
   }
   async getPoints(uid) {
@@ -1433,7 +1449,19 @@ class FirebaseData {
   async saveAiCorrection(record) {
     await this.D.push(this.D.ref(this.db, 'ai_corrections'), { ...record, uid: this.auth?.currentUser?.uid || null });
   }
-  async reportPrice(data) { return this.D.push(this.D.ref(this.db, 'reports'), data).key; }
+  /* r33: was push().key returned instantly — the UI toasted
+     «sent» before/without the write landing, and the write itself
+     was doomed: caller passed the local device id as uid while
+     rules require newData.uid === auth.uid (and auth != null, but
+     nobody signed in). Merchant never saw a report. Now: anonymous
+     auth first, uid forced to the auth uid, bounded REST write,
+     resolve only after the server accepts. */
+  async reportPrice(data) {
+    const uid = await this.ensureAuth();
+    const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+    await this._write(`reports/${id}`, { ...data, uid, ts: data.ts || Date.now() });
+    return id;
+  }
   async getReports() {
     // Bounded: newest 200 reports only (round 17 — no unbounded node reads).
     // Round 27: REST-first (Admin sections hung on the SDK transport).
@@ -1449,21 +1477,20 @@ class FirebaseData {
     if (!v) return [];
     return Object.entries(v).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
-  async deleteReport(id) { await this.D.remove(this.D.ref(this.db, `reports/${id}`)); }
+  async deleteReport(id) { await this._removeRest(`reports/${id}`); }
   /* ── price confirmations + report loop (round 12) ── */
   async confirmPrice(storeId, pid) {
     const uid = await this.ensureAuth();
     const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const path = `price_confirmations/${storeId}/${pid}/${uid}_${day}`;
-    const s = await this.D.get(this.D.ref(this.db, path));
-    if (s.exists()) return false; // once per device per product per day
-    await this.D.set(this.D.ref(this.db, path), Date.now());
+    const existing = await restGet(path).catch(() => null);
+    if (existing != null) return false; // once per device per product per day
+    await this._write(path, Date.now());
     return true;
   }
   async getConfirmations(storeId) {
     try {
-      const s = await this.D.get(this.D.ref(this.db, storeId ? `price_confirmations/${storeId}` : 'price_confirmations'));
-      return s.exists() ? s.val() : {};
+      return (await restGet(storeId ? `price_confirmations/${storeId}` : 'price_confirmations')) || {};
     } catch { return {}; }
   }
   /* Confirmations for a bounded set of stores (the loaded viewport) —
@@ -1477,13 +1504,14 @@ class FirebaseData {
     return out;
   }
   async getStoreReports(storeId) {
-    const { ref, get, query, orderByChild, equalTo } = this.D;
-    const s = await get(query(ref(this.db, 'reports'), orderByChild('storeId'), equalTo(storeId)));
-    if (!s.exists()) return [];
-    return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
+    // Merchant read: rules allow the store owner via the storeId
+    // query — authenticated REST (SDK query could hang, panel empty).
+    const q = `orderBy=${encodeURIComponent('"storeId"')}&equalTo=${encodeURIComponent(JSON.stringify(storeId))}`;
+    const v = await this._restGetAuth('reports', q);
+    return Object.entries(v || {}).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
   async resolveReport(id, status) {
-    await this.D.update(this.D.ref(this.db, `reports/${id}`), { status, resolved_at: Date.now() });
+    await this._patch(`reports/${id}`, { status, resolved_at: Date.now() });
   }
   async incrementViews(storeId, pid) {
     try {

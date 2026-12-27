@@ -744,7 +744,9 @@ html.motion-off *{animation-duration:.01ms!important;transition-duration:.01ms!i
 .stat-box{background:var(--surface-2);border-radius:13px;padding:11px;text-align:center;border:1px solid var(--border-2)}
 .stat-box .n{font-size:19px;font-weight:900;color:var(--primary)}
 .stat-box .l{font-size:10px;color:var(--muted);font-weight:700}
-.admin-acts{display:flex;gap:5px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
+.admin-acts{display:flex;gap:5px;flex:1 1 100%;min-width:0;flex-wrap:wrap;justify-content:flex-start}
+.admin-acts .btn-admin-sm,.admin-acts .btn-del-sm{flex:1 1 auto;white-space:nowrap}
+.admin-row{max-width:100%;overflow:hidden}
 .btn-admin-sm{background:var(--surface-2);border:1px solid var(--border-2);border-radius:9px;padding:6px 9px;font-size:10.5px;font-weight:800;color:var(--text)}
 .btn-admin-sm.on{background:var(--primary);color:#fff;border-color:var(--primary)}
 .btn-admin-sm.danger{background:var(--red-bg);color:var(--red);border-color:var(--red-bg)}
