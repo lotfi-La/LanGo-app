@@ -1,4 +1,16 @@
 // LanGo r32 — opening glow, precise Cosmic match (Lotfi, 27 Dec 2026).
+// v2.3.14 optimisation (Lotfi: smoother, lighter, no quality loss;
+// PC opening slow): shader noise calls halved (motion-blur taps 4->3
+// near / 4->1 far, far fbm 3->2 octaves renormalised, mass trail
+// 3->2 taps weight/centroid-compensated), split precision (highp
+// only for hash/noise/coords, mediump colour math, highp fallback),
+// canvas capped 236px wide start on every viewport (desktop never
+// renders larger than phone-class) with adaptive down/upscaling,
+// glow fps capped at 30 only when the device cannot hold 60 (DOM
+// logo glide stays every rAF), riser style writes stop once settled,
+// pause on document.hidden, loop + GL context released at reveal.
+// CSS full-screen blur removed (css/app.css): the diffuse shader
+// upscaled ~6x is already softer than the blur was.
 //
 // Reference: instagram.com/reel/DhbavI4IJOK (Loophouse "Cosmic") — fog +
 // movement only, no writings. Watched-frame facts: deep dark background,
@@ -56,6 +68,7 @@
   function nowMs() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   function failsafeReveal() {
+    if (typeof stopLoop === 'function') stopLoop();
     if (!splash.classList.contains('active')) return;
     splash.classList.remove('active');
     var customer = document.getElementById('customer');
@@ -69,21 +82,25 @@
   // ── WebGL glow shader ────────────────────────────────────────────
   var VERT = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
   var FRAG = [
-    'precision highp float;',
-    'uniform vec2 uRes; uniform float uTime; uniform float uIntensity; uniform float uFlare;',
-    // hash / value noise / fbm
-    'float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}',
-    'float noise(vec2 p){vec2 i=floor(p),f=fract(p);vec2 u=f*f*(3.-2.*f);',
+    'precision mediump float;',
+    'uniform highp vec2 uRes; uniform highp float uTime; uniform float uIntensity; uniform float uFlare;',
+    // hash / value noise / fbm — highp only here: the hash fract()
+    // needs fp32 range; colour math below is mediump (fp16 on mobile
+    // GPUs, ~2x ALU rate) with no visible change on a diffuse glow.
+    'highp float hash(highp vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}',
+    'highp float noise(highp vec2 p){highp vec2 i=floor(p),f=fract(p);highp vec2 u=f*f*(3.-2.*f);',
     ' return mix(mix(hash(i),hash(i+vec2(1,0)),u.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x),u.y);}',
-    'float fbm(vec2 p){float v=0.,a=.55;for(int i=0;i<3;i++){v+=a*noise(p);p=p*2.13+vec2(5.2,1.3);a*=.5;}return v;}',
+    'highp float fbm(highp vec2 p){highp float v=0.,a=.55;for(int i=0;i<3;i++){v+=a*noise(p);p=p*2.13+vec2(5.2,1.3);a*=.5;}return v;}',
+    // 2-octave fbm for the far layer, renormalised (x.9625/.825) so
+    // its mean/range match the 3-octave version it replaces
+    'highp float fbm2(highp vec2 p){highp float v=.55*noise(p)+.275*noise(p*2.13+vec2(5.2,1.3));return v*1.1667;}',
     // soft-knee bright pass (bloom threshold)
     'float brightPass(float v,float th,float knee){float x=max(v-th,0.);return x*x/(x+knee);}',
-    'vec3 aces(vec3 x){return clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.);}',
     'void main(){',
-    ' vec2 uv=gl_FragCoord.xy/uRes;',
+    ' highp vec2 uv=gl_FragCoord.xy/uRes;',
     ' float asp=uRes.x/uRes.y;',
     ' vec2 q=vec2((uv.x-.5)*asp,uv.y-.46);',          // aspect-corrected, centre slightly high
-    ' float t=uTime;',
+    ' highp float t=uTime;',
     // colour cycle phase (warm->blue), livelier now (Lotfi: more movement)
     ' float cyc=.5+.5*sin(t*.9);',
     ' float cyc2=.5+.5*sin(t*.9+2.1);',
@@ -97,18 +114,20 @@
     // colours): depth parallax (far fog drifts slow/small, near fog
     // streams faster/larger), eased curved paths, one refined sheen.
     ' float ang=.13*sin(t*.38); float ca=cos(ang),sa=sin(ang);',
-    ' vec2 qs=mat2(ca,-sa,sa,ca)*q;',                       // slow swirl
-    ' vec2 flow=vec2(-.30,-.17);',                          // stream direction
-    ' vec2 p=qs*1.85+flow*t*1.25;',                         // NEAR layer: faster
-    ' vec2 warp=vec2(fbm(p+vec2(t*.16,-t*.11)),fbm(p+vec2(5.2-t*.13,1.3+t*.15)));',
-    ' vec2 pw=p+(warp-.5)*2.6;',
+    ' highp vec2 qs=mat2(ca,-sa,sa,ca)*q;',                 // slow swirl
+    ' highp vec2 flow=vec2(-.30,-.17);',                    // stream direction
+    ' highp vec2 p=qs*1.85+flow*t*1.25;',                   // NEAR layer: faster
+    ' highp vec2 warp=vec2(fbm(p+vec2(t*.16,-t*.11)),fbm(p+vec2(5.2-t*.13,1.3+t*.15)));',
+    ' highp vec2 pw=p+(warp-.5)*2.6;',
     // motion-blur taps: average the fog along the flow (temporal smear)
-    ' float fog=0.; float fog2=0.;',
-    ' for(int i=0;i<4;i++){float k=float(i)/3.-.5;',
-    '  fog+=fbm(pw+flow*k*.85);',
-    // FAR layer: half speed, finer scale, counter-drift = parallax depth
-    '  fog2+=fbm(qs*.95+vec2(11.7,3.1)-flow*t*.45+flow*k*.35);}',
-    ' fog*=.25; fog2*=.25;',
+    ' float fog=0.;',
+    ' for(int i=0;i<3;i++){float k=float(i)*.5-.5;',
+    '  fog+=fbm(pw+flow*k*.85);}',
+    ' fog*=.3333;',
+    // FAR layer: half speed, finer scale, counter-drift = parallax
+    // depth. Its old motion-blur offsets were <=0.05 noise units —
+    // one centre tap of 2-octave fbm is visually identical.
+    ' float fog2=fbm2(qs*.95+vec2(11.7,3.1)-flow*t*.45);',
     // three blurred light masses on EASED CURVED paths (easeInOut +
     // arc lift, like a premium product film), motion-blur trail behind
     ' float mass=0.; float massB=0.;',
@@ -118,11 +137,14 @@
     '  vec2 c=mix(vec2(-.80,-.58),vec2(.80,.64),eph);',
     '  c.y+=.34*sin(eph*3.14159+fi*1.7);',                  // arc
     '  c.x+=.10*sin(t*.6+fi*2.4);',                         // gentle sway
-    '  float fade=pow(sin(ph*3.14159),1.5);',
-    '  float rad=mix(4.4,2.6,sin(ph*3.14159));',            // swell mid-path
-    '  for(int j=0;j<3;j++){vec2 cc=c-vec2(.30,.20)*float(j)*.15;',
+    '  float sph=sin(ph*3.14159); float fade=sph*sqrt(sph);',
+    '  float rad=mix(4.4,2.6,sph);',                        // swell mid-path
+    // trail: 2 taps (weights 1.15/.95, second at 1.58 steps) match
+    // the old 3-tap trail total weight, centroid and spread
+    '  for(int j=0;j<2;j++){float fj=float(j);',
+    '   vec2 cc=c-vec2(.30,.20)*(fj*1.58)*.15;',
     '   float dd=dot(q-cc,q-cc);',
-    '   float g=exp(-dd*rad*(i==1?1.9:1.))*fade*(1.-float(j)*.30);',
+    '   float g=exp(-dd*rad*(i==1?1.9:1.))*fade*(1.15-fj*.20);',
     '   if(i==1) massB+=g; else mass+=g;}}',
     // wide gaussian core + fog + sweeping masses = scene field
     ' float d2=dot(q,q);',
@@ -132,7 +154,6 @@
     ' float b1=brightPass(field,.46,.14);',
     ' float halo=exp(-d2*7.0)*.9;',                    // tight halo
     ' float mid=exp(-d2*2.4)*.58;',                    // mid bloom
-    ' float wash=exp(-d2*.85)*.20;',                    // wide atmospheric wash to edges
     ' float bloom=b1*1.25+halo*.10+mid*.06;',
     // first-experiment colours: creamy #FAF8F5 base, light and airy.
     // On a light ground bloom composites by tinting (normal blending),
@@ -172,32 +193,60 @@
     ' float band=(q.x*.72+q.y*.70)-mix(-1.15,1.15,sheenPh);',
     ' float sheen=exp(-band*band*7.)*sheenEnv;',
     ' col=mix(col,vec3(1.,.995,.985),clamp(sheen*.5,0.,.55)*uIntensity);',
-    ' col=mix(col,vec3(.98,.52,.34),exp(-pow(band-.15,2.)*20.)*.20*uIntensity*sheenEnv);',
-    ' col=mix(col,vec3(.30,.56,.93),exp(-pow(band+.15,2.)*20.)*.20*uIntensity*sheenEnv);',
+    ' float bo1=band-.15; float bo2=band+.15;',
+    ' col=mix(col,vec3(.98,.52,.34),exp(-bo1*bo1*20.)*.20*uIntensity*sheenEnv);',
+    ' col=mix(col,vec3(.30,.56,.93),exp(-bo2*bo2*20.)*.20*uIntensity*sheenEnv);',
     // gentle warm vignette, corners a touch deeper cream (not dark)
     ' col*=1.-.05*smoothstep(.2,1.1,d2);',
     ' col=mix(vec3(dot(col,vec3(.299,.587,.114))),col,1.06);', // saturation grade
     // fine grain, barely-there on cream
-    ' col+=(hash(gl_FragCoord.xy+fract(t)*371.)-.5)*.012;',
+    ' highp vec2 gp=gl_FragCoord.xy; col+=(hash(gp+fract(t)*371.)-.5)*.012;',
     ' gl_FragColor=vec4(col,1.);',
     '}'
   ].join('\n');
 
+  // ── Adaptive resolution ──────────────────────────────────────────
+  // Internal canvas is capped phone-class on EVERY viewport (desktop
+  // must not render larger than a phone: the glow is diffuse and CSS
+  // upscales it ~6x on PC, so extra pixels buy nothing visible).
+  // Start low for a smooth first glide, scale down further if frame
+  // times stay high, scale up one step if comfortably at 60fps.
+  var vw = Math.max(1, window.innerWidth), vh = Math.max(1, window.innerHeight);
+  var aspect = vh / vw;
+  var startW = Math.min(236, Math.max(200, Math.round(vw * 0.60)));
+  var maxW = Math.min(260, Math.max(startW, Math.round(vw * 0.70)));
+  var minW = Math.max(140, Math.round(startW * 0.62));
+  var curW = startW;
+
   var gl = null, prog = null, uRes, uTime, uIntensity, uFlare;
+  function setCanvasWidth(w) {
+    curW = w;
+    if (!canvas) return;
+    canvas.width = w;
+    canvas.height = Math.max(1, Math.round(w * aspect));
+    if (gl) gl.viewport(0, 0, canvas.width, canvas.height);
+  }
   function initGL() {
     if (!canvas) return false;
-    try { gl = canvas.getContext('webgl', { antialias: false, depth: false, stencil: false }) ||
+    try { gl = canvas.getContext('webgl', { antialias: false, depth: false, stencil: false,
+                                            alpha: false, powerPreference: 'low-power' }) ||
                  canvas.getContext('experimental-webgl'); } catch (e) { gl = null; }
     if (!gl) return false;
     function sh(type, src) {
       var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
       return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
     }
-    var vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, FRAG);
-    if (!vs || !fs) return false;
-    prog = gl.createProgram();
-    gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return false;
+    function build(frag) {
+      var vs = sh(gl.VERTEX_SHADER, VERT), fs = sh(gl.FRAGMENT_SHADER, frag);
+      if (!vs || !fs) return null;
+      var pr = gl.createProgram();
+      gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
+      return gl.getProgramParameter(pr, gl.LINK_STATUS) ? pr : null;
+    }
+    // Split-precision shader first; all-highp retry if a driver
+    // rejects mixed precision (never lose the glow over precision).
+    prog = build(FRAG) || build(FRAG.replace('precision mediump float;', 'precision highp float;'));
+    if (!prog) return false;
     gl.useProgram(prog);
     var buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -209,18 +258,17 @@
     uTime = gl.getUniformLocation(prog, 'uTime');
     uIntensity = gl.getUniformLocation(prog, 'uIntensity');
     uFlare = gl.getUniformLocation(prog, 'uFlare');
-    // capped resolution: glow is diffuse, half-res is invisible, fast on weak phones
-    var w = Math.min(300, Math.max(200, Math.round(window.innerWidth * 0.65)));
-    canvas.width = w;
-    canvas.height = Math.round(w * window.innerHeight / Math.max(1, window.innerWidth));
-    gl.viewport(0, 0, canvas.width, canvas.height);
+    setCanvasWidth(startW);
     return true;
   }
   var glOk = initGL();
+  if (!glOk && canvas) setCanvasWidth(startW);
 
   var speed = reduced ? 0.55 : 1;
+  var renders = 0;
   function render(tSec, intensity, flare) {
     if (!glOk) return;
+    renders++;
     gl.uniform2f(uRes, canvas.width, canvas.height);
     gl.uniform1f(uTime, tSec * speed);
     gl.uniform1f(uIntensity, intensity);
@@ -235,53 +283,122 @@
   // Writings prominent (Lotfi: «ابرز الكتابات»): logo/name/tagline
   // sharp and readable almost immediately — no dissolve, no blur
   // emergence; only a gentle 6px rise + fade from 0.85 opacity.
+  // Seamless handoff from the OS PWA splash: first frame matches the
+  // system splash (logo alone, centred, larger), then the logo
+  // glides up and settles as glow + writings fade in. No break.
+  // Style writes are cached and stop entirely once each element has
+  // settled — after ~1.2s the DOM side costs nothing per frame.
   var risers = [
-    { el: mark, delay: 0, dur: 450 },
-    { el: title, delay: 70, dur: 450 },
-    { el: sub, delay: 150, dur: 450 }
+    { el: mark, delay: 0, dur: 450, doneAt: 780 },
+    { el: title, delay: 70, dur: 450, doneAt: 780 },
+    { el: sub, delay: 150, dur: 450, doneAt: 860 }
   ];
+  var writeCache = new WeakMap();
+  function write(el, prop, val) {
+    var c = writeCache.get(el);
+    if (!c) { c = {}; writeCache.set(el, c); }
+    if (c[prop] !== val) { c[prop] = val; el.style[prop] = val; }
+  }
+  risers.forEach(function (r) { if (r.el) write(r.el, 'filter', 'none'); });
+  if (mark) write(mark, 'opacity', '1');
+  var risersSettled = false;
   function setRisers(elapsed, finalSharp) {
-    // Seamless handoff from the OS PWA splash (Lotfi, 27 Dec 2026:
-    // logo jumped between the orange first screen and the glow): the
-    // first painted frame matches the system splash — creamy ground,
-    // logo alone, centred and larger — then the logo glides up and
-    // settles at its opening size as glow + writings fade in. No break.
+    if (risersSettled && !finalSharp) return;
     for (var i = 0; i < risers.length; i++) {
       var r = risers[i]; if (!r.el) continue;
-      var p = finalSharp ? 1 : smooth(0, 1, (elapsed - r.delay) / r.dur);
-      r.el.style.filter = 'none';
+      if (!finalSharp && elapsed > r.doneAt && r.settled) continue;
       if (r.el === mark) {
         var mp = finalSharp ? 1 : smooth(0, 1, elapsed / 780);
-        r.el.style.opacity = '1';
-        r.el.style.transform = 'translateY(' + ((1 - mp) * 92).toFixed(1) + 'px) scale(' +
-          (1.18 - 0.18 * mp).toFixed(3) + ')';
+        write(r.el, 'transform', 'translateY(' + ((1 - mp) * 92).toFixed(1) + 'px) scale(' +
+          (1.18 - 0.18 * mp).toFixed(3) + ')');
       } else {
         var tp = finalSharp ? 1 : smooth(0, 1, (elapsed - 260 - r.delay) / r.dur);
-        r.el.style.opacity = String(tp);
-        r.el.style.transform = 'translateY(' + ((1 - tp) * 10).toFixed(1) + 'px)';
+        write(r.el, 'opacity', tp.toFixed(3));
+        write(r.el, 'transform', 'translateY(' + ((1 - tp) * 10).toFixed(1) + 'px)');
       }
+      if (finalSharp || elapsed >= r.doneAt) r.settled = true;
     }
-    if (canvas) canvas.style.opacity = String(finalSharp ? 1 : smooth(0, 1, elapsed / 850));
-    if (veil) veil.style.opacity = String(finalSharp ? 0 : (1 - smooth(0, 1, elapsed / 1200)) * 0.10);
+    if (canvas && (finalSharp || elapsed <= 900))
+      write(canvas, 'opacity', (finalSharp ? 1 : smooth(0, 1, elapsed / 850)).toFixed(3));
+    if (veil && (finalSharp || elapsed <= 1250))
+      write(veil, 'opacity', (finalSharp ? 0 : (1 - smooth(0, 1, elapsed / 1200)) * 0.10).toFixed(3));
+    if (finalSharp || elapsed >= 1250) risersSettled = true;
+  }
+
+  var rafId = 0, running = false;
+  function stopLoop() {
+    running = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+  function releaseGL() {
+    // Reveal is done: free the GPU context instead of holding it for
+    // the whole session. The splash never re-opens.
+    if (gl) {
+      try {
+        var ext = gl.getExtension('WEBGL_lose_context');
+        if (ext) ext.loseContext();
+      } catch (e) { /* ignore */ }
+    }
+    glOk = false;
   }
 
   function leave() {
     if (leaving) return;
     leaving = true;
     clearTimeout(failsafe);
+    stopLoop();
     splash.classList.add('splash-leaving');
-    if (motionOff) { splash.style.opacity = '0'; return; }
-    var t0 = nowMs();
+    if (motionOff) { splash.style.opacity = '0'; releaseGL(); return; }
+    var t0 = nowMs(), lastGlow = 0;
     var fade = function (now) {
       var p = Math.min(1, (now - t0) / 340);
       var e = 1 - Math.pow(1 - p, 2);
       splash.style.opacity = String(1 - e);
-      render(start ? (now - start) / 1000 : 1.6, 1, e * 0.9); // bloom flares as it reveals
+      // bloom flares as it reveals; glow respects the slow-device cap,
+      // the DOM fade itself stays every rAF
+      if (p >= 1 || !glowInterval || now - lastGlow >= glowInterval - 1) {
+        lastGlow = now;
+        render(start ? (now - start) / 1000 : 1.6, 1, e * 0.9);
+      }
       if (p < 1) requestAnimationFrame(fade);
+      else releaseGL();
     };
     requestAnimationFrame(fade);
   }
-  window.LanGoSplash = { leave: leave };
+
+  // ── Frame pacing: adaptive quality + smart fps cap ───────────────
+  // Cap the GLOW at 30fps only when the device cannot hold 60 (frame
+  // EMA > 23ms); the DOM logo glide keeps updating every rAF, so the
+  // movement the eye tracks stays smooth. Cap lifts if frames recover.
+  var ema = 0, frames = 0, lastFrame = 0, lastGlowAt = 0;
+  var glowInterval = 0, goodFrames = 0, lastAdapt = 0, upscales = 0;
+  function adapt(now, elapsed) {
+    if (frames <= 6 || !ema) return; // ignore boot/compile jank
+    if (ema > 23 && !glowInterval && elapsed > 300) { glowInterval = 1000 / 30; goodFrames = 0; }
+    else if (glowInterval) {
+      if (ema < 17.3) { if (++goodFrames > 50) { glowInterval = 0; goodFrames = 0; } }
+      else goodFrames = 0;
+    }
+    if (now - lastAdapt < 350) return;
+    if (ema > 21 && curW > minW) {
+      setCanvasWidth(Math.max(minW, Math.round(curW * 0.82)));
+      lastAdapt = now;
+    } else if (ema < 17.4 && elapsed > 650 && curW < maxW && upscales < 1 && !glowInterval) {
+      setCanvasWidth(Math.min(maxW, Math.round(curW * 1.12)));
+      upscales++;
+      lastAdapt = now;
+    }
+  }
+
+  window.LanGoSplash = {
+    leave: leave,
+    stats: function () {
+      return { canvasW: canvas ? canvas.width : 0, canvasH: canvas ? canvas.height : 0,
+               emaMs: Math.round(ema * 10) / 10, glowFpsCap: glowInterval ? 30 : 0,
+               frames: frames, renders: renders, risersSettled: risersSettled };
+    }
+  };
 
   if (motionOff) {
     render(1.6, 0.95, 0);           // one still glow frame
@@ -291,17 +408,44 @@
   // No WebGL (rare): CSS gradient fallback bg, but logo still emerges
   // sharp via the same rAF loop below (render() is a no-op).
 
+  var hiddenAt = 0;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      hiddenAt = nowMs();
+      stopLoop(); // pause: no rendering while hidden
+    } else if (!leaving && splash.classList.contains('active') && !running) {
+      if (start !== null && hiddenAt) start += nowMs() - hiddenAt; // timeline doesn't jump
+      hiddenAt = 0;
+      lastFrame = 0;
+      running = true;
+      rafId = requestAnimationFrame(frame);
+    }
+  });
+
   setRisers(0, false);
   function frame(now) {
-    if (leaving || !splash.classList.contains('active')) return;
+    rafId = 0;
+    if (leaving || !splash.classList.contains('active')) { running = false; return; }
+    if (document.hidden) { running = false; return; } // visibilitychange resumes
     if (start === null) start = now;
     var elapsed = now - start;
+    if (lastFrame) {
+      var dt = now - lastFrame;
+      if (dt > 0 && dt <= 120) ema = ema ? ema * 0.85 + dt * 0.15 : dt;
+    }
+    lastFrame = now;
+    frames++;
+    adapt(now, elapsed);
     var bloomRaw = Math.min(1, elapsed / 900);
     var bloomIn = 1 - Math.pow(1 - bloomRaw, 3); // easeOutCubic, premium settle
-    render(elapsed / 1000, 0.25 + 0.75 * bloomIn, 0);
+    if (!glowInterval || now - lastGlowAt >= glowInterval - 1) {
+      lastGlowAt = now;
+      render(elapsed / 1000, 0.25 + 0.75 * bloomIn, 0);
+    }
     setRisers(elapsed, false);
-    if (elapsed < 2400) requestAnimationFrame(frame);
-    else setRisers(0, true);
+    if (elapsed < 2400) rafId = requestAnimationFrame(frame);
+    else { running = false; setRisers(0, true); }
   }
-  requestAnimationFrame(frame);
+  running = true;
+  rafId = requestAnimationFrame(frame);
 })();
