@@ -1444,3 +1444,5 @@ body.sheet-open .empty-area-hint { display: none !important; }
 .ac-ic{color:var(--muted);display:flex;flex:none}
 .ac-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ac-label mark{background:none;color:var(--primary);font-weight:900}
+/* Round 27: torch active state */
+#btn-bc-torch.torch-on{background:var(--primary);color:var(--on-primary);border-color:var(--primary)}

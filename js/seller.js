@@ -1274,7 +1274,12 @@ async function openAdmin() {
   $('admin-stats').innerHTML = `<div class="spinner"></div>`;
   adminStores = {};
   adminCursor = null;
-  await loadAdminPage();
+  // Round 27: sections load in parallel and each is bounded — one
+  // stalled read can no longer pin the whole Admin sheet on a spinner.
+  loadAdminPage().catch(() => {
+    list.innerHTML = `<div class="sheet-sub">${esc(t.loadError ?? 'تعذّر التحميل')}</div><button class="btn-soft full" id="admin-retry">${esc(t.retry ?? 'إعادة المحاولة')}</button>`;
+    $('admin-retry')?.addEventListener('click', openAdmin);
+  });
   renderAdminStats().catch(() => {});
   renderAdminReports().catch(() => {});
   emit('admin:opened'); // round 20: referrals + launch reset sections
@@ -1652,7 +1657,13 @@ export function initSellerEvents() {
     handleScannedCode(code, { force: true }); // explicit user action always re-runs
   });
   $('manual-barcode').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-manual-barcode').click(); });
-  $('btn-bc-torch').addEventListener('click', async () => { torchOn = !torchOn; await scanner?.setTorch(torchOn).catch(() => {}); });
+  $('btn-bc-torch').addEventListener('click', async () => {
+    if (!scanner) return; // customer scan wires its own torch (features20)
+    const next = !torchOn;
+    const ok = await scanner.setTorch(next).catch(() => false);
+    if (ok) { torchOn = next; $('btn-bc-torch').classList.toggle('torch-on', torchOn); }
+    else toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز');
+  });
   $('bc-photo-input').addEventListener('change', async e => {
     const f = e.target.files?.[0]; if (!f) return;
     const out = await decodeImageFile(f).catch(() => null);
@@ -1719,6 +1730,7 @@ export function initSellerEvents() {
       const changed = totals.geo + totals.photos + totals.currencies + totals.ranks + (totals.offers || 0);
       toast(changed ? t.backfillDone(totals.geo, totals.photos, totals.currencies, totals.ranks, totals.offers || 0) : t.backfillNone, 5000);
       if (totals.purged) toast(t.backfillPurged(totals.purged), 5000);
+      if (totals.purgeError) toast(t.backfillPurgeFailed ? t.backfillPurgeFailed(totals.purgeError) : totals.purgeError, 7000);
       // Round 26: failures are named, never a bare count.
       if (totals.failed) toast(`${t.backfillFailed(totals.failed)}${totals.failedNames?.length ? `: ${totals.failedNames.join('، ')}` : ''}`, 7000);
       openAdmin();

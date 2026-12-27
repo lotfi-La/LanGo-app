@@ -131,6 +131,36 @@ export async function restGet(path, { timeoutMs = REST_TIMEOUT_MS, retries = 1, 
   }
   throw lastErr || new Error(`REST failed ${path}`);
 }
+/* ── REST-first writes (round 27) ──
+   Root cause (Lotfi live, 27 Dec 2026): reads went REST-first in
+   round 25/26, but writes still rode the SDK WebSocket that hangs
+   on his network — «إضافة محل» sat on «جاري الحفظ...» forever and
+   the Admin list (SDK getStoresPage) spun forever. Writes now go
+   over plain HTTPS with the user's ID token, hard-bounded; the SDK
+   is only a bounded fallback when REST cannot reach the server at
+   all (transport failure, never an HTTP answer — a 401/403 is a
+   definitive rules verdict the SDK would only repeat). */
+export const REST_WRITE_TIMEOUT_MS = 10000;
+export async function restWrite(method, path, body, { authToken = null, timeoutMs = REST_WRITE_TIMEOUT_MS } = {}) {
+  const url = `${FIREBASE_CONFIG.databaseURL}/${path ? `${path}.json` : '.json'}${authToken ? `?auth=${encodeURIComponent(authToken)}` : ''}`;
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const r = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      ...(ctrl ? { signal: ctrl.signal } : {})
+    });
+    if (!r.ok) {
+      const err = new Error(`REST ${r.status} ${method} ${path}`);
+      err.status = r.status;
+      if (r.status === 401 || r.status === 403) err.code = 'PERMISSION_DENIED';
+      throw err;
+    }
+    return await r.json().catch(() => null);
+  } finally { if (timer) clearTimeout(timer); }
+}
 /* Race a promise against a hard deadline so a hung transport can
    never pin a skeleton: rejects with Error('timeout') after ms. */
 export function withTimeout(promise, ms, label = 'timeout') {
@@ -245,6 +275,37 @@ class FirebaseData {
     catch { /* fall through to the SDK */ }
     return withTimeout(sdkFn(), 2000);
   }
+  /* Round 27: REST-first write with the signed-in token. A 401 can
+     mean a stale token (post sign-in lag) — refresh once and retry.
+     A transport failure (no HTTP answer) earns one bounded SDK
+     attempt; an HTTP denial is final and surfaces to the caller. */
+  async _restWrite(method, path, body, sdkFn) {
+    const u = this.auth?.currentUser;
+    let tok = u ? await u.getIdToken().catch(() => null) : null;
+    try {
+      return await restWrite(method, path, body, { authToken: tok });
+    } catch (e) {
+      if (e?.status === 401 && u) {
+        tok = await u.getIdToken(true).catch(() => null);
+        return restWrite(method, path, body, { authToken: tok });
+      }
+      if (e?.status) throw e; // definitive HTTP verdict (403 rules, 400…)
+      if (sdkFn) return withTimeout(sdkFn(), 4000);
+      throw e;
+    }
+  }
+  _write(path, value) {
+    return this._restWrite('PUT', path, value,
+      () => this.D.set(this.D.ref(this.db, path), value));
+  }
+  _patch(path, patch) {
+    return this._restWrite('PATCH', path, patch,
+      () => this.D.update(this.D.ref(this.db, path), patch));
+  }
+  _removeRest(path) {
+    return this._restWrite('DELETE', path, undefined,
+      () => this.D.remove(this.D.ref(this.db, path)));
+  }
   async getStore(id) {
     const v = await this._restFirst(`stores/${id}`, async () => {
       const s = await this.D.get(this.D.ref(this.db, `stores/${id}`));
@@ -252,15 +313,25 @@ class FirebaseData {
     });
     return v || null;
   }
-  /* Admin pagination: bounded pages by key — never one full-tree read. */
+  /* Admin pagination: bounded pages by key — never one full-tree read.
+     Round 27: REST-first. This was the last unbounded SDK read on the
+     Admin path; on Lotfi's network the list spun forever. */
   async getStoresPage(afterKey = null, limit = 100) {
-    const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
-    const q = afterKey
-      ? query(ref(this.db, 'stores'), orderByKey(), startAfter(afterKey), limitToFirst(limit))
-      : query(ref(this.db, 'stores'), orderByKey(), limitToFirst(limit));
-    const s = await get(q);
-    const stores = s.val() || {};
-    const keys = Object.keys(stores);
+    let stores = null;
+    try {
+      const q = `orderBy=${encodeURIComponent('"$key"')}&limitToFirst=${limit}`
+        + (afterKey ? `&startAfter=${encodeURIComponent(JSON.stringify(afterKey))}` : '');
+      stores = (await restGet('stores', { query: q })) || {};
+    } catch { /* SDK fallback below */ }
+    if (!stores) {
+      const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
+      const q = afterKey
+        ? query(ref(this.db, 'stores'), orderByKey(), startAfter(afterKey), limitToFirst(limit))
+        : query(ref(this.db, 'stores'), orderByKey(), limitToFirst(limit));
+      const s = await withTimeout(get(q), 4000);
+      stores = s.val() || {};
+    }
+    const keys = Object.keys(stores).sort();
     return { stores, lastKey: keys.length ? keys[keys.length - 1] : afterKey, done: keys.length < limit };
   }
   /* Server-side product-name prefix search over product_index (RTDB
@@ -277,8 +348,16 @@ class FirebaseData {
     const out = new Map();
     for (const p of prefixes) {
       try {
-        const s = await get(query(ref(this.db, 'product_index'), orderByChild('name_lc'), startAt(p), endAt(p + '\uf8ff'), limitToFirst(40)));
-        for (const [, e] of Object.entries(s.val() || {})) {
+        // Round 27: REST-first (SDK query hung on Lotfi's network).
+        let v = null;
+        try {
+          const q = `orderBy=${encodeURIComponent('"name_lc"')}&startAt=${encodeURIComponent(JSON.stringify(p))}&endAt=${encodeURIComponent(JSON.stringify(p + '\uf8ff'))}&limitToFirst=40`;
+          v = await restGet('product_index', { query: q });
+        } catch {
+          const s = await withTimeout(get(query(ref(this.db, 'product_index'), orderByChild('name_lc'), startAt(p), endAt(p + '\uf8ff'), limitToFirst(40))), 2000);
+          v = s.val();
+        }
+        for (const [, e] of Object.entries(v || {})) {
           const pid = e.pid || '';
           if (pid && !out.has(pid)) out.set(pid, { pid, ...e });
         }
@@ -287,11 +366,18 @@ class FirebaseData {
     return rankMatches(qNorm, [...out.values()]).map(x => x.e).slice(0, limit);
   }
   async countProductIndex(maxPages = 40) {
+    // Round 27: one shallow REST read returns keys only — the old
+    // SDK page walk (40 × 500 full entries) hung the Admin stats.
+    try {
+      const v = (await restGet('product_index', { shallow: true })) || {};
+      const seen = new Set(Object.keys(v).map(k => k.split('__')[0]));
+      return { count: seen.size, capped: false };
+    } catch { /* SDK fallback below */ }
     const { ref, get, query, orderByKey, startAfter, limitToFirst } = this.D;
     const seen = new Set(); let after = null, capped = false;
     for (let i = 0; i < maxPages; i++) {
       const q = after ? query(ref(this.db, 'product_index'), orderByKey(), startAfter(after), limitToFirst(500)) : query(ref(this.db, 'product_index'), orderByKey(), limitToFirst(500));
-      const s = await get(q).catch(() => null);
+      const s = await withTimeout(get(q), 3000).catch(() => null);
       const keys = Object.keys(s?.val() || {});
       keys.forEach(k => seen.add(k.split('__')[0])); // suffix entries share a pid
       if (keys.length < 500) return { count: seen.size, capped };
@@ -317,7 +403,7 @@ class FirebaseData {
     try {
       const thumb = await makeThumb(data.cover_image_url);
       if (!thumb) return data;
-      await this.D.set(this.D.ref(this.db, `photos/${sid}`), { full: data.cover_image_url, thumb, updated_at: Date.now() });
+      await this._write(`photos/${sid}`, { full: data.cover_image_url, thumb, updated_at: Date.now() });
       return { ...data, cover_image_url: null, photoThumb: thumb, photoRef: `photos/${sid}` };
     } catch { return data; }
   }
@@ -328,10 +414,12 @@ class FirebaseData {
      bare counter increments (rank burning) are rejected server-side.
      Optimistic loop: a lost race re-reads the counter and retries. */
   async _claimTierRank(sid, ownerUid) {
-    const { ref, get, update } = this.D;
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
-        const cur = Number((await get(ref(this.db, 'meta/storeCounter'))).val()) || 0;
+        // Round 27: counter read + atomic claim over REST (the SDK
+        // get/update pair hung the whole store save on Lotfi's network).
+        const tok = await this.auth?.currentUser?.getIdToken().catch(() => null);
+        const cur = Number(await restGet('meta/storeCounter', { authToken: tok })) || 0;
         const rank = cur + 1;
         const tier = tierForRank(rank);
         const patch = {
@@ -344,7 +432,7 @@ class FirebaseData {
           patch[`stores/${sid}/tier`] = tier;
           patch[`stores/${sid}/tierUntil`] = Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS);
         }
-        await update(ref(this.db), patch);
+        await this._patch('', patch);
         return { tierRank: rank, tier };
       } catch { /* lost race or rules not yet republished: retry */ }
     }
@@ -374,13 +462,15 @@ class FirebaseData {
       if (refSid && refSid !== sid) data = { ...data, referredBy: refSid };
       else refSid = null;
     }
-    await set(ref(this.db, `stores/${sid}`), data);
-    await set(ref(this.db, `sellers/${data.owner}/stores/${sid}`), true);
+    // Round 27: REST writes — SDK set() never settled on Lotfi's
+    // network, so «جاري الحفظ...» spun forever (27 Dec live).
+    await this._write(`stores/${sid}`, data);
+    await this._write(`sellers/${data.owner}/stores/${sid}`, true);
     if (refSid) {
       try {
         const inviter = await this.getStore(refSid).catch(() => null);
         if (inviter && !inviter.testStore && inviter.owner !== data.owner) {
-          await set(ref(this.db, `referrals/${refSid}/${sid}`), {
+          await this._write(`referrals/${refSid}/${sid}`, {
             inviterUid: inviter.owner, inviteeUid: data.owner, status: 'pending', ts: Date.now()
           });
         }
@@ -392,7 +482,7 @@ class FirebaseData {
         // Branches inherit the main store's tier; no rank, no counter.
         const main = await this.getStore(data.branchOf).catch(() => null);
         const tier = tierOf(main);
-        if (tier) await this.D.update(ref(this.db, `stores/${sid}`), { tier, tierUntil: main.tierUntil || null }).catch(() => {});
+        if (tier) await this._patch(`stores/${sid}`, { tier, tierUntil: main.tierUntil || null }).catch(() => {});
       } else {
         await this._claimTierRank(sid, data.owner);
       }
@@ -535,7 +625,12 @@ class FirebaseData {
   }
   async deleteProduct(storeId, pid) {
     const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
+    // Round 26: clean every node the product owns (photo first — its
+    // rule resolves ownership through the index entry removed below).
+    await remove(ref(this.db, `photos/products/${pid}`)).catch(() => {});
     await remove(ref(this.db, `products/${storeId}/${pid}`));
+    for (const node of ['price_history', 'views', 'product_watchers'])
+      await remove(ref(this.db, `${node}/${storeId}/${pid}`)).catch(() => {});
     try {
       const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8)));
       const keys = [];
@@ -582,7 +677,9 @@ class FirebaseData {
       for (let i = 0; i < paths.length; i += 50) {
         const chunk = {};
         for (const p of paths.slice(i, i + 50)) chunk[p] = null;
-        await this.D.update(this.D.ref(this.db), chunk);
+        // Round 27: REST multi-path delete (SDK update hung on Lotfi's
+        // network — a purge could stall exactly like the store save).
+        await this._patch('', chunk);
       }
     };
     const deadIndex = [];
@@ -672,7 +769,7 @@ class FirebaseData {
     const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], purged: 0 };
     // Round 26: purge orphans first so the index refresh below only
     // ever writes entries for living stores.
-    try { const p = await this.purgeOrphanIndex(); totals.purged = p.total ?? (p.index + p.products + p.claims); } catch { /* purge is best-effort */ }
+    try { const p = await this.purgeOrphanIndex(); totals.purged = p.total ?? (p.index + p.products + p.claims); } catch (e) { totals.purgeError = e?.code || e?.message || 'error'; }
     const all = [];
     let after = null;
     for (;;) {
@@ -820,8 +917,13 @@ class FirebaseData {
     return s?.exists() ? s.val() : {};
   }
   async getStoreCounter() {
-    const s = await this.D.get(this.D.ref(this.db, 'meta/storeCounter'));
-    return Number(s.val()) || 0;
+    try {
+      const tok = await this.auth?.currentUser?.getIdToken().catch(() => null);
+      return Number(await restGet('meta/storeCounter', { authToken: tok })) || 0;
+    } catch {
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, 'meta/storeCounter')), 3000).catch(() => null);
+      return Number(s?.val()) || 0;
+    }
   }
   async getFounders() {
     const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
@@ -977,10 +1079,19 @@ class FirebaseData {
     return uids.length;
   }
   async searchByBarcode(code) {
-    const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
-    const s = await get(query(ref(this.db, 'product_index'), orderByChild('barcode'), equalTo(String(code)), limitToFirst(60))).catch(() => null);
+    // Round 27: REST-first + bounded. The unbounded SDK query hung
+    // after a successful scan, so the verdict (exists / not) never came.
+    let v = null;
+    try {
+      const q = `orderBy=${encodeURIComponent('"barcode"')}&equalTo=${encodeURIComponent(JSON.stringify(String(code)))}&limitToFirst=60`;
+      v = await restGet('product_index', { query: q });
+    } catch {
+      const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
+      const s = await withTimeout(get(query(ref(this.db, 'product_index'), orderByChild('barcode'), equalTo(String(code)), limitToFirst(60))), 3000).catch(() => null);
+      v = s?.val();
+    }
     const seen = new Set(), out = [];
-    for (const e of Object.values(s?.val() || {})) {
+    for (const e of Object.values(v || {})) {
       const k = `${e.storeId}/${e.pid}`;
       if (seen.has(k)) continue;
       seen.add(k); out.push(e);
@@ -1260,8 +1371,12 @@ class FirebaseData {
     return { liked: !liked, count: Number(res.snapshot.val()) || 0 };
   }
   async barcodeLookup(code) {
-    const s = await this.D.get(this.D.ref(this.db, `barcode_index/${code}`));
-    return s.exists() ? s.val() : null;
+    // Round 27: REST-first + bounded (see searchByBarcode).
+    try { return (await restGet(`barcode_index/${code}`)) || null; }
+    catch {
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, `barcode_index/${code}`)), 3000).catch(() => null);
+      return s?.exists() ? s.val() : null;
+    }
   }
   get firebaseApp() { return this.app || null; }
   async saveAiCorrection(record) {
@@ -1270,10 +1385,18 @@ class FirebaseData {
   async reportPrice(data) { return this.D.push(this.D.ref(this.db, 'reports'), data).key; }
   async getReports() {
     // Bounded: newest 200 reports only (round 17 — no unbounded node reads).
-    const { ref, get, query, orderByChild, limitToLast } = this.D;
-    const s = await get(query(ref(this.db, 'reports'), orderByChild('ts'), limitToLast(200)));
-    if (!s.exists()) return [];
-    return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
+    // Round 27: REST-first (Admin sections hung on the SDK transport).
+    let v = null;
+    try {
+      const q = `orderBy=${encodeURIComponent('"ts"')}&limitToLast=200`;
+      v = await restGet('reports', { query: q });
+    } catch {
+      const { ref, get, query, orderByChild, limitToLast } = this.D;
+      const s = await withTimeout(get(query(ref(this.db, 'reports'), orderByChild('ts'), limitToLast(200))), 3000).catch(() => null);
+      v = s?.exists() ? s.val() : null;
+    }
+    if (!v) return [];
+    return Object.entries(v).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
   async deleteReport(id) { await this.D.remove(this.D.ref(this.db, `reports/${id}`)); }
   /* ── price confirmations + report loop (round 12) ── */
@@ -1448,9 +1571,14 @@ class FirebaseData {
   /* ── missing-product requests ── */
   async addRequest(data) { return this.D.push(this.D.ref(this.db, 'requests'), data).key; }
   async getRequests() {
-    const s = await this.D.get(this.D.ref(this.db, 'requests'));
-    if (!s.exists()) return [];
-    return Object.entries(s.val()).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
+    let v = null;
+    try { v = await restGet('requests'); }
+    catch {
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, 'requests')), 3000).catch(() => null);
+      v = s?.exists() ? s.val() : null;
+    }
+    if (!v) return [];
+    return Object.entries(v).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
   async deleteRequest(id) { await this.D.remove(this.D.ref(this.db, `requests/${id}`)); }
   /* ── admin: VIP / suspension flags ── */
@@ -1796,6 +1924,9 @@ class DemoData {
   }
   async deleteProduct(storeId, pid) {
     delete this.db.products[storeId]?.[pid];
+    if (this.db.photos?.products) delete this.db.photos.products[pid];
+    for (const node of ['history', 'views', 'product_watchers'])
+      if (this.db[node]?.[storeId]) delete this.db[node][storeId][pid];
     if (this.db.product_index) for (const k of Object.keys(this.db.product_index)) if (k === pid || k.startsWith(pid + '__')) delete this.db.product_index[k];
     if (this.db.stores[storeId])
       this.db.stores[storeId].product_names = Object.values(this.db.products[storeId] || {}).map(p => p.name).filter(Boolean);

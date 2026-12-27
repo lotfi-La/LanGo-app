@@ -9,7 +9,7 @@ import { $, $$, esc, bdi, toast, debounce, fmtDist, timeSince, getUserId, geohas
 import { t, fmt, fmtCur, fmtApprox, toBase, catLabel, curLang, saveErrText } from './i18n.js';
 import { CATEGORY_IDS, CAT_ICON, DEMO, AI_APPCHECK_SITE_KEY } from './config.js';
 import { icon } from './icons.js';
-import { Data } from './data.js';
+import { Data, withTimeout } from './data.js';
 import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap } from './map.js';
 import { ensureStore, confirmStats, openDrawer } from './stores.js';
@@ -127,10 +127,12 @@ export const claimReviewPoint = sid => claimAndToast('reviews', sid, {});
    sweep unclaimed accepted ones whenever the account opens. */
 export async function claimPendingPoints() {
   try {
+    // Round 26: every read bounded — a hung transport resolves to
+    // the empty fallback instead of pinning the account card.
     const [ledger, sugs, reps] = await Promise.all([
-      Data.getMyPoints().catch(() => ({})),
-      Data.getMySuggestions().catch(() => []),
-      Data.getMyReports().catch(() => [])
+      withTimeout(Data.getMyPoints(), 8000).catch(() => ({})),
+      withTimeout(Data.getMySuggestions(), 8000).catch(() => []),
+      withTimeout(Data.getMyReports(), 8000).catch(() => [])
     ]);
     let earned = 0;
     for (const s of sugs) {
@@ -149,11 +151,15 @@ export async function claimPendingPoints() {
     return earned;
   } catch { return 0; }
 }
-export async function renderPointsCard() {
-  const box = $('points-card');
-  if (!box) return;
-  const ledger = await Data.getMyPoints().catch(() => ({}));
-  const { total, counts } = pointsTotal(ledger);
+/* Round 26: the card paints synchronously (cached ledger, else
+   the honest zero state) and refreshes behind a bound. Before, it
+   awaited an unbounded SDK read before painting — on Lotfi's
+   stalled transport the bordered empty card sat under the account
+   header as a blank pill forever. The CSS :empty guard is the
+   last-resort net; this paint is the fix. */
+let lastLedger = null;
+function paintPoints(box, ledger) {
+  const { total, counts } = pointsTotal(ledger || {});
   const badge = badgeFor(total);
   const next = [...BADGE_LEVELS].reverse().find(b => total < b.min);
   box.innerHTML = `
@@ -168,12 +174,20 @@ export async function renderPointsCard() {
     </div>
     <div class="sheet-sub">${esc(t.pointsHint)}</div>`;
 }
+export async function renderPointsCard() {
+  const box = $('points-card');
+  if (!box) return;
+  paintPoints(box, lastLedger || {});
+  const ledger = await withTimeout(Data.getMyPoints(), 8000).catch(() => null);
+  if (ledger) { lastLedger = ledger; paintPoints(box, ledger); }
+}
 
 /* ═══════════ SCAN IN STORE → CHEAPEST NEARBY ═══════════ */
-let custScanner = null, custScanBusy = false, scanContextSid = null;
+let custScanner = null, custScanBusy = false, scanContextSid = null, custTorchOn = false;
 export async function openCustomerScan(contextSid = null) {
   scanContextSid = contextSid || S.drawerStoreId || null;
-  custScanBusy = false;
+  custScanBusy = false; custTorchOn = false;
+  $('btn-bc-torch')?.classList.remove('torch-on');
   $('barcode-modal').hidden = false;
   $('manual-barcode').value = '';
   $('bc-result').hidden = true;
@@ -201,9 +215,13 @@ export async function handleCustomerCode(code) {
   custScanBusy = true;
   try {
     $('barcode-status').textContent = t.bcFound(code);
+    // Round 27: hard bound — the verdict (exists / not exists) must
+    // always arrive; a stalled read resolves to the not-found card
+    // with its search-by-name action instead of silence.
+    const bound = (p, ms, fb) => Promise.race([p, new Promise(r => setTimeout(() => r(fb), ms))]);
     const [entries, idx] = await Promise.all([
-      Data.searchByBarcode(code).catch(() => []),
-      Data.barcodeLookup(code).catch(() => null)
+      bound(Data.searchByBarcode(code).catch(() => []), 6000, []),
+      bound(Data.barcodeLookup(code).catch(() => null), 6000, null)
     ]);
     await closeCustomerScan();
     await renderScanResults(code, entries, idx?.name || entries[0]?.name || '');
@@ -485,6 +503,15 @@ export function initFeatures20() {
   });
   $('img-search-go')?.addEventListener('click', runImageSearch);
   $('btn-barcode-close')?.addEventListener('click', () => { if (custScanner) closeCustomerScan(); });
+  // Round 27: the torch button was wired only to the seller scanner —
+  // in the customer scan (Lotfi's screenshot) it did nothing at all.
+  $('btn-bc-torch')?.addEventListener('click', async () => {
+    if (!custScanner) return;
+    const next = !custTorchOn;
+    const ok = await custScanner.setTorch(next).catch(() => false);
+    if (ok) { custTorchOn = next; $('btn-bc-torch').classList.toggle('torch-on', custTorchOn); }
+    else toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز');
+  });
   // Heatmap controls live in the layers popover.
   $('heat-switch')?.addEventListener('click', () => setHeatmap(!heatActive));
   $('heat-mode-seg')?.addEventListener('click', e => {

@@ -314,7 +314,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
 
   function drawVideoFrame(canvas) {
     const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
-    const scale = Math.min(1, 1920 / Math.max(vw, vh));
+    const scale = Math.min(1, 1280 / Math.max(vw, vh)); // round 27: 1920px attempts saturated the A24 CPU
     ensureCanvasSize(canvas, Math.round(vw * scale), Math.round(vh * scale));
     canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
     return canvas;
@@ -324,7 +324,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
     const vw = videoEl.videoWidth, vh = videoEl.videoHeight;
     const sw = Math.round(vw * 0.7), sh = Math.round(vh * 0.5);
     const sx = Math.round((vw - sw) / 2), sy = Math.round((vh - sh) / 2);
-    const dw = Math.min(1600, Math.round(sw * 1.6)), dh = Math.round(sh * (dw / sw));
+    const dw = Math.min(1200, Math.round(sw * 1.6)), dh = Math.round(sh * (dw / sw));
     ensureCanvasSize(canvas, dw, dh);
     canvas.getContext('2d').drawImage(videoEl, sx, sy, sw, sh, 0, 0, dw, dh);
     return canvas;
@@ -373,7 +373,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
     } catch { /* a bad tick must never kill the loop */ }
     // setTimeout loop (not rAF): immune to animation×0 / rAF throttling.
     // While a result is held the loop slows to a background cadence.
-    if (!stopped) frameTimer = setTimeout(() => frameTick(ZXing, readerFast, readerHard), heldCode ? 600 : 150);
+    if (!stopped) frameTimer = setTimeout(() => frameTick(ZXing, readerFast, readerHard), heldCode ? 600 : 110);
   }
 
   async function snapshotTick(ZXing, readerFull) {
@@ -383,19 +383,9 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
         snapCount++;
         let source = null; // ImageBitmap from ImageCapture, else null → draw video
         if (imageCapture) {
-          try {
-            // Every 6th snapshot, try a full-resolution photo still (helps tiny codes);
-            // grabFrame otherwise. Both guarded — failures fall back to the video frame.
-            if (snapCount % 6 === 0 && typeof imageCapture.takePhoto === 'function') {
-              const blob = await Promise.race([
-                imageCapture.takePhoto(),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('takePhoto timeout')), 1500)),
-              ]);
-              source = await createImageBitmap(blob);
-            } else {
-              source = await imageCapture.grabFrame();
-            }
-          } catch { source = null; }
+          // Round 27: grabFrame only — takePhoto stalled the preview
+          // for over a second on the A24 and starved the stream loop.
+          try { source = await imageCapture.grabFrame(); } catch { source = null; }
         }
         const drawSnap = () => {
           if (source) {
@@ -418,7 +408,7 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
   function scheduleSnap() {
     if (stopped || !snapZXing || heldCode) return; // paused while a result is held
     if (snapTimer) clearTimeout(snapTimer);
-    snapTimer = setTimeout(() => snapshotTick(snapZXing, snapReader), 800);
+    snapTimer = setTimeout(() => snapshotTick(snapZXing, snapReader), 1400); // round 27: was 800ms full-res stills competing with the stream loop
   }
   let snapZXing = null;
   let snapReader = null;
@@ -467,11 +457,13 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
     },
     async setTorch(on) {
       const t = getTrack();
-      if (!t || !controller.isTorchSupported()) return false;
-      try {
-        await t.applyConstraints({ advanced: [{ torch: !!on }] });
-        return true;
-      } catch { return false; }
+      if (!t) return false;
+      // Round 27: try both constraint shapes — some Android Chrome
+      // builds reject the advanced form and accept the flat one.
+      try { await t.applyConstraints({ advanced: [{ torch: !!on }] }); return true; }
+      catch { /* flat form below */ }
+      try { await t.applyConstraints({ torch: !!on }); return true; }
+      catch { return false; }
     },
   };
 
@@ -513,6 +505,42 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
       try { if (typeof ImageCapture !== 'undefined' && track) imageCapture = new ImageCapture(track); } catch { imageCapture = null; }
       hintClockStart = Date.now();
       state('scanning', { torch: controller.isTorchSupported() });
+      // Round 27: torch capability can appear a moment after play()
+      // on Android — re-emit so the button shows up when it exists.
+      if (!controller.isTorchSupported()) {
+        let tries = 0;
+        const poll = setInterval(() => {
+          if (stopped || ++tries > 10) { clearInterval(poll); return; }
+          if (controller.isTorchSupported()) { clearInterval(poll); state('scanning', { torch: true }); }
+        }, 300);
+      }
+      // Round 27 fast path: Chrome Android's native BarcodeDetector
+      // (hardware-accelerated) runs beside ZXing and usually wins in
+      // ~100ms; ZXing stays as the fallback for everything it misses.
+      try {
+        if (typeof BarcodeDetector !== 'undefined') {
+          const formats = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code'];
+          const supported = await BarcodeDetector.getSupportedFormats().catch(() => formats);
+          const use = formats.filter(f => supported.includes(f));
+          if (use.length) {
+            const detector = new BarcodeDetector({ formats: use });
+            let fails = 0;
+            const nativeTick = async () => {
+              if (stopped) return;
+              try {
+                if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+                  const hits = await detector.detect(videoEl);
+                  fails = 0;
+                  const hit = hits?.find(h => h.rawValue);
+                  if (hit) handleSuccess(String(hit.rawValue), String(hit.format || '').toUpperCase());
+                }
+              } catch { if (++fails > 20) return; }
+              if (!stopped) setTimeout(nativeTick, heldCode ? 600 : 90);
+            };
+            nativeTick();
+          }
+        }
+      } catch { /* native detector is an accelerator only */ }
       probeEAN = new ZXing.EAN13Reader();
       probeHints = buildHints(ZXing, { oneDOnly: true });
       frameTick(ZXing,
@@ -671,7 +699,7 @@ export function guessCategory(tagsOrText, fallback = 'general', nameText = '') {
    each source did (round 17 — UPCitemdb trial is rate-limited and
    CORS-blocked on GitHub Pages; its failures must be visible in the
    result's attempts list, not silently swallowed). */
-async function fetchJSONStatus(url, timeoutMs = 6000) {
+async function fetchJSONStatus(url, timeoutMs = 4000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -800,9 +828,16 @@ export async function lookupBarcode(code, localLookupFn) {
       });
     } catch { out.attempts.push({ source: 'local', status: 'error' }); }
   }
-  if (!complete()) merge(await fromOpenFacts('https://world.openfoodfacts.org', clean, 'openfoodfacts', out.attempts));
-  if (!complete()) merge(await fromOpenFacts('https://world.openproductsfacts.org', clean, 'openproductsfacts', out.attempts));
-  if (!complete()) merge(await fromOpenFacts('https://world.openbeautyfacts.org', clean, 'openbeautyfacts', out.attempts));
+  // Round 27: the three Open*Facts sources run in parallel — the
+  // sequential chain could take 4 × 6s before answering exists/not.
+  if (!complete()) {
+    const hits = await Promise.all([
+      fromOpenFacts('https://world.openfoodfacts.org', clean, 'openfoodfacts', out.attempts),
+      fromOpenFacts('https://world.openproductsfacts.org', clean, 'openproductsfacts', out.attempts),
+      fromOpenFacts('https://world.openbeautyfacts.org', clean, 'openbeautyfacts', out.attempts),
+    ]);
+    hits.forEach(merge);
+  }
   if (!complete()) merge(await fromUPCitemdb(clean, out.attempts));
 
   out.found = !!(out.name || out.brand || out.image_url);
