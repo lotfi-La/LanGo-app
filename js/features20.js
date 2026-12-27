@@ -324,15 +324,15 @@ async function runImageSearch() {
 }
 
 /* ═══════════ PRICE HEATMAP ═══════════ */
-let heatLayer = null, heatActive = false, heatMode = 'category', heatTerm = '', heatCat = 'food'; // default category: toggling colours immediately (empty product term coloured nothing)
+let heatLayer = null, heatActive = false, heatGen = 0, heatMode = 'category', heatTerm = '', heatCat = 'food'; // default category: toggling colours immediately (empty product term coloured nothing)
 const HEAT_CELL = 6; // geohash precision ≈ 1.2km × 0.6km cells
-function heatColor(ratio) {
+function heatColor(ratio, alpha) {
   // green (cheap) → amber → red (expensive)
   const stops = [[46, 160, 67], [210, 180, 60], [235, 91, 56]];
   const x = Math.max(0, Math.min(1, ratio)) * (stops.length - 1);
   const i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
   const c = stops[i].map((v, j) => Math.round(v + (stops[i + 1][j] - v) * f));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
+  return alpha == null ? `rgb(${c[0]},${c[1]},${c[2]})` : `rgba(${c[0]},${c[1]},${c[2]},${alpha})`;
 }
 export function heatCells(entries, storesById) {
   const cells = new Map();
@@ -353,11 +353,13 @@ export function heatCells(entries, storesById) {
 export async function renderHeatmap() {
   const map = getMap();
   if (!map || !heatActive) return;
+  const gen = ++heatGen; // stale async renders must never re-add after toggle-off
   const entries = heatMode === 'category' || !heatTerm
     ? await Data.searchByCategory(heatCat, 300).catch(() => [])
     : await Data.searchProductIndex(normSearch(heatTerm), 300).catch(() => []);
   const storeIds = [...new Set(entries.map(e => e.storeId))];
   await Promise.all(storeIds.filter(id => !S.stores[id]).slice(0, 120).map(id => ensureStore(id).catch(() => null)));
+  if (!heatActive || gen !== heatGen) return;
   const cells = heatCells(entries, S.stores);
   if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
   const legend = $('heat-legend');
@@ -372,10 +374,14 @@ export async function renderHeatmap() {
     const b = geohashCellBounds(c.cell);
     if (!b) continue;
     const ratio = hi > lo ? (c.avg - lo) / (hi - lo) : 0.5;
-    const rect = L.rectangle([[b.south, b.west], [b.north, b.east]], {
-      color: heatColor(ratio), weight: 1, fillColor: heatColor(ratio), fillOpacity: 0.55, interactive: false
+    // Soft circular gradient blob (no hard-edged squares): radial fade to transparent.
+    const size = 190;
+    const blob = L.marker([(b.south + b.north) / 2, (b.west + b.east) / 2], {
+      interactive: false, keyboard: false,
+      icon: L.divIcon({ className: 'heat-blob-wrap', iconSize: [size, size], iconAnchor: [size / 2, size / 2],
+        html: `<span class="heat-blob" style="background:radial-gradient(circle, ${heatColor(ratio, 0.62)} 0%, ${heatColor(ratio, 0.38)} 38%, ${heatColor(ratio, 0.14)} 62%, ${heatColor(ratio, 0)} 74%)"></span>` })
     });
-    rect.addTo(heatLayer);
+    blob.addTo(heatLayer);
     const label = L.marker([(b.south + b.north) / 2, (b.west + b.east) / 2], {
       interactive: false,
       icon: L.divIcon({ className: 'heat-label-wrap', html: `<span class="heat-label">${esc(fmt(Math.round(c.avg)))}</span>`, iconSize: null })
@@ -394,10 +400,12 @@ export function setHeatmap(onState) {
   if (sw) { sw.classList.toggle('on', heatActive); sw.setAttribute('aria-checked', String(heatActive)); }
   $('heat-controls').hidden = !heatActive;
   if (!heatActive) {
+    heatGen++; // invalidate any in-flight render so it cannot resurrect the layer
     const map = getMap();
-    if (map && heatLayer) map.removeLayer(heatLayer);
+    if (map && heatLayer) { try { map.removeLayer(heatLayer); } catch { /* already gone */ } }
     heatLayer = null;
-    $('heat-legend').hidden = true;
+    document.querySelectorAll('.heat-blob-wrap, .heat-label-wrap').forEach(el => el.remove());
+    const legend = $('heat-legend'); if (legend) legend.hidden = true;
     return;
   }
   renderHeatmap();

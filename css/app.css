@@ -1438,6 +1438,8 @@ body.sheet-open .empty-area-hint { display: none !important; }
 .heat-grad { width: 54px; height: 9px; border-radius: 999px; background: linear-gradient(90deg, rgb(46,160,67), rgb(210,180,60), rgb(235,91,56)); flex: 0 0 54px; }
 [dir="rtl"] .heat-grad { background: linear-gradient(-90deg, rgb(46,160,67), rgb(210,180,60), rgb(235,91,56)); }
 .heat-label-wrap { background: transparent; border: 0; }
+.heat-blob-wrap { background: transparent; border: 0; pointer-events: none; }
+.heat-blob { display: block; width: 100%; height: 100%; border-radius: 50%; pointer-events: none; }
 .heat-label { background: rgba(20,24,28,.78); color: #fff; font-size: 10.5px; font-weight: 800; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
 .referral-card { border: 1px solid var(--border); border-radius: 16px; padding: 12px 14px; margin-top: 14px; background: var(--surface-2, rgba(128,128,128,.06)); }
 .referral-link-row { display: flex; gap: 7px; flex-wrap: wrap; margin: 8px 0; }
