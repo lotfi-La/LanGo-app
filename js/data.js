@@ -1120,10 +1120,19 @@ class FirebaseData {
     return out;
   }
   async searchByCategory(cat, limit = 300) {
-    const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
-    const s = await get(query(ref(this.db, 'product_index'), orderByChild('category'), equalTo(cat), limitToFirst(limit))).catch(() => null);
+    // REST-first (round 27 lesson): the SDK get() hung on Lotfi's
+    // network, so the price heatmap coloured nothing (27 Dec 2026).
+    let v = null;
+    try {
+      const q = `orderBy=${encodeURIComponent('"category"')}&equalTo=${encodeURIComponent(JSON.stringify(cat))}&limitToFirst=${limit}`;
+      v = await restGet('product_index', { query: q });
+    } catch {
+      const { ref, get, query, orderByChild, equalTo, limitToFirst } = this.D;
+      const s = await withTimeout(get(query(ref(this.db, 'product_index'), orderByChild('category'), equalTo(cat), limitToFirst(limit))), 3000).catch(() => null);
+      v = s?.val() || null;
+    }
     const seen = new Set(), out = [];
-    for (const e of Object.values(s?.val() || {})) {
+    for (const e of Object.values(v || {})) {
       const k = `${e.storeId}/${e.pid}`;
       if (seen.has(k)) continue;
       seen.add(k); out.push(e);

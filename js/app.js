@@ -796,8 +796,25 @@ async function boot() {
   on('map:ready', startInitialLoad);
   startInitialLoad();
   renderFounders().catch(() => {});
-  { const b = $('btn-contact'); if (b && CONTACT_EMAIL) { b.href = 'mailto:' + CONTACT_EMAIL; b.hidden = false; } }
-  Data.getContactEmail().then(email => { const b = $('btn-contact'); if (b && email) { b.href = 'mailto:' + email; b.hidden = false; } }).catch(() => {});
+  { const b = $('btn-contact');
+    const setContact = email => { if (!b || !email) return; b.href = 'mailto:' + email; b.hidden = false;
+      const shown = $('contact-email-shown'); if (shown) shown.textContent = email; };
+    setContact(CONTACT_EMAIL);
+    Data.getContactEmail().then(setContact).catch(() => {});
+    if (b) b.addEventListener('click', async e => {
+      // PC browsers often have no mailto handler: click did nothing
+      // (Lotfi, 27 Dec 2026). On fine-pointer devices copy+show the
+      // address instead; phones keep the direct mailto open.
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      if (coarse) return;
+      e.preventDefault();
+      const email = (b.href || '').replace(/^mailto:/, '') || CONTACT_EMAIL;
+      try { await navigator.clipboard.writeText(email); }
+      catch { try { const ta = document.createElement('textarea'); ta.value = email;
+        ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta);
+        ta.select(); document.execCommand('copy'); ta.remove(); } catch { /* toast shows it */ } }
+      toast(t.contactCopied ? t.contactCopied(email) : email, 5000);
+    }); }
   checkNotifications().catch(() => {});
   on('auth:changed', () => checkNotifications().catch(() => {}));
   if (!navigator.onLine) showOfflineBanner();

@@ -324,7 +324,7 @@ async function runImageSearch() {
 }
 
 /* ═══════════ PRICE HEATMAP ═══════════ */
-let heatLayer = null, heatActive = false, heatMode = 'product', heatTerm = '', heatCat = 'food';
+let heatLayer = null, heatActive = false, heatMode = 'category', heatTerm = '', heatCat = 'food'; // default category: toggling colours immediately (empty product term coloured nothing)
 const HEAT_CELL = 6; // geohash precision ≈ 1.2km × 0.6km cells
 function heatColor(ratio) {
   // green (cheap) → amber → red (expensive)
@@ -353,9 +353,9 @@ export function heatCells(entries, storesById) {
 export async function renderHeatmap() {
   const map = getMap();
   if (!map || !heatActive) return;
-  const entries = heatMode === 'category'
+  const entries = heatMode === 'category' || !heatTerm
     ? await Data.searchByCategory(heatCat, 300).catch(() => [])
-    : (heatTerm ? await Data.searchProductIndex(normSearch(heatTerm), 300).catch(() => []) : []);
+    : await Data.searchProductIndex(normSearch(heatTerm), 300).catch(() => []);
   const storeIds = [...new Set(entries.map(e => e.storeId))];
   await Promise.all(storeIds.filter(id => !S.stores[id]).slice(0, 120).map(id => ensureStore(id).catch(() => null)));
   const cells = heatCells(entries, S.stores);
@@ -373,7 +373,7 @@ export async function renderHeatmap() {
     if (!b) continue;
     const ratio = hi > lo ? (c.avg - lo) / (hi - lo) : 0.5;
     const rect = L.rectangle([[b.south, b.west], [b.north, b.east]], {
-      color: heatColor(ratio), weight: 1, fillColor: heatColor(ratio), fillOpacity: 0.45, interactive: false
+      color: heatColor(ratio), weight: 1, fillColor: heatColor(ratio), fillOpacity: 0.55, interactive: false
     });
     rect.addTo(heatLayer);
     const label = L.marker([(b.south + b.north) / 2, (b.west + b.east) / 2], {

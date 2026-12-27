@@ -68,7 +68,7 @@
   function nowMs() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   function failsafeReveal() {
-    if (typeof stopOpeningSound === 'function') stopOpeningSound(200);
+    if (typeof stopOpeningSound === 'function' && !window.__langoSoundByTap) stopOpeningSound(200);
     if (typeof stopLoop === 'function') stopLoop();
     if (!splash.classList.contains('active')) return;
     splash.classList.remove('active');
@@ -101,6 +101,8 @@
     if (!soundArmed) return;
     soundArmed = false;
     document.removeEventListener('pointerdown', soundOnInteract, true);
+    document.removeEventListener('mousedown', soundOnInteract, true);
+    document.removeEventListener('touchend', soundOnInteract, true);
     document.removeEventListener('keydown', soundOnInteract, true);
   }
   function cleanupSound() {
@@ -115,7 +117,12 @@
     soundSrc = null; soundGain = null; soundCtx = null; soundBuf = null;
   }
   function stopOpeningSound(fadeMs) {
-    if (soundState !== 'playing') { disarmSound(); if (soundState === 'blocked') soundState = 'stopped'; return; }
+    if (soundState !== 'playing') {
+      // Blocked by autoplay (regular tab): keep the first-interaction
+      // listener armed past the reveal instead of giving up.
+      if (soundState === 'blocked' && nowMs() - soundT0 <= 60000) { armSound(); return; }
+      disarmSound(); if (soundState === 'blocked') soundState = 'stopped'; return;
+    }
     soundState = 'stopped';
     disarmSound();
     var fade = (fadeMs || 150) / 1000;
@@ -156,7 +163,8 @@
         soundState === 'stopped' || soundState === 'late') return;
     if (soundCtx.state === 'running') {
       if (!fromTap && !soundGlowReady && nowMs() - soundT0 < 400) return; // frame() retries
-      if (!fromTap && (leaving || !splash.classList.contains('active'))) return;
+      if (!fromTap && (leaving || !splash.classList.contains('active')) &&
+        nowMs() - soundT0 > 60000) return; // regular-tab window
       startOpeningSound();
     } else {
       soundState = 'blocked';
@@ -164,10 +172,13 @@
     }
   }
   function soundOnInteract() {
-    // Only while the splash is still relevant — never mid-session.
-    if (leaving || !splash.classList.contains('active')) { disarmSound(); return; }
+    // Regular browser tab (not installed): autoplay is blocked until
+    // the first interaction, which may come after the splash has
+    // revealed (Lotfi, 27 Dec 2026: sound in app, silent in tab).
+    // First interaction anywhere within 60s plays it at once.
+    if (nowMs() - soundT0 > 60000) { disarmSound(); cleanupSound(); return; }
     disarmSound();
-    soundStartedByTap = true;
+    soundStartedByTap = true; window.__langoSoundByTap = true;
     soundPendingTap = true; // decode may still be running: start on decode
     if (!soundCtx) return;
     try {
@@ -183,6 +194,8 @@
     if (soundArmed || soundState === 'playing') return;
     soundArmed = true;
     document.addEventListener('pointerdown', soundOnInteract, true);
+    document.addEventListener('mousedown', soundOnInteract, true);
+    document.addEventListener('touchend', soundOnInteract, true);
     document.addEventListener('keydown', soundOnInteract, true);
   }
   try {
@@ -210,11 +223,11 @@
       tryResume();
       soundRetryTimer = setInterval(function () {
         if (soundState === 'playing' || soundState === 'ended' ||
-            soundState === 'stopped' || nowMs() - soundT0 > 2400) {
+            soundState === 'stopped' || nowMs() - soundT0 > 3000) {
           clearInterval(soundRetryTimer); soundRetryTimer = 0; return;
         }
         tryResume();
-      }, 120);
+      }, 500);
       var onDecoded = function (buf) {
         soundBuf = buf;
         soundDecodeMs = Math.round(nowMs() - soundT0);
@@ -252,7 +265,7 @@
       stopOpeningSound(140);
   }, true);
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden) stopOpeningSound(60);
+    if (document.hidden) { if (soundState === 'playing') stopOpeningSound(60); }
     else if (soundCtx && soundBuf) maybeStartSound(soundPendingTap);
   });
 
