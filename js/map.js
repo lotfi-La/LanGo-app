@@ -1020,7 +1020,14 @@ export function initMapEvents() {
   $('loc-opt-retry')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); requestCompassPermission(); requestLocation(); });
   $('loc-opt-manual')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); emit('loc:help'); });
   $('loc-opt-continue')?.addEventListener('click', () => { closeSheet('loc-options-sheet'); fitStores(true); });
-  $('btn-layers').addEventListener('click', () => { $('layers-pop').hidden = !$('layers-pop').hidden; });
+  $('btn-layers').addEventListener('click', e => { e.stopPropagation(); $('layers-pop').hidden = !$('layers-pop').hidden; });
+  $('btn-layers-close')?.addEventListener('click', () => { $('layers-pop').hidden = true; });
+  document.addEventListener('pointerdown', e => {
+    const pop = $('layers-pop');
+    if (!pop || pop.hidden) return;
+    if (!pop.contains(e.target) && !$('btn-layers').contains(e.target)) pop.hidden = true;
+  }, true);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') $('layers-pop').hidden = true; });
   document.querySelectorAll('.layer-opt').forEach(b => b.addEventListener('click', () => { setLayer(b.dataset.layer); $('layers-pop').hidden = true; }));
   $('loc-banner-retry').addEventListener('click', () => requestLocation());
   $('loc-banner-manual').addEventListener('click', () => emit('loc:help'));
