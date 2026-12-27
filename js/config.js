@@ -13,7 +13,9 @@ export const FIREBASE_CONFIG = {
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 // App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
-export const APP_VERSION = '2.3.18';
+export const APP_VERSION = '2.3.19';
+/* Public owner contact (Lotfi, 27 Dec 2026) — shown as «تواصل معنا» mailto. */
+export const CONTACT_EMAIL = 'abdellatif.boudjelal@univ-tiaret.dz';
 
 /* Per-store currency (round 19). Prices are stored and shown in the
    store's own currency; cross-currency comparison converts to the

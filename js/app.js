@@ -3,7 +3,7 @@
 import { S, emit, on, storeThumb } from './state.js';
 import { $, $$, esc, safeId, toast, netToast, dismissToasts, timeSince, getUserId, getAlias, starsHTML } from './utils.js';
 import { t, setLang, curLang, saveErrText, fmtCur } from './i18n.js';
-import { CITIES, DEMO, APP_VERSION } from './config.js';
+import { CITIES, DEMO, APP_VERSION, CONTACT_EMAIL } from './config.js';
 import { Data, saveToCache, loadFromCache, clearCache, restGet, withTimeout } from './data.js';
 import { initSheets, openSheet, closeSheet, showScreen, setTab, buildStars, setBusy, emptyState, bindSwitch, anySheetOpen } from './ui.js';
 import { mountCityPicker, cityLabel, loadCities } from './cities.js';
@@ -796,6 +796,7 @@ async function boot() {
   on('map:ready', startInitialLoad);
   startInitialLoad();
   renderFounders().catch(() => {});
+  { const b = $('btn-contact'); if (b && CONTACT_EMAIL) { b.href = 'mailto:' + CONTACT_EMAIL; b.hidden = false; } }
   Data.getContactEmail().then(email => { const b = $('btn-contact'); if (b && email) { b.href = 'mailto:' + email; b.hidden = false; } }).catch(() => {});
   checkNotifications().catch(() => {});
   on('auth:changed', () => checkNotifications().catch(() => {}));
