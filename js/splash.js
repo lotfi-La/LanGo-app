@@ -68,6 +68,7 @@
   function nowMs() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
 
   function failsafeReveal() {
+    if (typeof stopOpeningSound === 'function') stopOpeningSound(200);
     if (typeof stopLoop === 'function') stopLoop();
     if (!splash.classList.contains('active')) return;
     splash.classList.remove('active');
@@ -77,6 +78,153 @@
   var failsafe = setTimeout(failsafeReveal, 2600);
   splash.addEventListener('click', function () {
     if (!window.__langoSplashReady) { clearTimeout(failsafe); failsafeReveal(); }
+  });
+
+  // ── Opening sound (v2.3.15, Lotfi approved Atlantic B edit) ──────
+  // WebAudio, not <audio>: the site CSP (default-src 'self') blocks
+  // data: media, and decodeAudioData gives exact start/stop control.
+  // Decoded immediately at splash start (54KB, ~ms) so it starts in
+  // sync with the glow; if decode somehow lands >1.2s late it is
+  // dropped rather than starting out of sync. Single instance, never
+  // replays. Autoplay-blocked (context suspended): first tap/key
+  // while the splash is still up starts it (that tap also skips, so
+  // it plays over the reveal); no interaction = no late surprise.
+  // Hard stop (short fade, no click) on skip / timer reveal / page
+  // hidden; listeners removed and context closed on end/stop.
+  // Device silent/mute respected via the OS audio route; gain 0.9.
+  var soundState = 'idle'; // idle|decoding|playing|blocked|ended|stopped|late
+  var soundCtx = null, soundGain = null, soundSrc = null, soundBuf = null;
+  var soundT0 = nowMs(), soundStartedByTap = false, soundArmed = false, soundPendingTap = false;
+  var soundCleanupTimer = 0;
+  function disarmSound() {
+    if (!soundArmed) return;
+    soundArmed = false;
+    document.removeEventListener('pointerdown', soundOnInteract, true);
+    document.removeEventListener('keydown', soundOnInteract, true);
+  }
+  function cleanupSound() {
+    disarmSound();
+    clearTimeout(soundCleanupTimer);
+    try { if (soundSrc) { soundSrc.onended = null; soundSrc.disconnect(); } } catch (e) { /* ignore */ }
+    try { if (soundGain) soundGain.disconnect(); } catch (e) { /* ignore */ }
+    if (soundCtx && soundCtx.state !== 'closed') {
+      try { var cp = soundCtx.close(); if (cp && cp.catch) cp.catch(function () {}); } catch (e) { /* ignore */ }
+    }
+    soundSrc = null; soundGain = null; soundCtx = null; soundBuf = null;
+  }
+  function stopOpeningSound(fadeMs) {
+    if (soundState !== 'playing') { disarmSound(); if (soundState === 'blocked') soundState = 'stopped'; return; }
+    soundState = 'stopped';
+    disarmSound();
+    var fade = (fadeMs || 150) / 1000;
+    try {
+      var t = soundCtx.currentTime;
+      soundGain.gain.cancelScheduledValues(t);
+      soundGain.gain.setValueAtTime(soundGain.gain.value, t);
+      soundGain.gain.linearRampToValueAtTime(0, t + fade);
+      soundSrc.stop(t + fade + 0.02);
+    } catch (e) { /* ignore */ }
+    soundCleanupTimer = setTimeout(cleanupSound, (fadeMs || 150) + 120);
+  }
+  function startOpeningSound() {
+    if (!soundCtx || !soundBuf || soundState === 'playing' ||
+        soundState === 'ended' || soundState === 'stopped') return;
+    if (window.__langoOpeningSoundPlayed) return; // single instance
+    window.__langoOpeningSoundPlayed = true; soundPendingTap = false;
+    try {
+      soundSrc = soundCtx.createBufferSource();
+      soundSrc.buffer = soundBuf;
+      soundGain = soundCtx.createGain();
+      soundGain.gain.value = 0.9;
+      soundSrc.connect(soundGain);
+      soundGain.connect(soundCtx.destination);
+      soundSrc.onended = function () {
+        if (soundState === 'playing') soundState = 'ended';
+        cleanupSound();
+      };
+      soundSrc.start(0);
+      soundState = 'playing';
+      disarmSound();
+    } catch (e) { soundState = 'stopped'; cleanupSound(); }
+  }
+  function maybeStartSound(fromTap) {
+    if (!soundCtx || !soundBuf) return;
+    if (soundState === 'playing' || soundState === 'ended' ||
+        soundState === 'stopped' || soundState === 'late') return;
+    if (soundCtx.state === 'running') {
+      if (!fromTap && nowMs() - soundT0 > 1200) { soundState = 'late'; cleanupSound(); return; }
+      startOpeningSound();
+    } else {
+      soundState = 'blocked';
+      armSound();
+    }
+  }
+  function soundOnInteract() {
+    // Only while the splash is still relevant — never mid-session.
+    if (leaving || !splash.classList.contains('active')) { disarmSound(); return; }
+    disarmSound();
+    soundStartedByTap = true;
+    soundPendingTap = true; // decode may still be running: start on decode
+    if (!soundCtx) return;
+    try {
+      var rp = soundCtx.resume();
+      if (rp && rp.then) rp.then(function () { maybeStartSound(true); }).catch(function () {});
+      else maybeStartSound(true);
+    } catch (e) { /* ignore */ }
+    // Also start synchronously inside the gesture (iOS): the source
+    // begins the moment the context flips to running.
+    if (soundBuf && soundState !== 'playing') startOpeningSound();
+  }
+  function armSound() {
+    if (soundArmed || soundState === 'playing') return;
+    soundArmed = true;
+    document.addEventListener('pointerdown', soundOnInteract, true);
+    document.addEventListener('keydown', soundOnInteract, true);
+  }
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (AC && window.LanGoOpeningSound && !document.hidden &&
+        !window.__langoOpeningSoundPlayed) {
+      soundCtx = new AC({ latencyHint: 'interactive' });
+      soundState = 'decoding';
+      armSound(); // capture a tap even while decoding
+      if (soundCtx.state !== 'running') {
+        try { var rp0 = soundCtx.resume(); if (rp0 && rp0.catch) rp0.catch(function () {}); } catch (e) { /* ignore */ }
+      }
+      var b64 = window.LanGoOpeningSound.split(',')[1] || '';
+      var bin = atob(b64);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      var onDecoded = function (buf) {
+        soundBuf = buf;
+        if (soundPendingTap) { maybeStartSound(true); return; }
+        if (soundCtx && soundCtx.state !== 'running') {
+          try {
+            var rp = soundCtx.resume(); // autoplay attempt (engaged PWA)
+            if (rp && rp.then) rp.then(function () { maybeStartSound(false); })
+              .catch(function () { maybeStartSound(false); });
+            else maybeStartSound(false);
+          } catch (e) { maybeStartSound(false); }
+        } else maybeStartSound(false);
+      };
+      var onDecodeFail = function () { soundState = 'stopped'; cleanupSound(); };
+      // Decode on an OfflineAudioContext: it always runs, so the
+      // buffer is ready even while the playback context is suspended
+      // by autoplay policy (decode on a suspended context can stall).
+      var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      var decoder = OAC ? new OAC(2, 44100 * 3, 44100) : soundCtx;
+      var dp = decoder.decodeAudioData(bytes.buffer, onDecoded, onDecodeFail);
+      if (dp && dp.catch) dp.catch(function () { /* callback path handles */ });
+    }
+  } catch (e) { soundState = 'stopped'; cleanupSound(); }
+  // Skip tap: stop at once — unless this tap just unlocked the sound
+  // (autoplay was blocked), then let it play over the reveal.
+  splash.addEventListener('pointerdown', function () {
+    if (soundState === 'playing' && !soundStartedByTap)
+      stopOpeningSound(140);
+  }, true);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) stopOpeningSound(60);
   });
 
   // ── WebGL glow shader ────────────────────────────────────────────
@@ -346,6 +494,10 @@
   function leave() {
     if (leaving) return;
     leaving = true;
+    // Reveal: sound stops with the splash (300ms fade, no abrupt cut),
+    // unless a tap just unlocked it — then it finishes over the site.
+    if (!soundStartedByTap) stopOpeningSound(300);
+    else disarmSound();
     clearTimeout(failsafe);
     stopLoop();
     splash.classList.add('splash-leaving');
@@ -396,7 +548,9 @@
     stats: function () {
       return { canvasW: canvas ? canvas.width : 0, canvasH: canvas ? canvas.height : 0,
                emaMs: Math.round(ema * 10) / 10, glowFpsCap: glowInterval ? 30 : 0,
-               frames: frames, renders: renders, risersSettled: risersSettled };
+               frames: frames, renders: renders, risersSettled: risersSettled,
+               sound: soundState, soundCtx: soundCtx ? soundCtx.state : 'none',
+               soundArmed: soundArmed, soundPendingTap: soundPendingTap };
     }
   };
 
