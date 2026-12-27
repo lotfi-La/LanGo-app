@@ -14,7 +14,7 @@ import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap } from './map.js';
 import { ensureStore, confirmStats, openDrawer } from './stores.js';
 import { searchPrices } from './compare.js';
-import { createScanner } from './barcode.js';
+import { createScanner, lookupBarcode as lookupBarcodeMulti } from './barcode.js';
 import { identifyFromImage } from './ai-extract.js';
 
 /* ═══════════ STORE TRUST SCORE ═══════════
@@ -221,7 +221,9 @@ export async function handleCustomerCode(code) {
     const bound = (p, ms, fb) => Promise.race([p, new Promise(r => setTimeout(() => r(fb), ms))]);
     const [entries, idx] = await Promise.all([
       bound(Data.searchByBarcode(code).catch(() => []), 6000, []),
-      bound(Data.barcodeLookup(code).catch(() => null), 6000, null)
+      // Round 30: local index first, then the Open*Facts libraries;
+      // a library hit is cached into barcode_index for next time.
+      bound(lookupBarcodeMulti(code, c => Data.barcodeLookup(c), (c, info) => Data.cacheBarcodeIndex(c, info)).catch(() => null), 6000, null)
     ]);
     await closeCustomerScan();
     await renderScanResults(code, entries, idx?.name || entries[0]?.name || '');

@@ -748,7 +748,7 @@ function exportCSV() {
 
 /* ═══════════ BARCODE (ZXing engine + multi-source lookup) ═══════════ */
 let scanner = null, torchOn = false;
-const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, openbeautyfacts: t.bcSourceObf, upcitemdb: t.bcSourceUpc });
+const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, openbeautyfacts: t.bcSourceObf, openpetfoodfacts: t.bcSourceOpff, upcitemdb: t.bcSourceUpc });
 function renderRecentScans() {
   const el = $('bc-recent'); if (!el) return;
   const rec = loadRecentScans();
@@ -806,7 +806,7 @@ async function handleScannedCode(code, { force = false } = {}) {
   res.hidden = false;
   res.innerHTML = `<span class="spinner" style="width:16px;height:16px;border-width:2.5px;margin:0;vertical-align:-3px"></span> ${esc(t.bcSearching)}`;
   let out;
-  try { out = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c)); }
+  try { out = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c), (c, info) => Data.cacheBarcodeIndex(c, info)); }
   catch { out = { found: false, code }; }
   pushRecentScan({ code, name: out?.name || '' });
   renderRecentScans();
@@ -1029,7 +1029,7 @@ async function onRapidCode(code) {
       return;
     }
     let info = null;
-    try { info = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c)); } catch { /* offline */ }
+    try { info = await lookupBarcodeMulti(code, c => Data.barcodeLookup(c), (c, info) => Data.cacheBarcodeIndex(c, info)); } catch { /* offline */ }
     pushRecentScan({ code, name: info?.name || '' });
     const name = info?.found ? (info.brand && info.name && !info.name.includes(info.brand) ? `${info.name} — ${info.brand}` : info.name) : '';
     $('rapid-pending').innerHTML = `

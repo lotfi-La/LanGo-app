@@ -1407,6 +1407,28 @@ class FirebaseData {
       return s?.exists() ? s.val() : null;
     }
   }
+  /* Round 30: save an Open*Facts library hit into barcode_index so
+     the next scan is local. Create-only under the rules (existing
+     entries are never overwritten; anonymous users cannot write —
+     the caller treats failure as silent). Name/brand are truncated
+     to the rules' validate limits (120/60). Source attribution is
+     stored with the entry (ODbL). */
+  async cacheBarcodeIndex(code, info) {
+    const name = String(info?.name || '').trim().slice(0, 120);
+    if (!code || !name) return false;
+    const prev = await restGet(`barcode_index/${code}`).catch(() => null);
+    if (prev) return false;
+    await this._write(`barcode_index/${code}`, {
+      name,
+      image_url: info.image_url || null,
+      brand: info.brand ? String(info.brand).slice(0, 60) : null,
+      category: info.category || 'general',
+      source: info.source || null,
+      source_url: info.source_url || null,
+      updated_at: Date.now()
+    });
+    return true;
+  }
   get firebaseApp() { return this.app || null; }
   async saveAiCorrection(record) {
     await this.D.push(this.D.ref(this.db, 'ai_corrections'), { ...record, uid: this.auth?.currentUser?.uid || null });
@@ -2385,6 +2407,13 @@ class DemoData {
     return { liked: !!p.likes[uid], count: p.likeCount };
   }
   async barcodeLookup(code) { return this.db.barcode_index[code] || null; }
+  async cacheBarcodeIndex(code, info) {
+    if (!code || !info?.name || this.db.barcode_index[code]) return false;
+    this.db.barcode_index[code] = { name: String(info.name).slice(0, 120), image_url: info.image_url || null,
+      brand: info.brand ? String(info.brand).slice(0, 60) : null, category: info.category || 'general',
+      source: info.source || null, source_url: info.source_url || null, updated_at: Date.now() };
+    this._save(); return true;
+  }
   get firebaseApp() { return null; }
   async saveAiCorrection(record) {
     this.db.ai_corrections = this.db.ai_corrections || {};

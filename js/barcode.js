@@ -759,14 +759,15 @@ export function pickLargestImage(images) {
 
 async function fromOpenFacts(base, code, sourceId, attempts) {
   const fields = 'product_name,product_name_ar,product_name_fr,brands,image_front_url,image_url,image_front_small_url,selected_images,categories_tags';
-  const { data, status } = await fetchJSONStatus(`${base}/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`);
+  const { data, status } = await fetchJSONStatus(`${base}/api/v2/product/${encodeURIComponent(code)}.json?fields=${fields}`, 3500);
   const p = data?.status === 1 ? data.product : null;
   attempts?.push({ source: sourceId, status: p ? 'hit' : (status === 'ok' ? 'miss' : status) });
   if (!p) return null;
   const name = (p.product_name_ar || p.product_name_fr || p.product_name || '').trim();
-  const fallback = sourceId === 'openfoodfacts' ? 'food' : sourceId === 'openbeautyfacts' ? 'beauty' : 'general';
+  const fallback = sourceId === 'openfoodfacts' ? 'food' : sourceId === 'openbeautyfacts' ? 'beauty' : sourceId === 'openpetfoodfacts' ? 'pets' : 'general';
   return {
     source: sourceId,
+    source_url: `${base}/product/${encodeURIComponent(code)}`,
     name,
     brand: firstBrand(p.brands),
     image_url: pickBestImage(p),
@@ -775,7 +776,7 @@ async function fromOpenFacts(base, code, sourceId, attempts) {
 }
 
 async function fromUPCitemdb(code, attempts) {
-  const { data, status } = await fetchJSONStatus(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`);
+  const { data, status } = await fetchJSONStatus(`https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(code)}`, 2500);
   const item = data?.code === 'OK' ? data.items?.[0] : null;
   attempts?.push({ source: 'upcitemdb', status: item ? 'hit' : (status === 'ok' ? 'miss' : status) });
   if (!item) return null;
@@ -789,9 +790,9 @@ async function fromUPCitemdb(code, attempts) {
 }
 
 /**
- * Look up a barcode: local index first, then Open Food Facts → Open
- * Products Facts (non-food: electronics, household…) → Open Beauty
- * Facts (cosmetics) → UPCitemdb (best-effort: trial is rate-limited
+ * Look up a barcode: local index first, then (round 30, Lotfi's
+ * «اربط المكتبة كاملة») the four Open*Facts libraries in parallel —
+ * Food, Products, Beauty, Pet Food — → UPCitemdb (best-effort: trial is rate-limited
  * and CORS-blocked on Pages), merging fields (first non-empty value
  * wins per field; a 'general' category guess does not block a later,
  * more specific one). Every source's outcome is recorded in
@@ -803,9 +804,9 @@ async function fromUPCitemdb(code, attempts) {
  *   `source` is the first source that contributed data; `sources` lists every contributor.
  *   categoryGuess ∈ food|clothing|beauty|pharmacy|electronics|home|general.
  */
-export async function lookupBarcode(code, localLookupFn) {
+export async function lookupBarcode(code, localLookupFn, cacheFn = null) {
   const clean = String(code || '').trim();
-  const out = { found: false, source: null, sources: [], attempts: [], name: '', brand: '', image_url: '', categoryGuess: 'general', code: clean };
+  const out = { found: false, source: null, source_url: '', sources: [], attempts: [], name: '', brand: '', image_url: '', categoryGuess: 'general', code: clean };
   if (!clean) return out;
 
   const merge = hit => {
@@ -818,15 +819,17 @@ export async function lookupBarcode(code, localLookupFn) {
       out.categoryGuess = hit.categoryGuess; contributed = true;
     }
     if (contributed || hit.name || hit.image_url) {
-      if (!out.source) out.source = hit.source;
+      if (!out.source) { out.source = hit.source; out.source_url = hit.source_url || ''; }
       if (!out.sources.includes(hit.source)) out.sources.push(hit.source);
     }
   };
   const complete = () => !!(out.name && out.brand && out.image_url && out.categoryGuess !== 'general');
 
+  let localHit = false;
   if (typeof localLookupFn === 'function') {
     try {
       const d = await localLookupFn(clean);
+      localHit = !!d;
       out.attempts.push({ source: 'local', status: d ? 'hit' : 'miss' });
       if (d) merge({
         source: 'local',
@@ -844,12 +847,26 @@ export async function lookupBarcode(code, localLookupFn) {
       fromOpenFacts('https://world.openfoodfacts.org', clean, 'openfoodfacts', out.attempts),
       fromOpenFacts('https://world.openproductsfacts.org', clean, 'openproductsfacts', out.attempts),
       fromOpenFacts('https://world.openbeautyfacts.org', clean, 'openbeautyfacts', out.attempts),
+      fromOpenFacts('https://world.openpetfoodfacts.org', clean, 'openpetfoodfacts', out.attempts),
     ]);
     hits.forEach(merge);
   }
   if (!complete()) merge(await fromUPCitemdb(clean, out.attempts));
 
   out.found = !!(out.name || out.brand || out.image_url);
+  // Round 30: a library hit the local index did not have is saved
+  // back into barcode_index (create-only, with source attribution)
+  // so the next scan of this code is answered locally. Best-effort
+  // and never blocking the verdict: anonymous customers cannot
+  // write under the rules, and that failure is silent by design.
+  if (!localHit && out.found && out.name && out.source && out.source !== 'local' && typeof cacheFn === 'function') {
+    try {
+      const r = cacheFn(clean, { name: out.name, brand: out.brand || null, image_url: out.image_url || null,
+        category: out.categoryGuess || 'general', source: out.source, source_url: out.source_url || null });
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+      out.cached = true;
+    } catch { /* cache is best-effort */ }
+  }
   try { console.info('[LanGo barcode]', clean, out.attempts.map(a => `${a.source}:${a.status}`).join(' ')); } catch { /* logging is best-effort */ }
   return out;
 }
