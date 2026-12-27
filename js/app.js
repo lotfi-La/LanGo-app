@@ -796,6 +796,7 @@ async function boot() {
   on('map:ready', startInitialLoad);
   startInitialLoad();
   renderFounders().catch(() => {});
+  Data.getContactEmail().then(email => { const b = $('btn-contact'); if (b && email) { b.href = 'mailto:' + email; b.hidden = false; } }).catch(() => {});
   checkNotifications().catch(() => {});
   on('auth:changed', () => checkNotifications().catch(() => {}));
   if (!navigator.onLine) showOfflineBanner();

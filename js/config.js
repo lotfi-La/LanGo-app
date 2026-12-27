@@ -13,7 +13,7 @@ export const FIREBASE_CONFIG = {
 // sign-in via Data.isAdmin(); rules enforce the same node server-side.
 export const DEMO = new URLSearchParams(location.search).has('demo');
 // App version stamp (shown in Settings/About; keep in sync with sw.js VERSION).
-export const APP_VERSION = '2.3.17';
+export const APP_VERSION = '2.3.18';
 
 /* Per-store currency (round 19). Prices are stored and shown in the
    store's own currency; cross-currency comparison converts to the
@@ -53,10 +53,10 @@ export const TEST_OWNER_UID = 'LCGKQLGDXmPkF1XjQ7PBN42wyFw1';
 /* Launch pricing (Lotfi, 17 Dec 2026). No checkout yet — prices are
    displayed with «الدفع قريبًا»; admin marks payments manually. */
 export const PRICING = {
-  founderRenewalYear: 4000, // DZD/year, price locked for life
-  vipYear: 7000,
-  vipMonth: 800,
-  aiTopUp: { price: 500, extractions: 50 },
+  founderRenewalYear: 1500, // DZD/year, price locked for life (Lotfi, 27 Dec 2026)
+  vipYear: 2000,
+  vipMonth: 250,
+  aiTopUp: { price: 300, extractions: 50 },
 };
 /* Founder accent palette for the store drawer header. */
 export const ACCENT_PALETTE = ['#EB5B38', '#0E7C66', '#2563EB', '#7C3AED', '#B45309', '#BE185D', '#15803D', '#334155'];

@@ -1281,6 +1281,7 @@ async function openAdmin() {
     $('admin-retry')?.addEventListener('click', openAdmin);
   });
   renderAdminStats().catch(() => {});
+  Data.getContactEmail().then(email => { const i = $('admin-contact-email'); if (i && email) i.value = email; }).catch(() => {});
   renderAdminReports().catch(() => {});
   emit('admin:opened'); // round 20: referrals + launch reset sections
 }
@@ -1719,6 +1720,12 @@ export function initSellerEvents() {
   on('admin:open', () => { if (isAdmin()) openAdmin(); });
   $('btn-catalog').addEventListener('click', printCatalog);
   $('qr-print')?.addEventListener('click', printStoreQR);
+  $('btn-admin-contact-save')?.addEventListener('click', async () => {
+    const email = $('admin-contact-email')?.value.trim() || '';
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast(t.loadError ?? 'تعذّر الحفظ'); return; }
+    try { await Data.setContactEmail(email); toast(t.contactEmailSaved); }
+    catch (e) { toast(saveErrText(e)); }
+  });
   $('btn-admin-backfill')?.addEventListener('click', async () => {
     const btn = $('btn-admin-backfill');
     const status = $('admin-backfill-status');

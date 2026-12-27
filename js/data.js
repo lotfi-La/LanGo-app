@@ -942,6 +942,11 @@ class FirebaseData {
       return Number(s?.val()) || 0;
     }
   }
+  async getContactEmail() {
+    try { const v = await restGet('meta/contactEmail'); return typeof v === 'string' && v.includes('@') ? v : null; }
+    catch { return null; }
+  }
+  async setContactEmail(email) { await this._write('meta/contactEmail', email || null); }
   async getFounders() {
     const { ref, get, query, orderByChild, startAt, endAt, limitToFirst } = this.D;
     try {
@@ -2156,6 +2161,8 @@ class DemoData {
     this._save(); this._emitStores();
   }
   async getStoreCounter() { return this.db.meta.storeCounter || 0; }
+  async getContactEmail() { return this.db.meta.contactEmail || null; }
+  async setContactEmail(email) { this.db.meta.contactEmail = email || null; }
   async getRankClaims() { return structuredClone(this.db.meta?.rankClaims || {}); }
   async getFounders() {
     return Object.entries(this.db.stores)
