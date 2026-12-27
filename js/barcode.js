@@ -789,6 +789,113 @@ async function fromUPCitemdb(code, attempts) {
   };
 }
 
+/* Round 31 (Lotfi: «نقدر نربط بأكثر من مكتبه» / «اربط عدة مكتبات
+   لمختلف المنتجات»): specialised open libraries beside the four
+   Open*Facts. All keyless + CORS-open, short timeouts, run as a
+   parallel second wave only when the first wave left gaps.
+   - ProductGuru (myproduct.guru): general/electronics, ~43M claimed,
+     name+brand+category, no image, 60 req/min/IP, CC BY 4.0 own
+     fields / ODbL for OFF-derived fields.
+   - Open Library: books, ISBN-13 (978/979) only, cover image.
+   - MusicBrainz: music releases by barcode (rate-limited; a 503
+     busy answer is recorded, never blocks the verdict).
+   - Wikidata (SPARQL, GTIN property P3962): sparse but open (CC0),
+     label + image; last resort.
+   Rejected after live tests 27 Dec 2026: Nudger MCP (403 with a
+   browser Origin — no CORS), Open EAN/GTIN DB (needs a registered
+   queryid, no CORS, shared trial id exhausted), gtinfetch.ai
+   (CORS-open but returned a wrong product for a known code —
+   a wrong name is worse than none), Google Books (429 keyless),
+   Datakick (dead). Auto parts have no open API (TecDoc is paid);
+   electronics rely on ProductGuru + UPCitemdb + Wikidata. */
+async function fromProductGuru(code, attempts) {
+  const { data, status } = await fetchJSONStatus(`https://myproduct.guru/lookup/${encodeURIComponent(code)}.json`, 3000);
+  const hit = data?.found && data.name ? data : null;
+  attempts?.push({ source: 'productguru', status: hit ? 'hit' : (status === 'ok' ? 'miss' : status) });
+  if (!hit) return null;
+  return {
+    source: 'productguru',
+    source_url: hit.web_url || `https://myproduct.guru/lookup/${encodeURIComponent(code)}.json`,
+    name: String(hit.name).trim(),
+    brand: String(hit.brand || '').trim(),
+    image_url: '',
+    categoryGuess: guessCategory(hit.category_name, 'general', `${hit.name} ${hit.brand || ''}`),
+  };
+}
+
+async function fromOpenLibrary(code, attempts) {
+  if (!/^97[89]\d{10}$/.test(code)) return null; // ISBN-13 only
+  const { data, status } = await fetchJSONStatus(`https://openlibrary.org/isbn/${encodeURIComponent(code)}.json`, 3000);
+  const hit = data?.title ? data : null;
+  attempts?.push({ source: 'openlibrary', status: hit ? 'hit' : (status === 'ok' ? 'miss' : status) });
+  if (!hit) return null;
+  const cover = hit.covers?.[0];
+  return {
+    source: 'openlibrary',
+    source_url: `https://openlibrary.org/isbn/${encodeURIComponent(code)}`,
+    name: String(hit.title).trim(),
+    brand: firstBrand(hit.publishers?.[0]),
+    image_url: cover ? `https://covers.openlibrary.org/b/id/${cover}-L.jpg` : '',
+    categoryGuess: 'books',
+  };
+}
+
+async function fromGoogleBooks(code, attempts) {
+  if (!/^97[89]\d{10}$/.test(code)) return null; // ISBN-13 only
+  const { data, status } = await fetchJSONStatus(
+    `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent('isbn:' + code)}&maxResults=1`, 3000);
+  const info = data?.items?.[0]?.volumeInfo;
+  attempts?.push({ source: 'googlebooks', status: info?.title ? 'hit' : (status === 'ok' ? 'miss' : status) });
+  if (!info?.title) return null;
+  return {
+    source: 'googlebooks',
+    source_url: info.infoLink || `https://books.google.com/books?vid=ISBN${code}`,
+    name: String(info.title).trim(),
+    brand: firstBrand(info.publisher),
+    image_url: (info.imageLinks?.thumbnail || '').replace(/^http:/, 'https:'),
+    categoryGuess: 'books',
+  };
+}
+
+async function fromMusicBrainz(code, attempts) {
+  const { data, status } = await fetchJSONStatus(
+    `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent('barcode:' + code)}&fmt=json`, 3000);
+  const rel = data?.releases?.[0];
+  attempts?.push({ source: 'musicbrainz', status: rel ? 'hit' : (status === 'ok' ? 'miss' : status) });
+  if (!rel?.title) return null;
+  const artist = rel['artist-credit']?.[0]?.name || '';
+  return {
+    source: 'musicbrainz',
+    source_url: `https://musicbrainz.org/release/${rel.id}`,
+    name: artist ? `${rel.title} — ${artist}` : String(rel.title).trim(),
+    brand: artist,
+    image_url: '',
+    categoryGuess: 'general',
+  };
+}
+
+async function fromWikidata(code, attempts) {
+  const variants = [...new Set([code, code.padStart(13, '0'), code.padStart(14, '0'),
+    code.replace(/^0+/, '')])].filter(v => /^\d{8,14}$/.test(v));
+  const values = variants.map(v => `"${v}"`).join(' ');
+  const query = `SELECT ?item ?itemLabel ?image WHERE { VALUES ?gtin { ${values} } ?item wdt:P3962 ?gtin. OPTIONAL { ?item wdt:P18 ?image. } SERVICE wikibase:label { bd:serviceParam wikibase:language "ar,fr,en". } } LIMIT 1`;
+  const { data, status } = await fetchJSONStatus(
+    `https://query.wikidata.org/sparql?query=${encodeURIComponent(query)}&format=json`, 3500);
+  const row = data?.results?.bindings?.[0];
+  const name = row?.itemLabel?.value || '';
+  const hit = row && name && !/^Q\d+$/.test(name) ? row : null;
+  attempts?.push({ source: 'wikidata', status: hit ? 'hit' : (status === 'ok' ? 'miss' : status) });
+  if (!hit) return null;
+  return {
+    source: 'wikidata',
+    source_url: hit.item?.value || 'https://www.wikidata.org',
+    name: name.trim(),
+    brand: '',
+    image_url: hit.image?.value || '',
+    categoryGuess: guessCategory('', 'general', name),
+  };
+}
+
 /**
  * Look up a barcode: local index first, then (round 30, Lotfi's
  * «اربط المكتبة كاملة») the four Open*Facts libraries in parallel —
@@ -851,7 +958,21 @@ export async function lookupBarcode(code, localLookupFn, cacheFn = null) {
     ]);
     hits.forEach(merge);
   }
-  if (!complete()) merge(await fromUPCitemdb(clean, out.attempts));
+  // Round 31 second wave (parallel, only on gaps): specialised
+  // libraries — ProductGuru (general/electronics), Open Library
+  // (books), MusicBrainz (music), Wikidata (CC0 last resort) —
+  // beside UPCitemdb. Merge order = priority order.
+  if (!complete()) {
+    const hits = await Promise.all([
+      fromProductGuru(clean, out.attempts),
+      fromOpenLibrary(clean, out.attempts),
+      fromGoogleBooks(clean, out.attempts),
+      fromUPCitemdb(clean, out.attempts),
+      fromMusicBrainz(clean, out.attempts),
+      fromWikidata(clean, out.attempts),
+    ]);
+    hits.forEach(merge);
+  }
 
   out.found = !!(out.name || out.brand || out.image_url);
   // Round 30: a library hit the local index did not have is saved

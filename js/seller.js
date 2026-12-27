@@ -748,7 +748,7 @@ function exportCSV() {
 
 /* ═══════════ BARCODE (ZXing engine + multi-source lookup) ═══════════ */
 let scanner = null, torchOn = false;
-const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, openbeautyfacts: t.bcSourceObf, openpetfoodfacts: t.bcSourceOpff, upcitemdb: t.bcSourceUpc });
+const SRC_LABEL = () => ({ local: t.bcSourceLocal, openfoodfacts: t.bcSourceOff, openproductsfacts: t.bcSourceOpf, openbeautyfacts: t.bcSourceObf, openpetfoodfacts: t.bcSourceOpff, upcitemdb: t.bcSourceUpc, productguru: t.bcSourcePg, openlibrary: t.bcSourceOl, musicbrainz: t.bcSourceMb, wikidata: t.bcSourceWd, googlebooks: t.bcSourceGb });
 function renderRecentScans() {
   const el = $('bc-recent'); if (!el) return;
   const rec = loadRecentScans();
