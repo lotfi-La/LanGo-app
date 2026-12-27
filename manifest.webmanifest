@@ -1,5 +1,5 @@
 {
-  "background_color": "#f97316",
+  "background_color": "#FAF8F5",
   "categories": [
     "shopping",
     "utilities"
@@ -8,6 +8,12 @@
   "dir": "rtl",
   "display": "standalone",
   "icons": [
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "icons/icon-v2313.svg",
+      "type": "image/svg+xml"
+    },
     {
       "purpose": "any",
       "sizes": "192x192",
@@ -46,5 +52,5 @@
     }
   ],
   "start_url": ".",
-  "theme_color": "#f97316"
+  "theme_color": "#FAF8F5"
 }

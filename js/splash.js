@@ -241,14 +241,27 @@
     { el: sub, delay: 150, dur: 450 }
   ];
   function setRisers(elapsed, finalSharp) {
+    // Seamless handoff from the OS PWA splash (Lotfi, 27 Dec 2026:
+    // logo jumped between the orange first screen and the glow): the
+    // first painted frame matches the system splash — creamy ground,
+    // logo alone, centred and larger — then the logo glides up and
+    // settles at its opening size as glow + writings fade in. No break.
     for (var i = 0; i < risers.length; i++) {
       var r = risers[i]; if (!r.el) continue;
       var p = finalSharp ? 1 : smooth(0, 1, (elapsed - r.delay) / r.dur);
-      r.el.style.opacity = String(0.85 + 0.15 * p);
       r.el.style.filter = 'none';
-      r.el.style.transform = 'translateY(' + ((1 - p) * 6).toFixed(1) + 'px)' +
-        (r.el === mark ? ' scale(' + (0.97 + 0.03 * p).toFixed(3) + ')' : '');
+      if (r.el === mark) {
+        var mp = finalSharp ? 1 : smooth(0, 1, elapsed / 780);
+        r.el.style.opacity = '1';
+        r.el.style.transform = 'translateY(' + ((1 - mp) * 92).toFixed(1) + 'px) scale(' +
+          (1.18 - 0.18 * mp).toFixed(3) + ')';
+      } else {
+        var tp = finalSharp ? 1 : smooth(0, 1, (elapsed - 260 - r.delay) / r.dur);
+        r.el.style.opacity = String(tp);
+        r.el.style.transform = 'translateY(' + ((1 - tp) * 10).toFixed(1) + 'px)';
+      }
     }
+    if (canvas) canvas.style.opacity = String(finalSharp ? 1 : smooth(0, 1, elapsed / 850));
     if (veil) veil.style.opacity = String(finalSharp ? 0 : (1 - smooth(0, 1, elapsed / 1200)) * 0.10);
   }
 
