@@ -4,7 +4,7 @@
 // WAITS until the user taps «تحديث الآن» (SKIP_WAITING message),
 // then activates, claims clients and the page reloads once —
 // installed apps update without reinstalling.
-const VERSION = 'lango-v2.3.15';
+const VERSION = 'lango-v2.3.16';
 const SHELL = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './css/animations.css',
   './js/app.js', './js/config.js', './js/utils.js', './js/i18n.js', './js/data.js', './js/geo-fetch.js',
@@ -57,7 +57,17 @@ self.addEventListener('fetch', e => {
       || url.hostname === 'world.openproductsfacts.org' || url.hostname === 'world.openbeautyfacts.org'
       || url.hostname === 'api.upcitemdb.com') return;
   if (e.request.mode === 'navigate') {
-    e.respondWith(fetch(e.request).catch(() => caches.match('./index.html')));
+    // Stale-while-revalidate: cached shell opens instantly (splash +
+    // sound immediate, no network wait); fresh HTML lands in cache
+    // for the next open. Update tap still forces the new version.
+    e.respondWith(caches.open(VERSION).then(async cache => {
+      const hit = await cache.match('./index.html');
+      const net = fetch(e.request).then(res => {
+        if (res.ok) cache.put('./index.html', res.clone());
+        return res;
+      }).catch(() => hit);
+      return hit || net;
+    }));
     return;
   }
   if (TILE_HOSTS.includes(url.hostname)) {
