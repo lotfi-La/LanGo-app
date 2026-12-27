@@ -508,9 +508,8 @@ export function initFeatures20() {
   $('btn-bc-torch')?.addEventListener('click', async () => {
     if (!custScanner) return;
     const next = !custTorchOn;
-    const ok = await custScanner.setTorch(next).catch(() => false);
-    if (ok) { custTorchOn = next; $('btn-bc-torch').classList.toggle('torch-on', custTorchOn); }
-    else toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز');
+    custTorchOn = next; $('btn-bc-torch').classList.toggle('torch-on', custTorchOn); // optimistic: instant
+    custScanner.setTorch(next).then(ok => { if (!ok && custTorchOn === next) { custTorchOn = !next; $('btn-bc-torch').classList.toggle('torch-on', custTorchOn); toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز'); } }).catch(() => {});
   });
   // Heatmap controls live in the layers popover.
   $('heat-switch')?.addEventListener('click', () => setHeatmap(!heatActive));

@@ -549,14 +549,16 @@ class FirebaseData {
     return { failures };
   }
   async _syncProductNames(storeId) {
-    const { ref, update } = this.D;
+    // Round 28: REST patch — SDK update hung product save (Lotfi live).
     const prods = await this.getProducts(storeId);
     const names = Object.values(prods).map(p => p.name).filter(Boolean);
-    await update(ref(this.db, `stores/${storeId}`), { product_names: names });
+    await this._patch(`stores/${storeId}`, { product_names: names });
     return prods;
   }
   async saveProduct(storeId, data, existingId, prevPrice) {
-    const { ref, set, push, update } = this.D;
+    // Round 28: every write REST-first with hard bounds. r27 converted
+    // store writes only; product save still rode the SDK WebSocket
+    // (set/push/update, no timeout) and hung on «جاري الحفظ» live.
     let pid = existingId;
     // Editing without a new image keeps the stored image trio.
     if (pid && !isDataUrl(data.image_url) && !data.image_ref && !(typeof data.image_url === 'string' && data.image_url)) {
@@ -568,26 +570,26 @@ class FirebaseData {
     const hasOff = data.offer_price != null && data.price > 0 && data.offer_price < data.price;
     const gate = hasOff ? offerGate(store) : { featured: false, nextAt: null };
     data = { ...data, offerFeatured: gate.featured };
-    if (pid) await set(ref(this.db, `products/${storeId}/${pid}`), data);
-    else pid = push(ref(this.db, `products/${storeId}`), data).key;
+    if (!pid) pid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+    await this._write(`products/${storeId}/${pid}`, data);
     const eff = data.offer_price && data.offer_price < data.price ? data.offer_price : data.price;
     const priceChanged = !data.hide_price && eff > 0 && eff !== prevPrice;
     if (priceChanged) {
-      await push(ref(this.db, `price_history/${storeId}/${pid}`), { price: eff, ts: Date.now() });
+      await this._restWrite('POST', `price_history/${storeId}/${pid}`, { price: eff, ts: Date.now() }).catch(() => {});
     }
     if (data.barcode && data.barcode.length > 4) {
       // Merchant photo replaces the index image; a save without a photo
       // keeps the best URL already known (round 12).
       let idxImg = data.image_thumb || data.image_url || null;
       if (!idxImg) {
-        try { const prev = await this.D.get(this.D.ref(this.db, `barcode_index/${data.barcode}`)); idxImg = prev.val()?.image_url || null; } catch { /* keep null */ }
+        try { const prev = await restGet(`barcode_index/${data.barcode}`); idxImg = prev?.image_url || null; } catch { /* keep null */ }
       }
       // Create-only index (round 19 security): existing entries are
       // admin-corrected via reports, never overwritten by merchants.
       try {
-        const prevIdx = await this.D.get(this.D.ref(this.db, `barcode_index/${data.barcode}`));
-        if (!prevIdx.exists())
-          await set(ref(this.db, `barcode_index/${data.barcode}`),
+        const prevIdx = await restGet(`barcode_index/${data.barcode}`);
+        if (!prevIdx)
+          await this._write(`barcode_index/${data.barcode}`,
             { name: data.name, image_url: idxImg, brand: data.brand || null, updated_at: Date.now() });
       } catch { /* index write best-effort */ }
     }
@@ -595,7 +597,7 @@ class FirebaseData {
     // Global search index (round 17): name-suffix prefixes → store/product.
     try {
       await Promise.all(Object.entries(productIndexEntries(storeId, pid, data, storeCurrency(store)))
-        .map(([k, e]) => set(ref(this.db, `product_index/${k}`), e)));
+        .map(([k, e]) => this._write(`product_index/${k}`, e)));
     } catch { /* index write best-effort until rules publish */ }
     // Photo split (round 19): full photo → photos/products/<pid>,
     // record keeps thumb + ref. Denied write → inline fallback.
@@ -603,8 +605,8 @@ class FirebaseData {
       try {
         const thumb = await makeThumb(data.image_url);
         if (thumb) {
-          await set(ref(this.db, `photos/products/${pid}`), { full: data.image_url, thumb, updated_at: Date.now() });
-          await update(ref(this.db, `products/${storeId}/${pid}`), { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` });
+          await this._write(`photos/products/${pid}`, { full: data.image_url, thumb, updated_at: Date.now() });
+          await this._patch(`products/${storeId}/${pid}`, { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` });
           data = { ...data, image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` };
         }
       } catch { /* inline fallback */ }
@@ -613,7 +615,7 @@ class FirebaseData {
     const storePatch = {};
     if (priceChanged) storePatch.lastPriceUpdateAt = Date.now();
     if (gate.featured) storePatch.lastOfferAt = Date.now();
-    if (Object.keys(storePatch).length) await update(ref(this.db, `stores/${storeId}`), storePatch).catch(() => {});
+    if (Object.keys(storePatch).length) await this._patch(`stores/${storeId}`, storePatch).catch(() => {});
     // Round 20: a real price drop notifies watchers (merchant-side
     // trigger — the notification exists before the watcher returns);
     // a first priced product credits a pending referral.
@@ -624,18 +626,16 @@ class FirebaseData {
     return { pid, all, offerFeatured: gate.featured, nextOfferAt: gate.nextAt };
   }
   async deleteProduct(storeId, pid) {
-    const { ref, remove, get, query, orderByKey, startAt, endAt, limitToFirst } = this.D;
-    // Round 26: clean every node the product owns (photo first — its
-    // rule resolves ownership through the index entry removed below).
-    await remove(ref(this.db, `photos/products/${pid}`)).catch(() => {});
-    await remove(ref(this.db, `products/${storeId}/${pid}`));
+    // Round 28: REST deletes (SDK remove hung on Lotfi's network).
+    await this._removeRest(`photos/products/${pid}`).catch(() => {});
+    await this._removeRest(`products/${storeId}/${pid}`);
     for (const node of ['price_history', 'views', 'product_watchers'])
-      await remove(ref(this.db, `${node}/${storeId}/${pid}`)).catch(() => {});
+      await this._removeRest(`${node}/${storeId}/${pid}`).catch(() => {});
     try {
-      const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8)));
-      const keys = [];
-      snap.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.push(c.key); });
-      await Promise.all(keys.map(k => remove(ref(this.db, `product_index/${k}`)).catch(() => {})));
+      const q = `orderBy=${encodeURIComponent('"$key"')}&startAt=${encodeURIComponent(JSON.stringify(pid))}&endAt=${encodeURIComponent(JSON.stringify(pid + '\uf8ff'))}&limitToFirst=8`;
+      const v = await restGet('product_index', { query: q });
+      const keys = Object.keys(v || {}).filter(k => k === pid || k.startsWith(pid + '__'));
+      await Promise.all(keys.map(k => this._removeRest(`product_index/${k}`).catch(() => {})));
     } catch { /* ignore */ }
     return this._syncProductNames(storeId);
   }

@@ -640,7 +640,8 @@ async function saveProduct() {
   // still-checking URL is awaited; an invalid one is dropped (previous
   // uploaded/existing image wins) and the seller is told why.
   const urlField = $('p-img-url').value.trim();
-  if (urlField && (imgUrlState.status === 'checking' || imgUrlState.url !== urlField)) await applyExternalImageUrl(urlField);
+  try {
+  if (urlField && (imgUrlState.status === 'checking' || imgUrlState.url !== urlField)) await Promise.race([applyExternalImageUrl(urlField), new Promise(r => setTimeout(r, 6000))]);
   let imageUrl = null;
   if (urlField && imgUrlState.status === 'ok' && imgUrlState.url === urlField) imageUrl = urlField;
   else if (urlField) {
@@ -667,7 +668,6 @@ async function saveProduct() {
   };
   if (prev?.image_ref && !pendingImgData && !urlField) { data.image_thumb = prev.image_thumb ?? null; data.image_ref = prev.image_ref; }
   data.created_at = prev?.created_at || Date.now();
-  try {
     const res = await Data.saveProduct(S.selectedSellerStoreId, data, editingProductId, prev ? effPrice(prev) : null);
     sellerProducts = res.all;
     closeSheet('product-form-sheet');
@@ -1660,9 +1660,8 @@ export function initSellerEvents() {
   $('btn-bc-torch').addEventListener('click', async () => {
     if (!scanner) return; // customer scan wires its own torch (features20)
     const next = !torchOn;
-    const ok = await scanner.setTorch(next).catch(() => false);
-    if (ok) { torchOn = next; $('btn-bc-torch').classList.toggle('torch-on', torchOn); }
-    else toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز');
+    torchOn = next; $('btn-bc-torch').classList.toggle('torch-on', torchOn); // optimistic: instant
+    scanner.setTorch(next).then(ok => { if (!ok && torchOn === next) { torchOn = !next; $('btn-bc-torch').classList.toggle('torch-on', torchOn); toast(t.bcTorchFail ?? 'تعذّر تشغيل الإضاءة على هذا الجهاز'); } }).catch(() => {});
   });
   $('bc-photo-input').addEventListener('change', async e => {
     const f = e.target.files?.[0]; if (!f) return;

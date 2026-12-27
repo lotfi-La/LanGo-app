@@ -458,12 +458,21 @@ export function createScanner({ videoEl, onResult, onState } = {}) {
     async setTorch(on) {
       const t = getTrack();
       if (!t) return false;
-      // Round 27: try both constraint shapes — some Android Chrome
-      // builds reject the advanced form and accept the flat one.
-      try { await t.applyConstraints({ advanced: [{ torch: !!on }] }); return true; }
-      catch { /* flat form below */ }
-      try { await t.applyConstraints({ torch: !!on }); return true; }
-      catch { return false; }
+      // Round 28 speed («زر الاضائة بطيئة»): applyConstraints can take
+      // ~1s to settle and trying the wrong shape first doubles it.
+      // Remember the shape that worked and use only it afterwards;
+      // callers toggle the button optimistically without awaiting.
+      const shapes = controller._torchShape === 'flat'
+        ? [{ torch: !!on }]
+        : [{ advanced: [{ torch: !!on }] }, { torch: !!on }];
+      for (const shape of shapes) {
+        try {
+          await t.applyConstraints(shape);
+          controller._torchShape = 'advanced' in shape ? 'advanced' : 'flat';
+          return true;
+        } catch { /* next shape */ }
+      }
+      return false;
     },
   };
 
