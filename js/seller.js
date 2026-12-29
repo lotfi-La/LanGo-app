@@ -520,8 +520,8 @@ async function saveStore() {
 }
 async function deleteStore(id) {
   const s = S.stores[id];
-  if (s?.owner !== S.user?.uid && !isAdmin()) { toast(t.noPermEdit); return; }
-  if (!confirm(t.delStoreConfirm(s?.name || ''))) return;
+  if (s?.owner !== S.user?.uid && !isAdmin()) { toast(t.noPermEdit); return false; }
+  if (!confirm(t.delStoreConfirm(s?.name || ''))) return false;
   try {
     // Round 26: satellite cleanup failures no longer masquerade as
     // a failed deletion — the store is gone, store:deleted always
@@ -531,7 +531,8 @@ async function deleteStore(id) {
     if (res?.failures?.length) toast(t.storeDeletedPartial(res.failures.length), 5000);
     else toast(t.storeDeleted);
     if (S.selectedSellerStoreId === id) { S.selectedSellerStoreId = null; $('inv-section').hidden = true; $('attention-box').hidden = true; $('seller-ratings').hidden = true; }
-  } catch (e) { toast(saveErrText(e)); }
+    return true;
+  } catch (e) { toast(saveErrText(e)); return false; }
 }
 
 /* ═══════════ PRODUCT FORM ═══════════ */
@@ -1280,16 +1281,34 @@ async function openAdmin() {
     list.innerHTML = `<div class="sheet-sub">${esc(t.loadError ?? 'تعذّر التحميل')}</div><button class="btn-soft full" id="admin-retry">${esc(t.retry ?? 'إعادة المحاولة')}</button>`;
     $('admin-retry')?.addEventListener('click', openAdmin);
   });
-  renderAdminStats().catch(() => {});
   Data.getContactEmail().then(email => { const i = $('admin-contact-email'); if (i && email) i.value = email; }).catch(() => {});
   renderAdminReports().catch(() => {});
   emit('admin:opened'); // round 20: referrals + launch reset sections
 }
+/* r34: admin actions update local state and re-render from cache.
+   r33 re-ran openAdmin() after every click — refetching stores,
+   stats, reports, requests, ranks and referrals — with no busy
+   state and unhandled rejections, so a slow action looked dead. */
+async function adminAction(btn, fn) {
+  if (!btn || btn.disabled) return;
+  const orig = btn.innerHTML;
+  btn.disabled = true; btn.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px;margin:0"></span>';
+  try { await fn(); }
+  catch (e) { toast(saveErrText(e)); }
+  finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = orig; } }
+}
+function refreshAdminLocal() { renderAdminList(); renderAdminStats().catch(() => {}); }
 async function loadAdminPage() {
+  const more = $('admin-more'); if (more) { more.disabled = true; }
   const page = await Data.getStoresPage(adminCursor, 100).catch(() => ({ stores: {}, done: true }));
   Object.assign(adminStores, page.stores);
   Object.assign(S.stores, page.stores); // admin actions read S.stores
   adminCursor = page.done ? null : page.lastKey;
+  renderAdminList();
+  renderAdminStats().catch(() => {});
+  renderRankReview(Object.entries(adminStores)).catch(e => console.error('[LanGo ranks]', e));
+}
+function renderAdminList() {
   const sorted = Object.entries(adminStores).sort((a, b) => (b[1].created_at || 0) - (a[1].created_at || 0));
   $('admin-count').textContent = `${sorted.length}${adminCursor ? '+' : ''}`;
   const list = $('admin-list');
@@ -1319,12 +1338,11 @@ async function loadAdminPage() {
 async function renderAdminStats() {
   const sorted = Object.values(adminStores);
   try {
-    const [{ count: prodCount, capped }, allPosts] = await Promise.all([Data.countProductIndex(), Data.getAllPosts()]);
+    const [{ count: prodCount, capped }, allPosts, counter] = await Promise.all([Data.countProductIndex(), Data.getAllPosts(), Data.getStoreCounter().catch(() => 0)]);
     const ratingCount = Object.values(S.ratingsCache).reduce((a, r) => a + (r.count || 0), 0);
     const founderCount = sorted.filter(s => tierOf(s) === 'founder').length;
     const vipCount = sorted.filter(s => tierOf(s) === 'vip').length;
     const suspCount = sorted.filter(s => s.suspended).length;
-    const counter = await Data.getStoreCounter().catch(() => 0);
     $('admin-stats').innerHTML = [
       [`${sorted.length}${adminCursor ? '+' : ''}`, t.statStores], [`${prodCount}${capped ? '+' : ''}`, t.statProducts], [ratingCount, t.statRatings],
       [allPosts.length, t.statPosts], [`${founderCount}/${FOUNDER_LIMIT}`, t.founderBadge], [`${vipCount}/${VIP_LIMIT}`, t.statVip],
@@ -1333,8 +1351,9 @@ async function renderAdminStats() {
   } catch { $('admin-stats').innerHTML = ''; }
 }
 async function renderAdminReports() {
+  const [reportsResult, requestsResult] = await Promise.allSettled([Data.getReports(), Data.getRequests()]);
   try {
-    const reports = await Data.getReports();
+    const reports = reportsResult.status === 'fulfilled' ? reportsResult.value : (() => { throw reportsResult.reason; })();
     // Priority support (round 19): founder stores first, then VIP.
     reports.sort((a, b) => tierRankOrder(S.stores[a.storeId] || adminStores[a.storeId]) - tierRankOrder(S.stores[b.storeId] || adminStores[b.storeId]) || (b.ts || 0) - (a.ts || 0));
     $('admin-reports').innerHTML = reports.length ? reports.map(r => `
@@ -1347,8 +1366,7 @@ async function renderAdminReports() {
       </div>`).join('') : `<div class="sheet-sub">${t.noReports}</div>`;
   } catch { $('admin-reports').innerHTML = `<div class="sheet-sub">${t.noReports}</div>`; }
   try {
-    const requests = await Data.getRequests();
-    renderRankReview(Object.entries(adminStores)).catch(e => console.error('[LanGo ranks]', e));
+    const requests = requestsResult.status === 'fulfilled' ? requestsResult.value : (() => { throw requestsResult.reason; })();
     $('admin-requests').innerHTML = requests.length ? requests.map(r => `
       <div class="request-row">
         <span class="info"><b>${esc(r.product)}</b><br><span class="sheet-sub">${esc(r.city || '')}${r.note ? ' · ' + esc(r.note) : ''} · ${timeSince(r.ts, curLang)}</span></span>
@@ -1720,28 +1738,36 @@ export function initSellerEvents() {
   on('admin:open', () => { if (isAdmin()) openAdmin(); });
   $('btn-catalog').addEventListener('click', printCatalog);
   $('qr-print')?.addEventListener('click', printStoreQR);
-  $('btn-admin-contact-save')?.addEventListener('click', async () => {
+  $('btn-admin-contact-save')?.addEventListener('click', async e => {
     const email = $('admin-contact-email')?.value.trim() || '';
     if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast(t.loadError ?? 'تعذّر الحفظ'); return; }
-    try { await Data.setContactEmail(email); toast(t.contactEmailSaved); }
-    catch (e) { toast(saveErrText(e)); }
+    await adminAction(e.currentTarget, async () => { await Data.setContactEmail(email); toast(t.contactEmailSaved); });
   });
   $('btn-admin-backfill')?.addEventListener('click', async () => {
     const btn = $('btn-admin-backfill');
     const status = $('admin-backfill-status');
-    setBusy(btn, true, t.backfillRunning(0));
+    // r34: button label AND status line both carry live phase counts
+    // (r33 button stayed «جارٍ الإكمال… 0» for the whole run).
+    const showProgress = (n, total, phase, detail) => {
+      const text = t.backfillRunning(n, total, phase, detail);
+      if (status) status.textContent = text;
+      btn.innerHTML = `<span class="spinner" style="width:17px;height:17px;border-width:2.5px;margin:0"></span> ${esc(text)}`;
+    };
+    setBusy(btn, true, t.backfillRunning(0, 0, 'purge'));
     try {
-      const totals = await Data.backfillAllStores((n, total, phase) => { if (status) status.textContent = t.backfillRunning(n, total, phase); });
-      await Data.migrateGroupMembers().catch(() => {});
+      const totals = await Data.backfillAllStores(showProgress);
+      await Data.migrateGroupMembers((n, total) => showProgress(n, total, 'groups'))
+        .catch(e => toast(saveErrText(e), 5000));
       const changed = totals.geo + totals.photos + totals.currencies + totals.ranks + (totals.offers || 0);
       toast(changed ? t.backfillDone(totals.geo, totals.photos, totals.currencies, totals.ranks, totals.offers || 0) : t.backfillNone, 5000);
       if (totals.purged) toast(t.backfillPurged(totals.purged), 5000);
       if (totals.purgeError) toast(t.backfillPurgeFailed ? t.backfillPurgeFailed(totals.purgeError) : totals.purgeError, 7000);
       // Round 26: failures are named, never a bare count.
       if (totals.failed) toast(`${t.backfillFailed(totals.failed)}${totals.failedNames?.length ? `: ${(totals.failedDetails?.length ? totals.failedDetails : totals.failedNames).join('، ')}` : ''}`, 7000);
-      openAdmin();
+      if (status) status.textContent = t.backfillRunning(totals.stores, totals.stores, 'done');
+      refreshAdminLocal(); renderAdminReports().catch(() => {});
     } catch (e) { toast(saveErrText(e)); }
-    finally { setBusy(btn, false); if (status) status.textContent = ''; }
+    finally { setBusy(btn, false); }
   });
   $('s-cover-file').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -1810,7 +1836,7 @@ export function initSellerEvents() {
     const rd2 = e.target.closest('[data-report-dismiss]');
     if (rd2) { await Data.resolveReport(rd2.dataset.reportDismiss, 'dismissed'); toast(t.reportDismissed); renderPriceReports(); }
     const avd = e.target.closest('[data-admin-verified]');
-    if (avd) { const s = S.stores[avd.dataset.adminVerified]; await Data.setStoreFlags(avd.dataset.adminVerified, { verified_revoked: !s?.verified_revoked }); emit('store:flags', avd.dataset.adminVerified); if (!s?.verified_revoked) toast(t.verifiedRevoked); openAdmin(); }
+    if (avd) await adminAction(avd, async () => { const id = avd.dataset.adminVerified; const s = S.stores[id]; const next = !s?.verified_revoked; await Data.setStoreFlags(id, { verified_revoked: next }); if (s) s.verified_revoked = next; if (adminStores[id]) adminStores[id].verified_revoked = next; emit('store:flags', id); if (next) toast(t.verifiedRevoked); refreshAdminLocal(); });
     const es = e.target.closest('[data-edit-store]'); if (es) openStoreForm(es.dataset.editStore);
     const ds = e.target.closest('[data-del-store]'); if (ds) deleteStore(ds.dataset.delStore);
     const ep = e.target.closest('[data-edit-prod]'); if (ep) editProduct(S.selectedSellerStoreId, ep.dataset.editProd);
@@ -1825,34 +1851,33 @@ export function initSellerEvents() {
       toast(t.replySent); renderSellerRatings();
     }
     const ad = e.target.closest('[data-admin-del]');
-    if (ad) { await deleteStore(ad.dataset.adminDel); openAdmin(); }
+    if (ad) await adminAction(ad, async () => { const id = ad.dataset.adminDel; if (await deleteStore(id)) { delete adminStores[id]; delete S.stores[id]; refreshAdminLocal(); } });
     const rd = e.target.closest('[data-report-del]');
-    if (rd) { await Data.deleteReport(rd.dataset.reportDel); openAdmin(); }
+    if (rd) await adminAction(rd, async () => { await Data.deleteReport(rd.dataset.reportDel); rd.closest('.admin-row')?.remove(); });
     const at = e.target.closest('[data-admin-tier]');
-    if (at) {
+    if (at) await adminAction(at, async () => {
       const [sid, tier] = at.dataset.adminTier.split(':');
       await Data.setTier(sid, tier === 'none' ? null : tier);
       const fresh = await Data.getStore(sid).catch(() => null);
       if (fresh) { S.stores[sid] = fresh; adminStores[sid] = fresh; }
-      emit('store:flags', sid); openAdmin();
-    }
+      emit('store:flags', sid); refreshAdminLocal();
+    });
     const ats = e.target.closest('[data-admin-test]');
-    if (ats) {
-      const s = S.stores[ats.dataset.adminTest];
-      await Data.setStoreFlags(ats.dataset.adminTest, { testStore: !s?.testStore });
-      emit('store:flags', ats.dataset.adminTest); openAdmin();
-    }
+    if (ats) await adminAction(ats, async () => {
+      const id = ats.dataset.adminTest; const s = S.stores[id]; const next = !s?.testStore;
+      await Data.setStoreFlags(id, { testStore: next });
+      if (s) s.testStore = next; if (adminStores[id]) adminStores[id].testStore = next;
+      emit('store:flags', id); refreshAdminLocal();
+    });
     const ap = e.target.closest('[data-admin-paid]');
-    if (ap) {
-      // Manual payment (round 19): mark paid + extend the tier by its
-      // renewal duration (founder price locked for life).
-      const s = S.stores[ap.dataset.adminPaid];
-      const tier = tierOf(s);
+    if (ap) await adminAction(ap, async () => {
+      const id = ap.dataset.adminPaid; const s = S.stores[id]; const tier = tierOf(s);
       const patch = { paid: true };
       if (tier) patch.tierUntil = Math.max(Date.now(), tierUntil(s)) + (tier === 'founder' ? 2 * 365 * 86400000 : 365 * 86400000);
-      await Data.setStoreFlags(ap.dataset.adminPaid, patch);
-      emit('store:flags', ap.dataset.adminPaid); openAdmin();
-    }
+      await Data.setStoreFlags(id, patch);
+      if (s) Object.assign(s, patch); if (adminStores[id]) Object.assign(adminStores[id], patch);
+      emit('store:flags', id); refreshAdminLocal();
+    });
     const nu = e.target.closest('[data-nudge-unpriced]');
     if (nu) { unpricedOnly = true; staleOnly = false; renderInventory(); $('inv-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
     const pin = e.target.closest('[data-pin-prod]');
@@ -1875,15 +1900,16 @@ export function initSellerEvents() {
     const br = e.target.closest('[data-add-branch]');
     if (br) { openStoreForm(null, '', br.dataset.addBranch); toast(t.branchNote, 3500); }
     const as2 = e.target.closest('[data-admin-suspend]');
-    if (as2) {
-      const s = S.stores[as2.dataset.adminSuspend];
-      await Data.setStoreFlags(as2.dataset.adminSuspend, { suspended: !s?.suspended });
-      emit('store:flags', as2.dataset.adminSuspend);
-      toast(s?.suspended ? t.storeRestored : t.storeSuspended);
-      openAdmin();
-    }
+    if (as2) await adminAction(as2, async () => {
+      const id = as2.dataset.adminSuspend; const s = S.stores[id]; const next = !s?.suspended;
+      await Data.setStoreFlags(id, { suspended: next });
+      if (s) s.suspended = next; if (adminStores[id]) adminStores[id].suspended = next;
+      emit('store:flags', id);
+      toast(next ? t.storeSuspended : t.storeRestored);
+      refreshAdminLocal();
+    });
     const rq = e.target.closest('[data-request-del]');
-    if (rq) { await Data.deleteRequest(rq.dataset.requestDel); openAdmin(); }
+    if (rq) await adminAction(rq, async () => { await Data.deleteRequest(rq.dataset.requestDel); rq.closest('.request-row')?.remove(); });
     const mn = e.target.closest('[data-mention]');
     if (mn) { const [gid] = mn.dataset.mention.split(':'); setTab('community'); openGroup(gid); }
   });

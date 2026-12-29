@@ -17,16 +17,37 @@ import { tierOf, tierActive, storeCurrency, quotaMonth } from './state.js';
    into the same result; every store save now writes its geohash, so
    the fallback naturally empties as merchants re-save. */
 export const VIEWPORT_STORE_CAP = 500;
-const productIndexEntry = (storeId, pid, data, currency) => ({
-  name_lc: normSearch(data.name || ''),
-  name: data.name || '',
-  storeId, pid,
-  price: (data.offer_price != null && data.offer_price < data.price) ? data.offer_price : (data.price ?? null),
-  currency: currency || 'DZD',
-  barcode: data.barcode || null,
-  category: data.category || 'general', // round 20: category heatmap + scan lookups
-  updated_at: Date.now()
-});
+/* r34: sanitize to the published product_index .validate limits.
+   One legacy product with a >120-char name, >40-char category,
+   >20-char barcode, invalid currency or out-of-range price used to
+   reject an entire atomic 50-entry chunk, after which r33 fell back
+   to 50 sequential writes. Entries are now always rules-shaped. */
+const productIndexEntry = (storeId, pid, data, currency) => {
+  const rawPrice = (data.offer_price != null && data.offer_price < data.price) ? data.offer_price : (data.price ?? null);
+  const price = Number(rawPrice);
+  const barcode = typeof data.barcode === 'string' && data.barcode.length <= 20 ? data.barcode : null;
+  return {
+    name_lc: normSearch(String(data.name || '')).slice(0, 160),
+    name: String(data.name || '').slice(0, 120),
+    storeId: String(storeId).slice(0, 80), pid: String(pid).slice(0, 80),
+    price: rawPrice != null && Number.isFinite(price) && price >= 0 && price <= 10000000 ? price : null,
+    currency: /^[A-Z]{3}$/.test(currency || '') ? currency : 'DZD',
+    barcode,
+    category: String(data.category || 'general').slice(0, 40) || 'general',
+    updated_at: Date.now()
+  };
+};
+const validIndexKey = k => typeof k === 'string' && k.length > 0 && k.length <= 160 && !/[.#$[\]/]/.test(k);
+/* Bounded concurrency: parallel enough to hide network latency,
+   never an unbounded Promise.all over thousands of paths. */
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length); let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
+  });
+  await Promise.all(workers); return out;
+}
+const chunkArray = (items, size) => { const out = []; for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size)); return out; };
 /* Suffix-token index entries: RTDB only supports prefix ranges, so a
    product also gets one entry per name-token suffix («حليب كانديا 1ل»
    → 'حليب كانديا 1ل', 'كانديا 1ل', '1ل'). Searching any word of the
@@ -282,9 +303,17 @@ export class FirebaseData {
   async _token(force = false) {
     const u = this.auth?.currentUser;
     if (!u) return null;
+    // r34: cache the ID token. r33 called getIdToken before EVERY
+    // write; in the per-entry index fallback that alone could add
+    // seconds × hundreds of entries. Firebase tokens live ~1h.
+    if (!force && this._tokenCache?.uid === u.uid && Date.now() - this._tokenCache.at < 45 * 60000)
+      return this._tokenCache.value;
     // getIdToken itself can hang on a stalled transport; never let
     // token refresh pin an Admin operation forever.
-    return withTimeout(u.getIdToken(force), 3000, 'auth-token-timeout').catch(() => null);
+    const value = await withTimeout(u.getIdToken(force), 3000, 'auth-token-timeout').catch(() => null);
+    if (value) this._tokenCache = { uid: u.uid, value, at: Date.now() };
+    else if (force) this._tokenCache = null;
+    return value;
   }
   async _restWrite(method, path, body, sdkFn, { timeoutMs = REST_WRITE_TIMEOUT_MS, sdkTimeoutMs = 4000 } = {}) {
     const u = this.auth?.currentUser;
@@ -309,9 +338,64 @@ export class FirebaseData {
     return this._restWrite('PATCH', path, patch,
       () => this.D.update(this.D.ref(this.db, path), patch), opts);
   }
-  _removeRest(path) {
+  _removeRest(path, opts) {
     return this._restWrite('DELETE', path, undefined,
-      () => this.D.remove(this.D.ref(this.db, path)));
+      () => this.D.remove(this.D.ref(this.db, path)), opts);
+  }
+  /* r34 chunked multi-path writer — the anti-explosion core.
+     Entries are [path, value] pairs grouped so related paths stay in
+     one atomic chunk. Large chunks (default 250 paths) run with
+     bounded concurrency. A transport failure retries the chunk once
+     and then fails it by name — never per-entry. An HTTP rejection
+     (one invalid entry can poison an atomic chunk) splits only that
+     chunk into 25-path subchunks in parallel, then only failing
+     subchunks into entries in parallel; a circuit breaker stops the
+     fallback when every probe fails identically (systemic auth/rules
+     denial) instead of grinding through hundreds of doomed writes.
+     A hard deadline bounds the whole phase: unstarted groups are
+     reported as named failures, not silently dropped. */
+  async _patchGroups(groups, { chunkPaths = 250, concurrency = 4, writeOpts = { timeoutMs: 6000, sdkTimeoutMs: 2000 }, deadlineAt = Infinity, onProgress = null, label = 'patch' } = {}) {
+    const units = []; let cur = [], curPaths = 0;
+    for (const g of groups) {
+      if (cur.length && curPaths + g.length > chunkPaths) { units.push(cur); cur = []; curPaths = 0; }
+      cur.push(g); curPaths += g.length;
+    }
+    if (cur.length) units.push(cur);
+    const totalPaths = groups.reduce((a, g) => a + g.length, 0);
+    let donePaths = 0, okPaths = 0; const failures = [];
+    const report = () => onProgress?.({ done: donePaths, total: totalPaths, ok: okPaths, failed: failures.reduce((a, f) => a + f.paths.length, 0) });
+    const attempt = async pairs => {
+      const chunk = {}; for (const [path, value] of pairs) chunk[path] = value;
+      await this._patch('', chunk, writeOpts);
+    };
+    let fallbackProbes = 0, fallbackOk = 0, breaker = false;
+    const writePairs = async (pairs, depth = 0) => {
+      if (Date.now() > deadlineAt) { failures.push({ label, paths: pairs.map(x => x[0]), error: `${label}-deadline` }); donePaths += pairs.length; report(); return; }
+      try { await attempt(pairs); okPaths += pairs.length; donePaths += pairs.length; if (depth) fallbackOk++; report(); return; }
+      catch (e) {
+        if (!e?.status) { // transport: one bounded retry, then named failure
+          try { await attempt(pairs); okPaths += pairs.length; donePaths += pairs.length; report(); return; }
+          catch (e2) { failures.push({ label, paths: pairs.map(x => x[0]), error: e2?.message || 'transport' }); donePaths += pairs.length; report(); return; }
+        }
+        if (pairs.length === 1 || breaker) {
+          failures.push({ label, paths: pairs.map(x => x[0]), error: e.message || `REST ${e.status}` });
+          donePaths += pairs.length; report(); return;
+        }
+        // HTTP rejection: split in parallel, shrinking fast.
+        const size = depth === 0 ? 25 : 1;
+        const subs = chunkArray(pairs, size);
+        await mapLimit(subs, depth === 0 ? 6 : 8, async sub => {
+          if (depth > 0) {
+            fallbackProbes++;
+            if (fallbackProbes >= 16 && fallbackOk === 0) breaker = true;
+          }
+          await writePairs(sub, depth + 1);
+        });
+      }
+    };
+    report();
+    await mapLimit(units, concurrency, async unit => writePairs(unit.flat()));
+    return { ok: okPaths, total: totalPaths, failures };
   }
   /* Authenticated REST read (r33): auth-scoped nodes (follows,
      watchlist, notifications, merchant reports) were still read via
@@ -442,7 +526,7 @@ export class FirebaseData {
       try {
         // Round 27: counter read + atomic claim over REST (the SDK
         // get/update pair hung the whole store save on Lotfi's network).
-        const tok = await this.auth?.currentUser?.getIdToken().catch(() => null);
+        const tok = await this._token();
         const cur = Number(await restGet('meta/storeCounter', { authToken: tok })) || 0;
         const rank = cur + 1;
         const tier = tierForRank(rank);
@@ -531,45 +615,53 @@ export class FirebaseData {
      still emits store:deleted and reports partial cleanup; the
      backfill purge is the net for anything left behind. */
   async deleteStore(sid, ownerUid) {
-    const { ref, remove, get, query, orderByChild, orderByKey, equalTo, startAt, endAt, limitToFirst } = this.D;
+    /* r34: every delete is a timed REST multi-path patch in bounded
+       parallel chunks. r33 used SDK remove()/queries (attempt raced
+       at 10s, but phase B was unbounded, product-photo/index deletes
+       were unbounded Promise.alls, and legacy index lookup ran one
+       SDK query per product). Index keys are now derived directly
+       (pid, pid__1…__5 — the only suffixes productIndexEntries can
+       mint) plus one REST storeId query. */
     const failures = [];
-    const attempt = async (label, fn) => {
-      try { await withTimeout(fn(), 10000); }
-      catch (e) { failures.push({ label, error: e?.code || e?.message || 'error' }); }
+    const opts = { timeoutMs: 6000, sdkTimeoutMs: 2000 };
+    const kill = async (label, paths) => {
+      if (!paths.length) return;
+      const r = await this._patchGroups(paths.map(path => [[path, null]]),
+        { chunkPaths: 250, concurrency: 4, writeOpts: opts, label });
+      for (const f of r.failures) failures.push({ label, error: `${f.error} (${f.paths.length} paths)` });
     };
     const store = await this.getStore(sid).catch(() => null);
     const owner = ownerUid || store?.owner || null;
     const prods = await this.getProducts(sid).catch(() => ({}));
     const pids = Object.keys(prods);
     // Phase A — grants resolve through the live store record.
-    await attempt('products', () => remove(ref(this.db, `products/${sid}`)));
-    await attempt('photos', () => remove(ref(this.db, `photos/${sid}`)));
-    await Promise.all(pids.map(pid => attempt(`photo:${pid}`, () => remove(ref(this.db, `photos/products/${pid}`)))));
-    await attempt('product_index', async () => {
-      const keys = new Set();
-      const byStore = await get(query(ref(this.db, 'product_index'), orderByChild('storeId'), equalTo(sid))).catch(() => null);
-      byStore?.forEach(c => keys.add(c.key));
-      // Legacy entries without a storeId field: per-pid prefix sweep.
-      await Promise.all(pids.map(async pid => {
-        const snap = await get(query(ref(this.db, 'product_index'), orderByKey(), startAt(pid), endAt(pid + '\uf8ff'), limitToFirst(8))).catch(() => null);
-        snap?.forEach(c => { if (c.key === pid || c.key.startsWith(pid + '__')) keys.add(c.key); });
-      }));
-      await Promise.all([...keys].map(k => remove(ref(this.db, `product_index/${k}`))));
-    });
-    if (owner) await attempt('sellers', () => remove(ref(this.db, `sellers/${owner}/stores/${sid}`)));
-    // Phase B — the store record. Failure here is real: throw.
-    await remove(ref(this.db, `stores/${sid}`));
-    // Phase C — store-gone satellites (round-26 rules).
-    await attempt('ratings', () => remove(ref(this.db, `ratings/${sid}`)));
-    for (const node of ['price_history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
-      await attempt(node, () => remove(ref(this.db, `${node}/${sid}`)));
-    if (store?.referredBy) await attempt('referral-invitee', () => remove(ref(this.db, `referrals/${store.referredBy}/${sid}`)));
-    await attempt('price_suggestions', async () => {
-      const snap = await get(query(ref(this.db, 'price_suggestions'), orderByChild('sid'), equalTo(sid))).catch(() => null);
-      const ids = []; snap?.forEach(c => ids.push(c.key));
-      await Promise.all(ids.map(id => remove(ref(this.db, `price_suggestions/${id}`))));
-    });
-    if (store?.tierRank) await attempt('rankClaim', () => remove(ref(this.db, `meta/rankClaims/${store.tierRank}`)));
+    const indexKeys = new Set();
+    for (const pid of pids) { indexKeys.add(pid); for (let i = 1; i <= 5; i++) indexKeys.add(`${pid}__${i}`); }
+    try {
+      const q = `orderBy=${encodeURIComponent('"storeId"')}&equalTo=${encodeURIComponent(JSON.stringify(sid))}`;
+      const v = await restGet('product_index', { query: q });
+      Object.keys(v || {}).forEach(k => indexKeys.add(k));
+    } catch { /* derived keys still cover generated entries */ }
+    await Promise.all([
+      kill('products', [`products/${sid}`]),
+      kill('photos', [`photos/${sid}`, ...pids.map(pid => `photos/products/${pid}`)]),
+      kill('product_index', [...indexKeys].map(k => `product_index/${k}`)),
+      owner ? kill('sellers', [`sellers/${owner}/stores/${sid}`]) : Promise.resolve()
+    ]);
+    // Phase B — the store record. Failure here is real: throw (bounded).
+    await this._removeRest(`stores/${sid}`, opts);
+    // Phase C — store-gone satellites in one chunked sweep.
+    const sats = ['ratings', 'price_history', 'price_confirmations', 'views', 'stats',
+      'store_followers', 'product_watchers', 'referrals', 'referral_credits'].map(n => `${n}/${sid}`);
+    if (store?.referredBy) sats.push(`referrals/${store.referredBy}/${sid}`);
+    if (store?.tierRank) sats.push(`meta/rankClaims/${store.tierRank}`);
+    await kill('satellites', sats);
+    try {
+      const tok = await this._token();
+      const q = `orderBy=${encodeURIComponent('"sid"')}&equalTo=${encodeURIComponent(JSON.stringify(sid))}`;
+      const v = await restGet('price_suggestions', { query: q, authToken: tok });
+      await kill('price_suggestions', Object.keys(v || {}).map(id => `price_suggestions/${id}`));
+    } catch (e) { failures.push({ label: 'price_suggestions', error: e?.message || 'error' }); }
     return { failures };
   }
   async _syncProductNames(storeId) {
@@ -694,76 +786,71 @@ export class FirebaseData {
      Dirasa deal). This pass deletes every index entry, products
      node and rank claim whose store no longer exists. Admin-only
      (rules enforce it); counts returned for the Admin status line. */
-  async purgeOrphanIndex() {
+  async purgeOrphanIndex(onProgress = null) {
+    /* r34: parallel sweeps + 250-path parallel delete chunks +
+       visible stage progress + hard deadline. r33 ran ~15 sweeps
+       strictly sequentially (each REST read retries 3s+3s) and
+       deleted in sequential 50-path chunks retried once — minutes
+       of static «تنظيف البقايا» on a slow network. */
+    const deadlineAt = Date.now() + (this._purgeTimeoutMs || 90000);
+    const counts = { index: 0, products: 0, claims: 0, ratings: 0, photos: 0, productPhotos: 0, satellites: 0, suggestions: 0, total: 0, failed: 0 };
+    const stage = name => onProgress?.(name);
+    stage('stores');
     const live = new Set(Object.keys((await restGet('stores', { shallow: true })) || {}));
-    const counts = { index: 0, products: 0, claims: 0, ratings: 0, photos: 0, productPhotos: 0, satellites: 0, suggestions: 0, total: 0 };
-    let killFailures = 0;
+    const token = await this._token();
     const kill = async paths => {
-      let deleted = 0;
-      for (let i = 0; i < paths.length; i += 50) {
-        const slice = paths.slice(i, i + 50);
-        const chunk = {};
-        for (const p of slice) chunk[p] = null;
-        // Timed REST multi-path delete. A stalled chunk is retried
-        // once, then named in the purge result instead of pinning
-        // Admin at 0/1 forever; later sweeps still run.
-        let ok = false;
-        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
-          try { await this._patch('', chunk, { timeoutMs: 6000, sdkTimeoutMs: 2000 }); ok = true; }
-          catch { /* bounded retry */ }
-        }
-        if (ok) deleted += slice.length; else killFailures += slice.length;
-      }
-      return deleted;
+      if (!paths.length) return 0;
+      const r = await this._patchGroups(paths.map(path => [[path, null]]),
+        { chunkPaths: 250, concurrency: 4, deadlineAt, label: 'purge' });
+      counts.failed += r.failures.reduce((a, f) => a + f.paths.length, 0);
+      return r.ok;
     };
-    const deadIndex = [];
-    let after = null;
-    for (let page = 0; page < 60; page++) {
+    const shallowKeys = async (node, auth = false) =>
+      Object.keys((await restGet(node, { shallow: true, authToken: auth ? token : null }).catch(() => null)) || {});
+    const sweep = async (node, keep = []) => {
+      const keys = await shallowKeys(node, true);
+      return kill(keys.filter(k => !live.has(k) && !keep.includes(k)).map(k => `${node}/${k}`));
+    };
+    // Index pages (sequential by cursor, but each page is one read).
+    stage('index');
+    const deadIndex = []; let after = null;
+    for (let page = 0; page < 60 && Date.now() < deadlineAt; page++) {
       const q = `orderBy=${encodeURIComponent('"$key"')}&limitToFirst=500${after ? `&startAfter=${encodeURIComponent(JSON.stringify(after))}` : ''}`;
       const v = (await restGet('product_index', { query: q })) || {};
       const keys = Object.keys(v);
       if (!keys.length) break;
       for (const k of keys) if (!live.has(v[k]?.storeId)) deadIndex.push(`product_index/${k}`);
+      stage(`index:${deadIndex.length}`);
       if (keys.length < 500) break;
       after = keys[keys.length - 1];
     }
-    counts.index = await kill(deadIndex);
-    const prodStores = Object.keys((await restGet('products', { shallow: true })) || {});
-    const deadProds = prodStores.filter(sid => !live.has(sid)).map(sid => `products/${sid}`);
-    counts.products = await kill(deadProds);
-    const token = await this._token();
-    const claims = (await restGet('meta/rankClaims', { authToken: token }).catch(() => null)) || {};
-    const deadClaims = Object.entries(claims).filter(([, c]) => c && !live.has(c.sid)).map(([r]) => `meta/rankClaims/${r}`);
-    counts.claims = await kill(deadClaims);
-    // Round 26: every other store-owned node gets the same sweep —
-    // the 18 Dec trim left orphan ratings (7) and store photos (~23)
-    // behind because deletion cleanup was rules-denied. Restricted
-    // nodes are read with the admin token; a denied read skips that
-    // node (counted 0) instead of failing the purge.
-    const sweep = async (node, opts = {}) => {
-      const keys = Object.keys((await restGet(node, { shallow: true, authToken: token }).catch(() => null)) || {});
-      const dead = keys.filter(k => !live.has(k) && !(opts.keep || []).includes(k)).map(k => `${node}/${k}`);
-      return kill(dead);
-    };
-    counts.ratings = await sweep('ratings');
-    counts.photos = await sweep('photos', { keep: ['products'] });
-    for (const node of ['price_history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'])
-      counts.satellites += await sweep(node);
-    // Product photos whose product no longer exists in a live store.
+    // Independent sweeps in parallel (bounded).
+    stage('sweeps');
+    const satelliteNodes = ['price_history', 'price_confirmations', 'views', 'stats', 'store_followers', 'product_watchers', 'referrals', 'referral_credits'];
+    const [index, products, claims, ratings, photos, satellites, suggestions] = await Promise.all([
+      kill(deadIndex),
+      shallowKeys('products').then(keys => kill(keys.filter(sid => !live.has(sid)).map(sid => `products/${sid}`))),
+      restGet('meta/rankClaims', { authToken: token }).catch(() => null)
+        .then(v => kill(Object.entries(v || {}).filter(([, c]) => c && !live.has(c.sid)).map(([r]) => `meta/rankClaims/${r}`))),
+      sweep('ratings'),
+      sweep('photos', ['products']),
+      mapLimit(satelliteNodes, 4, node => sweep(node)).then(a => a.reduce((x, y) => x + y, 0)),
+      restGet('price_suggestions', { authToken: token }).catch(() => null)
+        .then(v => kill(Object.entries(v || {}).filter(([, x]) => x && !live.has(x.sid)).map(([id]) => `price_suggestions/${id}`)))
+    ]);
+    Object.assign(counts, { index, products, claims, ratings, photos, satellites, suggestions });
+    // Product photos whose product no longer exists (parallel reads).
+    stage('photos');
     const livePids = new Set();
-    for (const sid of live) {
-      const pids = Object.keys((await restGet(`products/${sid}`, { shallow: true }).catch(() => null)) || {});
-      pids.forEach(pid => livePids.add(pid));
-    }
-    const photoPids = Object.keys((await restGet('photos/products', { shallow: true }).catch(() => null)) || {});
-    const deadPhotos = photoPids.filter(pid => !livePids.has(pid)).map(pid => `photos/products/${pid}`);
-    counts.productPhotos = await kill(deadPhotos);
-    // Price suggestions addressed to deleted stores.
-    const sugs = (await restGet('price_suggestions', { authToken: token }).catch(() => null)) || {};
-    const deadSugs = Object.entries(sugs).filter(([, s]) => s && !live.has(s.sid)).map(([id]) => `price_suggestions/${id}`);
-    counts.suggestions = await kill(deadSugs);
-    counts.total = counts.index + counts.products + counts.claims + counts.ratings + counts.photos + counts.productPhotos + counts.satellites + counts.suggestions;
-    counts.failed = killFailures;
+    await mapLimit([...live], 6, async sid => {
+      if (Date.now() > deadlineAt) return;
+      (await shallowKeys(`products/${sid}`)).forEach(pid => livePids.add(pid));
+    });
+    const photoPids = await shallowKeys('photos/products');
+    counts.productPhotos = await kill(photoPids.filter(pid => !livePids.has(pid)).map(pid => `photos/products/${pid}`));
+    counts.total = counts.index + counts.products + counts.claims + counts.ratings + counts.photos
+      + counts.productPhotos + counts.satellites + counts.suggestions;
+    if (Date.now() > deadlineAt) counts.deadline = true;
     return counts;
   }
   async backfillStore(sid, store) {
@@ -786,43 +873,52 @@ export class FirebaseData {
       } catch { /* inline photo retained; store patch below still runs */ }
     }
     const prods = await this.getProducts(sid);
-    for (const [pid, prod] of Object.entries(prods)) {
-      if (!isDataUrl(prod.image_url)) continue;
+    // r34: inline-photo splits in bounded parallel (was sequential:
+    // thumb 5s + two writes per photo, store after store).
+    await mapLimit(Object.entries(prods).filter(([, prod]) => isDataUrl(prod.image_url)), 4, async ([pid, prod]) => {
       try {
         const thumb = await withTimeout(makeThumb(prod.image_url), 5000, `thumb-timeout ${pid}`);
-        if (!thumb) continue;
-        await this._write(`photos/products/${pid}`, { full: prod.image_url, thumb, updated_at: Date.now() }, writeOpts);
-        await this._patch(`products/${sid}/${pid}`, { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` }, writeOpts);
-        photos++;
+        if (!thumb) return;
+        await this._patchGroups([[
+          [`photos/products/${pid}`, { full: prod.image_url, thumb, updated_at: Date.now() }],
+          [`products/${sid}/${pid}/image_url`, null],
+          [`products/${sid}/${pid}/image_thumb`, thumb],
+          [`products/${sid}/${pid}/image_ref`, `photos/products/${pid}`]
+        ]], { writeOpts, label: 'photo-split' }).then(r => { if (!r.failures.length) photos++; });
       } catch { /* one bad/stalled photo must not pin the store */ }
-    }
+    });
     if (Object.keys(patch).length) await this._patch(`stores/${sid}`, patch, writeOpts);
     return { geo, photos, cur, test };
   }
   async backfillAllStores(onProgress) {
+    /* r34 rewrite. r33 fixed the store-1 hang but left every later
+       phase sequential with static progress: repair/rank/claim/tier
+       writes one store at a time (claims rewritten for EVERY ranked
+       store), index in 50-entry chunks with a 50× sequential
+       per-entry fallback on HTTP rejection, offers re-reading every
+       store's products. Now: stores in bounded parallel, rank work
+       as grouped multi-path chunks (store+claim stay atomic),
+       products read once in parallel and reused for index+offers,
+       index via _patchGroups (250-path chunks, parallel split
+       fallback, circuit breaker, hard deadline), progress with
+       real counts in every phase, failures named throughout. */
     const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], failedDetails: [], purged: 0 };
-    // Round 26: purge orphans first so the index refresh below only
-    // ever writes entries for living stores.
-    onProgress?.(0, 0, 'purge');
+    const progress = (n, total, phase, detail = '') => onProgress?.(n, total, phase, detail);
+    progress(0, 0, 'purge');
     try {
-      const p = await this.purgeOrphanIndex();
+      const p = await this.purgeOrphanIndex(stage => progress(0, 0, 'purge', stage));
       totals.purged = p.total ?? (p.index + p.products + p.claims);
       if (p.failed) totals.purgeError = `${p.failed} orphan deletions timed out or were denied`;
+      if (p.deadline) totals.purgeError = `${totals.purgeError ? totals.purgeError + '; ' : ''}purge deadline reached`;
     } catch (e) { totals.purgeError = e?.code || e?.message || 'error'; }
-    const all = [];
-    let after = null;
+    const all = []; let after = null;
     for (;;) {
       const { stores, lastKey, done } = await this.getStoresPage(after, 100);
       for (const [sid, s] of Object.entries(stores)) all.push([sid, s]);
+      progress(all.length, all.length, 'load');
       after = lastKey;
       if (done) break;
     }
-    // Round 26 resilience: the 18 Dec run reported «تعذّر إكمال 2
-    // محل» with no names — both were transport stalls in the old
-    // SDK-only reads, not rules rejections (every keeper validates
-    // cleanly against the published rules). Each store now gets one
-    // retry, and failures are named so the Admin sees exactly what
-    // to re-run instead of a bare count.
     const failedStores = new Set();
     const fail = (s, phase = 'backfill', err = null) => {
       const name = s?.name || 'unknown store';
@@ -830,146 +926,188 @@ export class FirebaseData {
       totals.failedDetails.push(`${name} (${phase}${err?.message ? `: ${err.message}` : ''})`);
     };
     const adminWrite = { timeoutMs: 6000, sdkTimeoutMs: 2000 };
-    for (const [sid, s] of all) {
-      totals.stores++;
-      onProgress?.(totals.stores, all.length, 'store');
+    // ── stores: bounded parallel, per-store deadline + one retry ──
+    let storesDone = 0;
+    progress(0, all.length, 'store');
+    await mapLimit(all, 3, async ([sid, s]) => {
       let r = null, lastErr = null;
       for (let attempt = 0; attempt < 2 && !r; attempt++) {
         try {
-          // Hard per-store deadline: even if an unexpected await
-          // stalls, Admin advances and names this store.
           r = await withTimeout(this.backfillStore(sid, s), this._backfillStoreTimeoutMs || 25000, `backfill-timeout ${s.name || sid}`);
-        } catch (e) { lastErr = e; /* one bounded retry */ }
+        } catch (e) { lastErr = e; }
       }
-      if (!r) { fail(s, 'store', lastErr); continue; }
+      storesDone++; totals.stores = storesDone;
+      progress(storesDone, all.length, 'store', s.name || sid);
+      if (!r) { fail(s, 'store', lastErr); return; }
       if (r.geo) totals.geo++;
       totals.photos += r.photos;
       if (r.cur) totals.currencies++;
       if (r.test) s.testStore = true;
-    }
-    onProgress?.(all.length, all.length, 'repair');
-    // Round 20 repair (part 1, BEFORE rank assignment): a test
-    // store must hold no rank — strip it and release its claim so
-    // the number can never collide with a fresh real claim below.
-    for (const [sid, s] of all) {
-      const isTest = s.testStore || s.owner === TEST_OWNER_UID;
-      if (isTest && s.tierRank) {
-        try {
-          await this._patch('', {
-            [`stores/${sid}/tierRank`]: null, [`stores/${sid}/tier`]: null, [`stores/${sid}/tierUntil`]: null,
-            [`meta/rankClaims/${s.tierRank}`]: null
-          }, adminWrite);
-          s.tierRank = null; s.tier = null; s.tierUntil = null;
-          totals.repaired++;
-        } catch (e) { fail(s, 'rank-repair', e); }
-      }
-    }
-    // Ranks by registration order for unranked real stores (test
-    // stores and branches excluded); counter = highest rank.
+    });
+    // ── repair + ranks + claims + tier consistency: grouped chunks ──
+    progress(0, all.length, 'repair');
+    const existingClaims = await this.getRankClaims().catch(() => ({}));
     const real = all.filter(([, s]) => !s.testStore && s.owner !== TEST_OWNER_UID && !s.branchOf)
       .sort((a, b) => (a[1].created_at || 0) - (b[1].created_at || 0));
     let counter = Math.max(0, ...real.map(([, s]) => s.tierRank || 0));
-    for (const [sid, s] of real) {
-      if (s.tierRank) continue;
-      counter++;
-      const tier = tierForRank(counter);
-      const patch = { tierRank: counter, lastPriceUpdateAt: s.lastPriceUpdateAt || s.updated_at || s.created_at || Date.now() };
-      if (tier) { patch.tier = tier; patch.tierUntil = (s.created_at || Date.now()) + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
-      try {
-        await this._patch('', {
-          [`stores/${sid}/tierRank`]: patch.tierRank,
-          [`stores/${sid}/lastPriceUpdateAt`]: patch.lastPriceUpdateAt,
-          ...(patch.tier ? { [`stores/${sid}/tier`]: patch.tier, [`stores/${sid}/tierUntil`]: patch.tierUntil } : {}),
-          [`meta/rankClaims/${counter}`]: { uid: s.owner, sid, ts: s.created_at || Date.now() }
-        }, adminWrite);
-        Object.assign(s, patch);
-        totals.ranks++;
-      } catch (e) { fail(s, 'rank', e); }
-    }
-    // Claims for already-ranked stores (keeps the claim ledger complete).
-    for (const [sid, s] of real) {
-      if (!s.tierRank) continue;
-      try { await this._write(`meta/rankClaims/${s.tierRank}`, { uid: s.owner, sid, ts: s.created_at || Date.now() }, adminWrite); } catch { /* pre-rules */ }
-    }
-    // Round 20 repair (part 2): a ranked real store's tier must
-    // match its rank band (≤100 founder, 101–3000 vip) — idempotent.
-    for (const [sid, s] of real) {
-      if (!s.tierRank) continue;
-      const expected = tierForRank(s.tierRank);
-      if (expected && s.tier !== expected) {
-        const patch = { tier: expected };
-        if (!s.tierUntil) patch.tierUntil = (s.created_at || Date.now()) + (expected === 'founder' ? FOUNDER_MS : VIP_MS);
-        try {
-          await this._patch(`stores/${sid}`, patch, adminWrite);
-          Object.assign(s, patch);
-          totals.repaired++;
-        } catch (e) { fail(s, 'tier-repair', e); }
+    const rankGroups = []; // one group per store: paths stay atomic
+    const groupMeta = [];
+    for (const [sid, s] of all) {
+      const isTest = s.testStore || s.owner === TEST_OWNER_UID;
+      if (isTest && s.tierRank) {
+        rankGroups.push([
+          [`stores/${sid}/tierRank`, null], [`stores/${sid}/tier`, null], [`stores/${sid}/tierUntil`, null],
+          [`meta/rankClaims/${s.tierRank}`, null]
+        ]);
+        groupMeta.push({ s, kind: 'repaired', apply: () => { s.tierRank = null; s.tier = null; s.tierUntil = null; } });
       }
     }
-    try { await this._write('meta/storeCounter', counter, adminWrite); } catch { /* pre-rules */ }
-    onProgress?.(all.length, all.length, 'index');
-    // Round 20: refresh product_index entries so every product
-    // carries category + barcode (scan lookups, category heatmap).
-    // Round 26: a rejected chunk falls back to per-entry writes so
-    // one bad entry can never fail a whole store silently.
-    for (const [sid, s] of all) {
-      try {
-        const prods = await this.getProducts(sid);
-        const entries = {};
-        for (const [pid, p] of Object.entries(prods))
-          Object.assign(entries, productIndexEntries(sid, pid, p, storeCurrency(s)));
-        const keys = Object.keys(entries);
-        for (let i = 0; i < keys.length; i += 50) {
-          const slice = keys.slice(i, i + 50);
-          const chunk = {};
-          for (const k of slice) chunk[`product_index/${k}`] = entries[k];
-          try { await this._patch('', chunk, adminWrite); totals.indexed += slice.length; }
-          catch (e) {
-            // A transport timeout must not multiply into 50 more
-            // stalled writes. Per-entry fallback is only for a
-            // definitive HTTP/rules rejection of the chunk.
-            if (!e?.status) { fail(s, 'index', e); continue; }
-            for (const k of slice) {
-              try { await this._write(`product_index/${k}`, entries[k], adminWrite); totals.indexed++; }
-              catch (err) { fail(s, 'index-entry', err); }
-            }
+    for (const [sid, s] of real) {
+      if (!s.tierRank) {
+        counter++;
+        const tier = tierForRank(counter);
+        const patch = { tierRank: counter, lastPriceUpdateAt: s.lastPriceUpdateAt || s.updated_at || s.created_at || Date.now() };
+        if (tier) { patch.tier = tier; patch.tierUntil = (s.created_at || Date.now()) + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
+        const paths = [
+          [`stores/${sid}/tierRank`, patch.tierRank],
+          [`stores/${sid}/lastPriceUpdateAt`, patch.lastPriceUpdateAt],
+          ...(patch.tier ? [[`stores/${sid}/tier`, patch.tier], [`stores/${sid}/tierUntil`, patch.tierUntil]] : []),
+          [`meta/rankClaims/${counter}`, { uid: s.owner, sid, ts: s.created_at || Date.now() }]
+        ];
+        rankGroups.push(paths);
+        groupMeta.push({ s, kind: 'ranks', apply: () => Object.assign(s, patch) });
+      } else {
+        const paths = [];
+        const claim = existingClaims[s.tierRank];
+        if (!claim || claim.sid !== sid || claim.uid !== s.owner)
+          paths.push([`meta/rankClaims/${s.tierRank}`, { uid: s.owner, sid, ts: s.created_at || Date.now() }]);
+        const expected = tierForRank(s.tierRank);
+        let tierPatch = null;
+        if (expected && s.tier !== expected) {
+          tierPatch = { tier: expected };
+          if (!s.tierUntil) tierPatch.tierUntil = (s.created_at || Date.now()) + (expected === 'founder' ? FOUNDER_MS : VIP_MS);
+          paths.push([`stores/${sid}/tier`, tierPatch.tier]);
+          if (tierPatch.tierUntil) paths.push([`stores/${sid}/tierUntil`, tierPatch.tierUntil]);
+        }
+        if (paths.length) {
+          rankGroups.push(paths);
+          groupMeta.push({ s, kind: tierPatch ? 'repaired' : 'claims', apply: () => { if (tierPatch) Object.assign(s, tierPatch); } });
+        }
+      }
+    }
+    rankGroups.push([[`meta/storeCounter`, counter]]);
+    groupMeta.push({ s: null, kind: 'counter', apply: () => {} });
+    {
+      // Track per-group outcome by running groups through the chunk
+      // writer in slices that preserve group atomicity; a failed
+      // chunk names every store in it.
+      let groupsDone = 0;
+      const slices = chunkArray(rankGroups.map((g, i) => [g, groupMeta[i]]), 40);
+      await mapLimit(slices, 3, async slice => {
+        const r = await this._patchGroups(slice.map(([g]) => g),
+          { chunkPaths: 250, concurrency: 1, writeOpts: adminWrite, label: 'rank' });
+        const failedPaths = new Set(r.failures.flatMap(f => f.paths));
+        for (const [g, meta] of slice) {
+          groupsDone++;
+          if (g.some(([path]) => failedPaths.has(path))) {
+            if (meta.s) fail(meta.s, 'rank', new Error(r.failures[0]?.error || 'rank write failed'));
+          } else {
+            meta.apply();
+            if (meta.kind === 'ranks') totals.ranks++;
+            else if (meta.kind === 'repaired') totals.repaired++;
           }
         }
-      } catch (e) { fail(s, 'index-read', e); }
+        progress(Math.min(groupsDone, all.length), all.length, 'repair');
+      });
     }
-    // Legacy offers: grandfather one existing offer per eligible
-    // store into the strip (see legacyFeaturedOffer).
+    // ── products: read once, parallel, reused for index + offers ──
+    progress(0, all.length, 'products');
+    const productsByStore = new Map(); let prodDone = 0;
+    await mapLimit(all, 6, async ([sid, s]) => {
+      try { productsByStore.set(sid, await this.getProducts(sid)); }
+      catch (e) { productsByStore.set(sid, null); fail(s, 'products-read', e); }
+      progress(++prodDone, all.length, 'products', s.name || sid);
+    });
+    // ── index: sanitized entries, 250-path parallel chunks, deadline ──
+    const indexByPath = new Map(); const indexOwners = new Map();
+    for (const [sid, s] of all) {
+      const prods = productsByStore.get(sid);
+      if (!prods) continue;
+      for (const [pid, p] of Object.entries(prods)) {
+        for (const [k, entry] of Object.entries(productIndexEntries(sid, pid, p, storeCurrency(s)))) {
+          if (!validIndexKey(k)) { fail(s, 'index-key', new Error(`invalid index key ${k}`)); continue; }
+          indexByPath.set(`product_index/${k}`, entry); // dedupe: last store wins, as before
+          indexOwners.set(`product_index/${k}`, s);
+        }
+      }
+    }
+    const indexGroups = [...indexByPath.entries()].map(([path, entry]) => [[path, entry]]);
+    progress(0, indexGroups.length, 'index');
+    {
+      const deadlineAt = Date.now() + (this._indexTimeoutMs || 120000);
+      const r = await this._patchGroups(indexGroups, {
+        chunkPaths: 250, concurrency: 4, writeOpts: adminWrite, deadlineAt, label: 'index',
+        onProgress: ({ done, total }) => progress(done, total, 'index')
+      });
+      totals.indexed = r.ok;
+      const named = new Set();
+      for (const f of r.failures) {
+        for (const path of f.paths) {
+          const owner = indexOwners.get(path);
+          const key = `${owner?.name || '?'}:${f.error}`;
+          if (owner && !named.has(key)) { named.add(key); fail(owner, 'index', new Error(`${f.error} (${f.paths.length} entries)`)); }
+        }
+      }
+    }
+    // ── legacy offers: grouped chunks from the same product read ──
+    progress(0, all.length, 'offers');
+    const offerGroups = []; const offerMeta = [];
     for (const [sid, s] of all) {
       if (s.testStore || s.owner === TEST_OWNER_UID || s.lastOfferAt) continue;
       if (!tierOf(s) || !tierActive(s)) continue;
-      try {
-        const prods = await this.getProducts(sid);
-        if (hasFeaturedOffer(prods)) continue;
-        const chosen = legacyFeaturedOffer(prods);
-        if (!chosen) continue;
-        const [pid, p] = chosen;
-        const upd = { [`products/${sid}/${pid}/offerFeatured`]: true, [`stores/${sid}/lastOfferAt`]: p.updated_at || p.created_at || Date.now() };
-        for (const [opid, op] of Object.entries(prods)) if (opid !== pid && isLegacyOffer(op)) upd[`products/${sid}/${opid}/offerFeatured`] = false;
-        await this._patch('', upd, adminWrite);
-        s.lastOfferAt = upd[`stores/${sid}/lastOfferAt`];
-        totals.offers++;
-      } catch (e) { fail(s, 'offer', e); }
+      const prods = productsByStore.get(sid);
+      if (!prods || hasFeaturedOffer(prods)) continue;
+      const chosen = legacyFeaturedOffer(prods);
+      if (!chosen) continue;
+      const [pid, p] = chosen;
+      const paths = [
+        [`products/${sid}/${pid}/offerFeatured`, true],
+        [`stores/${sid}/lastOfferAt`, p.updated_at || p.created_at || Date.now()]
+      ];
+      for (const [opid, op] of Object.entries(prods))
+        if (opid !== pid && isLegacyOffer(op)) paths.push([`products/${sid}/${opid}/offerFeatured`, false]);
+      offerGroups.push(paths); offerMeta.push(s);
     }
+    if (offerGroups.length) {
+      const r = await this._patchGroups(offerGroups,
+        { chunkPaths: 250, concurrency: 3, writeOpts: adminWrite, label: 'offer',
+          onProgress: ({ done, total }) => progress(done, total, 'offers') });
+      const failedPaths = new Set(r.failures.flatMap(f => f.paths));
+      offerGroups.forEach((g, i) => {
+        if (g.some(([path]) => failedPaths.has(path))) fail(offerMeta[i], 'offer', new Error(r.failures[0]?.error || 'offer write failed'));
+        else totals.offers++;
+      });
+    }
+    progress(all.length, all.length, 'done');
     return totals;
   }
   async renewTier(sid) {
     const s = await this.getStore(sid).catch(() => null);
     const tier = tierOf(s);
     if (!tier || !s.tierUntil) return;
-    await this.D.update(this.D.ref(this.db, `stores/${sid}`), { tierUntil: s.tierUntil + (tier === 'founder' ? FOUNDER_MS : VIP_MS) });
+    await this._patch(`stores/${sid}`, { tierUntil: s.tierUntil + (tier === 'founder' ? FOUNDER_MS : VIP_MS) });
   }
   async setTier(sid, tier) {
     const patch = { tier: tier || null, tierUntil: tier ? Date.now() + (tier === 'founder' ? FOUNDER_MS : VIP_MS) : null };
-    await this.D.update(this.D.ref(this.db, `stores/${sid}`), patch);
+    await this._patch(`stores/${sid}`, patch);
   }
   async getRankClaims() {
-    const s = await this.D.get(this.D.ref(this.db, 'meta/rankClaims')).catch(() => null);
-    return s?.exists() ? s.val() : {};
+    // r34: bounded auth REST (was unbounded SDK get — Admin ranks hung).
+    try { return (await this._restGetAuth('meta/rankClaims')) || {}; }
+    catch {
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, 'meta/rankClaims')), 3000).catch(() => null);
+      return s?.exists() ? s.val() : {};
+    }
   }
   async getStoreCounter() {
     try {
@@ -1241,12 +1379,19 @@ export class FirebaseData {
     return true;
   }
   async getReferralStats(sid) {
-    const s = await this.D.get(this.D.ref(this.db, `referrals/${sid}`)).catch(() => null);
-    const all = Object.entries(s?.val() || {}).map(([inviteeSid, v]) => ({ inviteeSid, ...v }));
+    // r34: bounded auth REST (Admin referrals walked stores with
+    // unbounded SDK gets, one after another).
+    let v = null;
+    try { v = await this._restGetAuth(`referrals/${sid}`); }
+    catch {
+      const s = await withTimeout(this.D.get(this.D.ref(this.db, `referrals/${sid}`)), 3000).catch(() => null);
+      v = s?.val() || null;
+    }
+    const all = Object.entries(v || {}).map(([inviteeSid, x]) => ({ inviteeSid, ...x }));
     return { total: all.length, credited: all.filter(r => r.status === 'credited').length, list: all };
   }
   async revokeReferral(inviterSid, inviteeSid) {
-    await this.D.update(this.D.ref(this.db, `referrals/${inviterSid}/${inviteeSid}`), { status: 'revoked' });
+    await this._patch(`referrals/${inviterSid}/${inviteeSid}`, { status: 'revoked' });
   }
   async getAiBonus(uid, month) {
     const s = await withTimeout(this.D.get(this.D.ref(this.db, `ai_bonus/${uid}/${month}`)), 3000).catch(() => null);
@@ -1256,38 +1401,56 @@ export class FirebaseData {
      the founder economy so real launch starts clean. Built ready;
      runs only from the admin danger zone after typed confirmation. */
   async resetLaunchData(onProgress) {
-    const { ref, remove, set, update } = this.D;
-    const totals = { storesDeleted: 0, ranksReset: 0, failed: 0 };
-    const all = [];
-    let after = null;
+    /* r34: bounded REST throughout, grouped rank-strip chunks,
+       parallel ledger cleanup, phase progress, named failures.
+       r33 used unbounded SDK update/set/remove sequentially — the
+       danger-zone button could hang forever with static progress. */
+    const totals = { storesDeleted: 0, ranksReset: 0, failed: 0, failedNames: [] };
+    const all = []; let after = null;
     for (;;) {
       const page = await this.getStoresPage(after, 100);
       for (const [sid, s] of Object.entries(page.stores)) all.push([sid, s]);
+      onProgress?.(all.length, all.length, 'load');
       after = page.lastKey;
       if (page.done) break;
     }
     const testStores = all.filter(([, s]) => s.testStore || s.owner === TEST_OWNER_UID);
     let done = 0;
-    for (const [sid, s] of testStores) {
-      onProgress?.(++done, testStores.length);
-      try { await this.deleteStore(sid, s.owner); totals.storesDeleted++; }
-      catch { totals.failed++; }
+    onProgress?.(0, testStores.length, 'delete');
+    await mapLimit(testStores, 3, async ([sid, s]) => {
+      try {
+        const r = await this.deleteStore(sid, s.owner);
+        totals.storesDeleted++;
+        if (r?.failures?.length) { totals.failed++; totals.failedNames.push(`${s.name || sid} (cleanup: ${r.failures.map(f => f.label).join(',')})`); }
+      } catch (e) { totals.failed++; totals.failedNames.push(`${s.name || sid} (${e?.message || 'delete failed'})`); }
+      onProgress?.(++done, testStores.length, 'delete', s.name || sid);
+    });
+    const strip = all.filter(([, s]) => !s.testStore && s.owner !== TEST_OWNER_UID && (s.tierRank || s.tier));
+    onProgress?.(0, strip.length, 'ranks');
+    if (strip.length) {
+      const groups = strip.map(([sid]) => [
+        [`stores/${sid}/tierRank`, null], [`stores/${sid}/tier`, null], [`stores/${sid}/tierUntil`, null]
+      ]);
+      const r = await this._patchGroups(groups, { chunkPaths: 250, concurrency: 3, label: 'reset-ranks',
+        onProgress: ({ done: d, total }) => onProgress?.(Math.round(d / 3), strip.length, 'ranks') });
+      const failedPaths = new Set(r.failures.flatMap(f => f.paths));
+      strip.forEach(([sid, s], i) => {
+        if (groups[i].some(([path]) => failedPaths.has(path))) { totals.failed++; totals.failedNames.push(s.name || sid); }
+        else totals.ranksReset++;
+      });
     }
-    // Strip ranks/tiers from any remaining store, clear the ledger.
-    for (const [sid, s] of all) {
-      if (s.testStore || s.owner === TEST_OWNER_UID) continue;
-      if (s.tierRank || s.tier) {
-        try {
-          await update(ref(this.db, `stores/${sid}`), { tierRank: null, tier: null, tierUntil: null });
-          totals.ranksReset++;
-        } catch { totals.failed++; }
-      }
-    }
-    await set(ref(this.db, 'meta/storeCounter'), 0).catch(() => {});
-    await remove(ref(this.db, 'meta/rankClaims')).catch(() => {});
-    await remove(ref(this.db, 'referrals')).catch(() => {});
-    await remove(ref(this.db, 'referral_credits')).catch(() => {});
-    await remove(ref(this.db, 'ai_bonus')).catch(() => {});
+    onProgress?.(0, 5, 'cleanup');
+    const cleanup = [
+      ['meta/storeCounter', 0], ['meta/rankClaims', null], ['referrals', null],
+      ['referral_credits', null], ['ai_bonus', null]
+    ];
+    let cleaned = 0;
+    await mapLimit(cleanup, 5, async ([path, value]) => {
+      try { await this._write(path, value, { timeoutMs: 6000, sdkTimeoutMs: 2000 }); }
+      catch (e) { totals.failed++; totals.failedNames.push(`${path} (${e?.message || 'failed'})`); }
+      onProgress?.(++cleaned, cleanup.length, 'cleanup', path);
+    });
+    onProgress?.(1, 1, 'done');
     return totals;
   }
   onAuth(cb) { this._whenReady(() => this.A.onAuthStateChanged(this.auth, cb)); }
@@ -1341,7 +1504,7 @@ export class FirebaseData {
   async _restAuthed(path) {
     const u = this.auth?.currentUser;
     if (!u) throw new Error('no-auth');
-    const tok = await u.getIdToken();
+    const tok = await this._token();
     return restGet(path, { authToken: tok });
   }
   async isAdmin(uid) {
@@ -1592,7 +1755,7 @@ export class FirebaseData {
     const groups = base || {};
     const me = this.auth?.currentUser?.uid;
     const boundedGet = path => withTimeout(get(ref(this.db, path)), 2000).catch(() => null);
-    await Promise.all(Object.entries(groups).map(async ([gid, g]) => {
+    await mapLimit(Object.entries(groups), 8, async ([gid, g]) => {
       const ms = await boundedGet(`group_members/${gid}`);
       if (ms?.exists()) g.members = ms.val();
       else if (me) {
@@ -1603,7 +1766,7 @@ export class FirebaseData {
         const jr = await boundedGet(`group_join_requests/${gid}`);
         if (jr?.exists()) g.joinRequests = jr.val();
       }
-    }));
+    });
     return groups;
   }
   async createGroup(data) {
@@ -1650,25 +1813,37 @@ export class FirebaseData {
   async rejectJoin(gid, uid) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `group_join_requests/${gid}/${uid}`)); }
   /* Admin migration (round 19): copy legacy groups/$gid/members and
      joinRequests into the restricted nodes; set memberCount. */
-  async migrateGroupMembers() {
-    const { ref, get, set, update } = this.D;
-    const s = await get(ref(this.db, 'groups'));
-    if (!s.exists()) return { groups: 0, members: 0 };
-    let groups = 0, members = 0;
-    for (const [gid, g] of Object.entries(s.val())) {
+  async migrateGroupMembers(onProgress = null) {
+    /* r34: REST read + grouped parallel patches + progress. r33 was
+       an unbounded SDK get followed by sequential unbounded SDK
+       updates, awaited silently after every Admin backfill. */
+    const groups = (await this._restFirst('groups', async () => {
+      const s = await this.D.get(this.D.ref(this.db, 'groups'));
+      return s.exists() ? s.val() : {};
+    })) || {};
+    const entries = Object.entries(groups);
+    let members = 0, migrated = 0, done = 0;
+    const patchGroups = [];
+    for (const [gid, g] of entries) {
       const legacyMembers = g.members || {};
       const legacyReqs = g.joinRequests || {};
       if (!Object.keys(legacyMembers).length && !Object.keys(legacyReqs).length && g.memberCount != null) continue;
-      const patch = {};
-      for (const uid of Object.keys(legacyMembers)) { patch[`group_members/${gid}/${uid}`] = true; members++; }
-      for (const [uid, r] of Object.entries(legacyReqs)) patch[`group_join_requests/${gid}/${uid}`] = r;
-      patch[`groups/${gid}/memberCount`] = Object.keys(legacyMembers).length;
-      patch[`groups/${gid}/members`] = null;
-      patch[`groups/${gid}/joinRequests`] = null;
-      await update(ref(this.db), patch).catch(() => {});
-      groups++;
+      const paths = [];
+      for (const uid of Object.keys(legacyMembers)) { paths.push([`group_members/${gid}/${uid}`, true]); members++; }
+      for (const [uid, r] of Object.entries(legacyReqs)) paths.push([`group_join_requests/${gid}/${uid}`, r]);
+      paths.push([`groups/${gid}/memberCount`, Object.keys(legacyMembers).length]);
+      paths.push([`groups/${gid}/members`, null]);
+      paths.push([`groups/${gid}/joinRequests`, null]);
+      patchGroups.push(paths); migrated++;
     }
-    return { groups, members };
+    onProgress?.(0, patchGroups.length, 'groups');
+    if (patchGroups.length) {
+      const r = await this._patchGroups(patchGroups, { chunkPaths: 250, concurrency: 3, label: 'migrate-groups',
+        onProgress: ({ done: d, total }) => onProgress?.(d, total, 'groups') });
+      if (r.failures.length) throw new Error(`migrate-groups: ${r.failures.map(f => f.error).join('; ')}`);
+    }
+    onProgress?.(patchGroups.length, patchGroups.length, 'groups');
+    return { groups: migrated, members };
   }
   async deletePost(gid, postId) { await this.ensureAuth(); await this.D.remove(this.D.ref(this.db, `community/${gid}/${postId}`)); }
   async loadComments(gid, postId) {
@@ -1691,12 +1866,12 @@ export class FirebaseData {
     // stalled group can no longer hang the whole feed / account badges.
     const ids = gids || Object.keys(await withTimeout(this.getGroups(), 8000).catch(() => ({})));
     const out = [];
-    await Promise.all(ids.map(async gid => {
+    await mapLimit(ids, 6, async gid => {
       try {
         const posts = await this.loadPosts(gid);
         for (const p of posts) out.push({ gid, ...p });
       } catch { /* private group the user cannot read */ }
-    }));
+    });
     return out.sort((a, b) => b.ts - a.ts);
   }
   /* ── missing-product requests ── */
@@ -1711,10 +1886,10 @@ export class FirebaseData {
     if (!v) return [];
     return Object.entries(v).map(([id, r]) => ({ id, ...r })).sort((a, b) => b.ts - a.ts);
   }
-  async deleteRequest(id) { await this.D.remove(this.D.ref(this.db, `requests/${id}`)); }
+  async deleteRequest(id) { await this._removeRest(`requests/${id}`); }
   /* ── admin: VIP / suspension flags ── */
   async setStoreFlags(sid, flags) {
-    await this.D.update(this.D.ref(this.db, `stores/${sid}`), { ...flags, updated_at: Date.now() });
+    await this._patch(`stores/${sid}`, { ...flags, updated_at: Date.now() });
   }
 }
 

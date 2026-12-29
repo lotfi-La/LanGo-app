@@ -9,7 +9,7 @@ import { $, $$, esc, bdi, toast, debounce, fmtDist, timeSince, getUserId, geohas
 import { t, fmt, fmtCur, fmtApprox, toBase, catLabel, curLang, saveErrText } from './i18n.js';
 import { CATEGORY_IDS, CAT_ICON, DEMO, AI_APPCHECK_SITE_KEY } from './config.js';
 import { icon } from './icons.js';
-import { Data, withTimeout } from './data.js';
+import { Data, withTimeout, mapLimit } from './data.js';
 import { openSheet, closeSheet, emptyState } from './ui.js';
 import { distTo, locIsReal, flyToStore, getMap } from './map.js';
 import { ensureStore, confirmStats, openDrawer } from './stores.js';
@@ -448,11 +448,17 @@ export async function renderAdminReferrals() {
   const box = $('admin-referrals');
   if (!box) return;
   // Referrals are keyed by inviter store; walk loaded admin stores.
+  // r34: bounded parallel (was one unbounded SDK read per store,
+  // sequentially, with no loading state).
+  box.innerHTML = '<div class="spinner"></div>';
   const rows = [];
-  for (const sid of Object.keys(S.stores)) {
+  const sids = Object.keys(S.stores);
+  let scanned = 0;
+  await mapLimit(sids, 6, async sid => {
     const st = await Data.getReferralStats(sid).catch(() => null);
     for (const r of st?.list || []) rows.push({ inviterSid: sid, ...r });
-  }
+    box.dataset.progress = `${++scanned}/${sids.length}`;
+  });
   box.innerHTML = rows.length ? rows.map(r => `
     <div class="admin-row">
       <span class="info"><span class="nm">${esc(S.stores[r.inviterSid]?.name || r.inviterSid)} ← ${esc(S.stores[r.inviteeSid]?.name || r.inviteeSid)}</span>
@@ -460,9 +466,11 @@ export async function renderAdminReferrals() {
       ${r.status !== 'revoked' ? `<span class="admin-acts"><button class="btn-admin-sm danger" data-revoke-ref="${esc(r.inviterSid)}:${esc(r.inviteeSid)}">${esc(t.referralRevoke)}</button></span>` : ''}
     </div>`).join('') : emptyState('users', t.referralNone);
   box.querySelectorAll('[data-revoke-ref]').forEach(b => b.addEventListener('click', async () => {
+    if (b.disabled) return;
     const [inv, invitee] = b.dataset.revokeRef.split(':');
-    await Data.revokeReferral(inv, invitee).catch(() => {});
-    renderAdminReferrals();
+    b.disabled = true;
+    try { await Data.revokeReferral(inv, invitee); b.closest('.admin-row')?.remove(); }
+    catch (e) { b.disabled = false; toast(saveErrText(e)); }
   }));
 }
 export function renderAdminReset() {
@@ -482,10 +490,12 @@ export function renderAdminReset() {
     btn.disabled = true;
     $('reset-status').textContent = t.resetRunning(0, 0);
     try {
-      const res = await Data.resetLaunchData((n, total) => { $('reset-status').textContent = t.resetRunning(n, total); });
-      $('reset-status').textContent = t.resetDone(res.storesDeleted, res.ranksReset);
-      toast(t.resetDone(res.storesDeleted, res.ranksReset), 5000);
-      setTimeout(() => location.reload(), 1600);
+      const res = await Data.resetLaunchData((n, total, phase, detail) => { $('reset-status').textContent = t.resetRunning(n, total, phase, detail); });
+      const failNote = res.failed ? ` — ${res.failed} failed: ${(res.failedNames || []).join(', ')}` : '';
+      $('reset-status').textContent = t.resetDone(res.storesDeleted, res.ranksReset) + failNote;
+      toast(t.resetDone(res.storesDeleted, res.ranksReset) + failNote, res.failed ? 8000 : 5000);
+      if (!res.failed) setTimeout(() => location.reload(), 1600);
+      else btn.disabled = false;
     } catch (e) {
       $('reset-status').textContent = saveErrText(e);
       btn.disabled = false;
