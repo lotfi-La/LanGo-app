@@ -1731,14 +1731,14 @@ export function initSellerEvents() {
     const status = $('admin-backfill-status');
     setBusy(btn, true, t.backfillRunning(0));
     try {
-      const totals = await Data.backfillAllStores(n => { if (status) status.textContent = t.backfillRunning(n); });
+      const totals = await Data.backfillAllStores((n, total, phase) => { if (status) status.textContent = t.backfillRunning(n, total, phase); });
       await Data.migrateGroupMembers().catch(() => {});
       const changed = totals.geo + totals.photos + totals.currencies + totals.ranks + (totals.offers || 0);
       toast(changed ? t.backfillDone(totals.geo, totals.photos, totals.currencies, totals.ranks, totals.offers || 0) : t.backfillNone, 5000);
       if (totals.purged) toast(t.backfillPurged(totals.purged), 5000);
       if (totals.purgeError) toast(t.backfillPurgeFailed ? t.backfillPurgeFailed(totals.purgeError) : totals.purgeError, 7000);
       // Round 26: failures are named, never a bare count.
-      if (totals.failed) toast(`${t.backfillFailed(totals.failed)}${totals.failedNames?.length ? `: ${totals.failedNames.join('، ')}` : ''}`, 7000);
+      if (totals.failed) toast(`${t.backfillFailed(totals.failed)}${totals.failedNames?.length ? `: ${(totals.failedDetails?.length ? totals.failedDetails : totals.failedNames).join('، ')}` : ''}`, 7000);
       openAdmin();
     } catch (e) { toast(saveErrText(e)); }
     finally { setBusy(btn, false); if (status) status.textContent = ''; }

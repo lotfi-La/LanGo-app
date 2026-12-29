@@ -197,7 +197,7 @@ export async function deleteGroupNodes(D, db, gid) {
 }
 
 /* ═══════════════ FIREBASE ═══════════════ */
-class FirebaseData {
+export class FirebaseData {
   constructor() { this._ready = null; this._pending = []; }
   _whenReady(fn) {
     if (this.A) { fn(); return; }
@@ -279,28 +279,35 @@ class FirebaseData {
      mean a stale token (post sign-in lag) — refresh once and retry.
      A transport failure (no HTTP answer) earns one bounded SDK
      attempt; an HTTP denial is final and surfaces to the caller. */
-  async _restWrite(method, path, body, sdkFn) {
+  async _token(force = false) {
     const u = this.auth?.currentUser;
-    let tok = u ? await u.getIdToken().catch(() => null) : null;
+    if (!u) return null;
+    // getIdToken itself can hang on a stalled transport; never let
+    // token refresh pin an Admin operation forever.
+    return withTimeout(u.getIdToken(force), 3000, 'auth-token-timeout').catch(() => null);
+  }
+  async _restWrite(method, path, body, sdkFn, { timeoutMs = REST_WRITE_TIMEOUT_MS, sdkTimeoutMs = 4000 } = {}) {
+    const u = this.auth?.currentUser;
+    let tok = await this._token();
     try {
-      return await restWrite(method, path, body, { authToken: tok });
+      return await restWrite(method, path, body, { authToken: tok, timeoutMs });
     } catch (e) {
       if (e?.status === 401 && u) {
-        tok = await u.getIdToken(true).catch(() => null);
-        return restWrite(method, path, body, { authToken: tok });
+        tok = await this._token(true);
+        return restWrite(method, path, body, { authToken: tok, timeoutMs });
       }
       if (e?.status) throw e; // definitive HTTP verdict (403 rules, 400…)
-      if (sdkFn) return withTimeout(sdkFn(), 4000);
+      if (sdkFn) return withTimeout(sdkFn(), sdkTimeoutMs, `sdk-write-timeout ${method} ${path}`);
       throw e;
     }
   }
-  _write(path, value) {
+  _write(path, value, opts) {
     return this._restWrite('PUT', path, value,
-      () => this.D.set(this.D.ref(this.db, path), value));
+      () => this.D.set(this.D.ref(this.db, path), value), opts);
   }
-  _patch(path, patch) {
+  _patch(path, patch, opts) {
     return this._restWrite('PATCH', path, patch,
-      () => this.D.update(this.D.ref(this.db, path), patch));
+      () => this.D.update(this.D.ref(this.db, path), patch), opts);
   }
   _removeRest(path) {
     return this._restWrite('DELETE', path, undefined,
@@ -313,11 +320,11 @@ class FirebaseData {
      stayed empty. Bounded HTTPS with the ID token instead. */
   async _restGetAuth(path, query = '') {
     const u = this.auth?.currentUser;
-    let tok = u ? await u.getIdToken().catch(() => null) : null;
+    let tok = await this._token();
     try { return await restGet(path, { query, authToken: tok }); }
     catch (e) {
       if (e?.status === 401 && u) {
-        tok = await u.getIdToken(true).catch(() => null);
+        tok = await this._token(true);
         return restGet(path, { query, authToken: tok });
       }
       throw e;
@@ -690,14 +697,24 @@ class FirebaseData {
   async purgeOrphanIndex() {
     const live = new Set(Object.keys((await restGet('stores', { shallow: true })) || {}));
     const counts = { index: 0, products: 0, claims: 0, ratings: 0, photos: 0, productPhotos: 0, satellites: 0, suggestions: 0, total: 0 };
+    let killFailures = 0;
     const kill = async paths => {
+      let deleted = 0;
       for (let i = 0; i < paths.length; i += 50) {
+        const slice = paths.slice(i, i + 50);
         const chunk = {};
-        for (const p of paths.slice(i, i + 50)) chunk[p] = null;
-        // Round 27: REST multi-path delete (SDK update hung on Lotfi's
-        // network — a purge could stall exactly like the store save).
-        await this._patch('', chunk);
+        for (const p of slice) chunk[p] = null;
+        // Timed REST multi-path delete. A stalled chunk is retried
+        // once, then named in the purge result instead of pinning
+        // Admin at 0/1 forever; later sweeps still run.
+        let ok = false;
+        for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+          try { await this._patch('', chunk, { timeoutMs: 6000, sdkTimeoutMs: 2000 }); ok = true; }
+          catch { /* bounded retry */ }
+        }
+        if (ok) deleted += slice.length; else killFailures += slice.length;
       }
+      return deleted;
     };
     const deadIndex = [];
     let after = null;
@@ -710,14 +727,14 @@ class FirebaseData {
       if (keys.length < 500) break;
       after = keys[keys.length - 1];
     }
-    await kill(deadIndex); counts.index = deadIndex.length;
+    counts.index = await kill(deadIndex);
     const prodStores = Object.keys((await restGet('products', { shallow: true })) || {});
     const deadProds = prodStores.filter(sid => !live.has(sid)).map(sid => `products/${sid}`);
-    await kill(deadProds); counts.products = deadProds.length;
-    const token = await this.auth?.currentUser?.getIdToken().catch(() => null);
+    counts.products = await kill(deadProds);
+    const token = await this._token();
     const claims = (await restGet('meta/rankClaims', { authToken: token }).catch(() => null)) || {};
     const deadClaims = Object.entries(claims).filter(([, c]) => c && !live.has(c.sid)).map(([r]) => `meta/rankClaims/${r}`);
-    await kill(deadClaims); counts.claims = deadClaims.length;
+    counts.claims = await kill(deadClaims);
     // Round 26: every other store-owned node gets the same sweep —
     // the 18 Dec trim left orphan ratings (7) and store photos (~23)
     // behind because deletion cleanup was rules-denied. Restricted
@@ -726,8 +743,7 @@ class FirebaseData {
     const sweep = async (node, opts = {}) => {
       const keys = Object.keys((await restGet(node, { shallow: true, authToken: token }).catch(() => null)) || {});
       const dead = keys.filter(k => !live.has(k) && !(opts.keep || []).includes(k)).map(k => `${node}/${k}`);
-      await kill(dead);
-      return dead.length;
+      return kill(dead);
     };
     counts.ratings = await sweep('ratings');
     counts.photos = await sweep('photos', { keep: ['products'] });
@@ -741,18 +757,19 @@ class FirebaseData {
     }
     const photoPids = Object.keys((await restGet('photos/products', { shallow: true }).catch(() => null)) || {});
     const deadPhotos = photoPids.filter(pid => !livePids.has(pid)).map(pid => `photos/products/${pid}`);
-    await kill(deadPhotos); counts.productPhotos = deadPhotos.length;
+    counts.productPhotos = await kill(deadPhotos);
     // Price suggestions addressed to deleted stores.
     const sugs = (await restGet('price_suggestions', { authToken: token }).catch(() => null)) || {};
     const deadSugs = Object.entries(sugs).filter(([, s]) => s && !live.has(s.sid)).map(([id]) => `price_suggestions/${id}`);
-    await kill(deadSugs); counts.suggestions = deadSugs.length;
+    counts.suggestions = await kill(deadSugs);
     counts.total = counts.index + counts.products + counts.claims + counts.ratings + counts.photos + counts.productPhotos + counts.satellites + counts.suggestions;
+    counts.failed = killFailures;
     return counts;
   }
   async backfillStore(sid, store) {
-    const { ref, update, set } = this.D;
     const patch = {};
     let photos = 0, geo = false, cur = false, test = false;
+    const writeOpts = { timeoutMs: 6000, sdkTimeoutMs: 2000 };
     if (store.location?.lat != null && !store.geohash) { patch.geohash = geohashEncode(store.location.lat, store.location.lng, 9); geo = true; }
     if (!store.currency) {
       const c = store.location?.country && CURRENCY_BY_COUNTRY[store.location.country];
@@ -761,32 +778,37 @@ class FirebaseData {
     if (store.owner === TEST_OWNER_UID && !store.testStore) { patch.testStore = true; test = true; }
     if (isDataUrl(store.cover_image_url)) {
       try {
-        const thumb = await makeThumb(store.cover_image_url);
+        const thumb = await withTimeout(makeThumb(store.cover_image_url), 5000, `thumb-timeout ${sid}`);
         if (thumb) {
-          await set(ref(this.db, `photos/${sid}`), { full: store.cover_image_url, thumb, updated_at: Date.now() });
+          await this._write(`photos/${sid}`, { full: store.cover_image_url, thumb, updated_at: Date.now() }, writeOpts);
           patch.cover_image_url = null; patch.photoThumb = thumb; patch.photoRef = `photos/${sid}`; photos++;
         }
-      } catch { /* store counted failed by caller if patch write throws */ }
+      } catch { /* inline photo retained; store patch below still runs */ }
     }
     const prods = await this.getProducts(sid);
-    for (const [pid, p] of Object.entries(prods)) {
-      if (!isDataUrl(p.image_url)) continue;
+    for (const [pid, prod] of Object.entries(prods)) {
+      if (!isDataUrl(prod.image_url)) continue;
       try {
-        const thumb = await makeThumb(p.image_url);
+        const thumb = await withTimeout(makeThumb(prod.image_url), 5000, `thumb-timeout ${pid}`);
         if (!thumb) continue;
-        await set(ref(this.db, `photos/products/${pid}`), { full: p.image_url, thumb, updated_at: Date.now() });
-        await update(ref(this.db, `products/${sid}/${pid}`), { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` });
+        await this._write(`photos/products/${pid}`, { full: prod.image_url, thumb, updated_at: Date.now() }, writeOpts);
+        await this._patch(`products/${sid}/${pid}`, { image_url: null, image_thumb: thumb, image_ref: `photos/products/${pid}` }, writeOpts);
         photos++;
-      } catch { /* skip product */ }
+      } catch { /* one bad/stalled photo must not pin the store */ }
     }
-    if (Object.keys(patch).length) await update(ref(this.db, `stores/${sid}`), patch);
+    if (Object.keys(patch).length) await this._patch(`stores/${sid}`, patch, writeOpts);
     return { geo, photos, cur, test };
   }
   async backfillAllStores(onProgress) {
-    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], purged: 0 };
+    const totals = { stores: 0, geo: 0, photos: 0, currencies: 0, ranks: 0, offers: 0, repaired: 0, indexed: 0, failed: 0, failedNames: [], failedDetails: [], purged: 0 };
     // Round 26: purge orphans first so the index refresh below only
     // ever writes entries for living stores.
-    try { const p = await this.purgeOrphanIndex(); totals.purged = p.total ?? (p.index + p.products + p.claims); } catch (e) { totals.purgeError = e?.code || e?.message || 'error'; }
+    onProgress?.(0, 0, 'purge');
+    try {
+      const p = await this.purgeOrphanIndex();
+      totals.purged = p.total ?? (p.index + p.products + p.claims);
+      if (p.failed) totals.purgeError = `${p.failed} orphan deletions timed out or were denied`;
+    } catch (e) { totals.purgeError = e?.code || e?.message || 'error'; }
     const all = [];
     let after = null;
     for (;;) {
@@ -801,20 +823,31 @@ class FirebaseData {
     // cleanly against the published rules). Each store now gets one
     // retry, and failures are named so the Admin sees exactly what
     // to re-run instead of a bare count.
-    const fail = s => { totals.failed++; if (s?.name) totals.failedNames.push(s.name); };
+    const failedStores = new Set();
+    const fail = (s, phase = 'backfill', err = null) => {
+      const name = s?.name || 'unknown store';
+      if (!failedStores.has(name)) { failedStores.add(name); totals.failed++; totals.failedNames.push(name); }
+      totals.failedDetails.push(`${name} (${phase}${err?.message ? `: ${err.message}` : ''})`);
+    };
+    const adminWrite = { timeoutMs: 6000, sdkTimeoutMs: 2000 };
     for (const [sid, s] of all) {
       totals.stores++;
-      onProgress?.(totals.stores, all.length);
-      let r = null;
+      onProgress?.(totals.stores, all.length, 'store');
+      let r = null, lastErr = null;
       for (let attempt = 0; attempt < 2 && !r; attempt++) {
-        try { r = await this.backfillStore(sid, s); } catch { /* retry once */ }
+        try {
+          // Hard per-store deadline: even if an unexpected await
+          // stalls, Admin advances and names this store.
+          r = await withTimeout(this.backfillStore(sid, s), this._backfillStoreTimeoutMs || 25000, `backfill-timeout ${s.name || sid}`);
+        } catch (e) { lastErr = e; /* one bounded retry */ }
       }
-      if (!r) { fail(s); continue; }
+      if (!r) { fail(s, 'store', lastErr); continue; }
       if (r.geo) totals.geo++;
       totals.photos += r.photos;
       if (r.cur) totals.currencies++;
       if (r.test) s.testStore = true;
     }
+    onProgress?.(all.length, all.length, 'repair');
     // Round 20 repair (part 1, BEFORE rank assignment): a test
     // store must hold no rank — strip it and release its claim so
     // the number can never collide with a fresh real claim below.
@@ -822,13 +855,13 @@ class FirebaseData {
       const isTest = s.testStore || s.owner === TEST_OWNER_UID;
       if (isTest && s.tierRank) {
         try {
-          await this.D.update(this.D.ref(this.db), {
+          await this._patch('', {
             [`stores/${sid}/tierRank`]: null, [`stores/${sid}/tier`]: null, [`stores/${sid}/tierUntil`]: null,
             [`meta/rankClaims/${s.tierRank}`]: null
-          });
+          }, adminWrite);
           s.tierRank = null; s.tier = null; s.tierUntil = null;
           totals.repaired++;
-        } catch { fail(s); }
+        } catch (e) { fail(s, 'rank-repair', e); }
       }
     }
     // Ranks by registration order for unranked real stores (test
@@ -843,20 +876,20 @@ class FirebaseData {
       const patch = { tierRank: counter, lastPriceUpdateAt: s.lastPriceUpdateAt || s.updated_at || s.created_at || Date.now() };
       if (tier) { patch.tier = tier; patch.tierUntil = (s.created_at || Date.now()) + (tier === 'founder' ? FOUNDER_MS : VIP_MS); }
       try {
-        await this.D.update(this.D.ref(this.db), {
+        await this._patch('', {
           [`stores/${sid}/tierRank`]: patch.tierRank,
           [`stores/${sid}/lastPriceUpdateAt`]: patch.lastPriceUpdateAt,
           ...(patch.tier ? { [`stores/${sid}/tier`]: patch.tier, [`stores/${sid}/tierUntil`]: patch.tierUntil } : {}),
           [`meta/rankClaims/${counter}`]: { uid: s.owner, sid, ts: s.created_at || Date.now() }
-        });
+        }, adminWrite);
         Object.assign(s, patch);
         totals.ranks++;
-      } catch { fail(s); }
+      } catch (e) { fail(s, 'rank', e); }
     }
     // Claims for already-ranked stores (keeps the claim ledger complete).
     for (const [sid, s] of real) {
       if (!s.tierRank) continue;
-      try { await this.D.set(this.D.ref(this.db, `meta/rankClaims/${s.tierRank}`), { uid: s.owner, sid, ts: s.created_at || Date.now() }); } catch { /* pre-rules */ }
+      try { await this._write(`meta/rankClaims/${s.tierRank}`, { uid: s.owner, sid, ts: s.created_at || Date.now() }, adminWrite); } catch { /* pre-rules */ }
     }
     // Round 20 repair (part 2): a ranked real store's tier must
     // match its rank band (≤100 founder, 101–3000 vip) — idempotent.
@@ -867,13 +900,14 @@ class FirebaseData {
         const patch = { tier: expected };
         if (!s.tierUntil) patch.tierUntil = (s.created_at || Date.now()) + (expected === 'founder' ? FOUNDER_MS : VIP_MS);
         try {
-          await this.D.update(this.D.ref(this.db, `stores/${sid}`), patch);
+          await this._patch(`stores/${sid}`, patch, adminWrite);
           Object.assign(s, patch);
           totals.repaired++;
-        } catch { fail(s); }
+        } catch (e) { fail(s, 'tier-repair', e); }
       }
     }
-    try { await this.D.set(this.D.ref(this.db, 'meta/storeCounter'), counter); } catch { /* pre-rules */ }
+    try { await this._write('meta/storeCounter', counter, adminWrite); } catch { /* pre-rules */ }
+    onProgress?.(all.length, all.length, 'index');
     // Round 20: refresh product_index entries so every product
     // carries category + barcode (scan lookups, category heatmap).
     // Round 26: a rejected chunk falls back to per-entry writes so
@@ -889,15 +923,19 @@ class FirebaseData {
           const slice = keys.slice(i, i + 50);
           const chunk = {};
           for (const k of slice) chunk[`product_index/${k}`] = entries[k];
-          try { await this.D.update(this.D.ref(this.db), chunk); totals.indexed += slice.length; }
-          catch {
+          try { await this._patch('', chunk, adminWrite); totals.indexed += slice.length; }
+          catch (e) {
+            // A transport timeout must not multiply into 50 more
+            // stalled writes. Per-entry fallback is only for a
+            // definitive HTTP/rules rejection of the chunk.
+            if (!e?.status) { fail(s, 'index', e); continue; }
             for (const k of slice) {
-              try { await this.D.set(this.D.ref(this.db, `product_index/${k}`), entries[k]); totals.indexed++; }
-              catch { fail(s); }
+              try { await this._write(`product_index/${k}`, entries[k], adminWrite); totals.indexed++; }
+              catch (err) { fail(s, 'index-entry', err); }
             }
           }
         }
-      } catch { fail(s); }
+      } catch (e) { fail(s, 'index-read', e); }
     }
     // Legacy offers: grandfather one existing offer per eligible
     // store into the strip (see legacyFeaturedOffer).
@@ -912,10 +950,10 @@ class FirebaseData {
         const [pid, p] = chosen;
         const upd = { [`products/${sid}/${pid}/offerFeatured`]: true, [`stores/${sid}/lastOfferAt`]: p.updated_at || p.created_at || Date.now() };
         for (const [opid, op] of Object.entries(prods)) if (opid !== pid && isLegacyOffer(op)) upd[`products/${sid}/${opid}/offerFeatured`] = false;
-        await this.D.update(this.D.ref(this.db), upd);
+        await this._patch('', upd, adminWrite);
         s.lastOfferAt = upd[`stores/${sid}/lastOfferAt`];
         totals.offers++;
-      } catch { fail(s); }
+      } catch (e) { fail(s, 'offer', e); }
     }
     return totals;
   }
